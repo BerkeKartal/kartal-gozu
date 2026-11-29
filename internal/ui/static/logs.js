@@ -2,7 +2,8 @@
 // and counts by label to narrow it; the patterns of the lines; the lines by
 // pod; and the sources that send them. The search the pages share is in the
 // address (x), so that it reloads and can be sent to someone. app.js hands
-// in its helpers (ui).
+// in its helpers (ui), and puts the counts by label (logFacets) in the
+// sidebar, under the pages: one column of choices, not two.
 
 export const LOG_VIEWS = ['logsearch', 'logpatterns', 'logpods', 'logsources'];
 
@@ -83,12 +84,23 @@ export async function loadLogs(view, x, api, signal) {
   }
   try {
     switch (view) {
-      case 'logsearch':
-        return { s, x, res: await api('logs/search', { method: 'POST', body: query(s, { limit: PAGE, buckets: 90, facets: true }), signal }) };
-      case 'logpatterns':
-        return { s, x, res: await api('logs/patterns', { method: 'POST', body: query(s), signal }) };
-      case 'logpods':
-        return { s, x, res: await api('logs/search', { method: 'POST', body: query(s, { limit: 1, perStream: true }), signal }) };
+      case 'logsearch': {
+        const res = await api('logs/search', { method: 'POST', body: query(s, { limit: PAGE, buckets: 90, facets: true }), signal });
+        return { s, x, res, facets: res.facets };
+      }
+      case 'logpatterns': {
+        // The patterns come without counts by label: a search of its own
+        // brings them.
+        const [res, counts] = await Promise.all([
+          api('logs/patterns', { method: 'POST', body: query(s), signal }),
+          api('logs/search', { method: 'POST', body: query(s, { limit: 1, facets: true }), signal }),
+        ]);
+        return { s, x, res, facets: counts.facets };
+      }
+      case 'logpods': {
+        const res = await api('logs/search', { method: 'POST', body: query(s, { limit: 1, perStream: true, facets: true }), signal });
+        return { s, x, res, facets: res.facets };
+      }
       default:
         return { s, x, res: await api('logs/sources', { signal }) };
     }
@@ -124,12 +136,8 @@ export function renderLogs(view, data, ui) {
   const { h, t } = ui;
   if (view !== 'logsearch' || (data.s && data.s.from)) stopLive();
   const s = data.s;
-  const tabs = h('div', { class: 'lg-tabs' }, LOG_VIEWS.map(v => h('a', {
-    class: v === view ? 'chip active' : 'chip',
-    href: ui.routeHash({ view: v, x: v === 'logsources' ? '' : data.x || '', rest: [] }),
-  }, t(v))));
-  if (view === 'logsources') return [tabs, renderSources(data.res, ui)];
-  const parts = [tabs, searchBar(view, s, ui)];
+  if (view === 'logsources') return renderSources(data.res, ui);
+  const parts = [searchBar(view, s, ui, data.facets)];
   if (data.error) {
     parts.push(h('section', { class: 'panel' }, h('div', { class: 'issue' }, h('div', { class: 'what' },
       h('div', { class: 'status-bad' }, '⚠ ' + t('lg.badQuery')), h('div', { class: 'detail mono' }, data.error)))));
@@ -146,8 +154,11 @@ export function renderLogs(view, data, ui) {
 
 // ---------------------------------------------------------------- the search bar
 
-function searchBar(view, s, ui) {
+function searchBar(view, s, ui, facets) {
   const { h, t } = ui;
+  // How many lines each level has, the others' filters kept: a level the
+  // search finds nothing of shows 0, so that "no lines" explains itself.
+  const counts = facets ? Object.fromEntries((facets.level || []).map(v => [v.value, v.count])) : null;
   const input = h('input', { type: 'search', class: 'mono lg-text', value: s.text, placeholder: t('lg.placeholder'), spellcheck: 'false',
     'aria-label': t('lg.text'), onkeydown: e => { if (e.key === 'Enter') run(); } });
   const range = h('select', { 'aria-label': t('lg.range'), onchange: () => run() },
@@ -162,7 +173,8 @@ function searchBar(view, s, ui) {
   const levelChip = l => {
     const on = s.levels.includes(l);
     return h('button', { type: 'button', class: 'chip lg-level-chip lv-' + (l || 'none') + (on ? ' active' : ''),
-      onclick: () => run(n => { n.levels = on ? n.levels.filter(x => x !== l) : [...n.levels, l]; }) }, t('lg.level.' + (l || 'none')));
+      onclick: () => run(n => { n.levels = on ? n.levels.filter(x => x !== l) : [...n.levels, l]; }) }, t('lg.level.' + (l || 'none')),
+      counts ? h('span', { class: 'lg-lcount' }, num(counts[l] || 0)) : null);
   };
   const filters = Object.entries(s.filters).flatMap(([k, vals]) => vals.map(v => h('span', { class: 'label-chip lg-filter' },
     h('span', { class: 'muted' }, t('lg.f.' + k) + ' = '), v,
@@ -197,9 +209,7 @@ function renderSearch(data, ui) {
   const res = data.res;
   const lines = lg.fresh.size || lg.extra.length ? mergeLines(res.lines, lg.extra) : res.lines;
   const streams = Object.assign({}, res.streams, lg.extraStreams || {});
-  return h('div', { class: 'lg-grid' },
-    h('aside', { class: 'panel lg-facets' }, facets(data, ui)),
-    h('div', { class: 'lg-main' },
+  return h('div', { class: 'lg-main' },
       h('section', { class: 'panel' },
         h('div', { class: 'db-list-head' },
           h('strong', null, t('lg.total', num(res.total))),
@@ -210,7 +220,7 @@ function renderSearch(data, ui) {
       h('section', { class: 'panel lg-lines' },
         lines.length ? lines.map(l => lineRow(l, streams, data, ui)) : h('div', { class: 'empty-note' }, t('lg.none')),
         lines.length >= PAGE && lines.length < 5000 ? h('div', { class: 'dialog-actions' },
-          h('button', { type: 'button', class: 'btn', onclick: () => older(lines, data, ui) }, t('lg.older'))) : null)));
+          h('button', { type: 'button', class: 'btn', onclick: () => older(lines, data, ui) }, t('lg.older'))) : null));
 }
 
 function num(n) {
@@ -423,37 +433,97 @@ function histogram(hg, data, ui) {
 
 // ---------------------------------------------------------------- the counts
 
-function facets(data, ui) {
+// logFacets are the counts by label of a page's search, for the sidebar:
+// a value picked narrows the search, on the page it is on. The levels'
+// are on the chips of the search bar.
+// The groups of the filters that are open, kept in this browser; at first,
+// Namespace alone.
+const OPEN_KEY = 'kartal.logs.openFilters';
+function openGroups() {
+  if (!lg.openGroups) {
+    let saved = null;
+    try { saved = JSON.parse(localStorage.getItem(OPEN_KEY)); } catch { /* none kept */ }
+    lg.openGroups = new Set(Array.isArray(saved) ? saved : ['namespace']);
+  }
+  return lg.openGroups;
+}
+function toggleGroup(f) {
+  const open = openGroups();
+  if (open.has(f)) open.delete(f);
+  else open.add(f);
+  try { localStorage.setItem(OPEN_KEY, JSON.stringify([...open])); } catch { /* kept for this page only */ }
+}
+
+// logFacets are the filters of a page's search, for the sidebar: a group
+// for each label (source, namespace, workload, pod...), opened and closed
+// by its name, its values ticked to narrow the search on the page it is
+// on. A group counts its values as if nothing of it were ticked, so that
+// more can be; the others count within what is ticked. The levels' counts
+// are on the chips of the search bar.
+export function logFacets(view, data, ui) {
+  if (!data || !data.facets || !data.s || view === 'logsources') return null;
   const { h, t } = ui;
   const s = data.s;
-  const all = data.res.facets || {};
-  return FACETS.filter(f => all[f] && all[f].length).map(f => {
-    const vals = all[f];
-    const chosen = f === 'level' ? s.levels : (s.filters[f] || []);
-    const many = lg.facetAll.has(f);
-    const shown = many ? vals : vals.slice(0, 8);
-    const top = vals[0].count || 1;
+  const all = data.facets;
+  const groups = FACETS.filter(f => f !== 'level' && ((all[f] && all[f].length) || (s.filters[f] || []).length));
+  if (!groups.length) return null;
+  const open = openGroups();
+  return [h('h3', null, h('span', null, t('lg.filters'))), groups.map(f => {
+    const chosen = s.filters[f] || [];
+    const listed = all[f] || [];
+    // What is ticked is listed even when the time holds none of its lines,
+    // so that it can be unticked.
+    const vals = [...chosen.filter(c => !listed.some(v => v.value === c)).map(c => ({ value: c, count: 0 })), ...listed];
+    const top = Math.max(1, ...vals.map(v => v.count));
+    const isOpen = open.has(f);
     const toggle = v => {
       const next = { ...s, filters: { ...s.filters }, levels: [...s.levels] };
-      if (f === 'level') {
-        next.levels = chosen.includes(v) ? chosen.filter(x => x !== v) : [...chosen, v];
-      } else {
-        const cur = next.filters[f] || [];
-        next.filters[f] = cur.includes(v) ? cur.filter(x => x !== v) : [...cur, v];
-        if (!next.filters[f].length) delete next.filters[f];
-      }
-      go(ui, 'logsearch', next);
+      const cur = next.filters[f] || [];
+      next.filters[f] = cur.includes(v) ? cur.filter(x => x !== v) : [...cur, v];
+      if (!next.filters[f].length) delete next.filters[f];
+      go(ui, view, next);
     };
-    return h('div', { class: 'lg-facet' },
-      h('h3', null, t('lg.f.' + f)),
-      shown.map(v => h('button', { type: 'button', class: 'lg-fv' + (chosen.includes(v.value) ? ' active' : ''), title: v.value, onclick: () => toggle(v.value) },
+    const head = h('button', { type: 'button', class: 'lg-fhead', 'aria-expanded': String(isOpen),
+      onclick: () => { toggleGroup(f); ui.redraw(); } },
+      h('span', { class: 'lg-caret' }, isOpen ? '▾' : '▸'),
+      h('span', { class: 'lg-ftitle' }, t('lg.f.' + f)),
+      chosen.length ? h('span', { class: 'lg-fpicked', title: t('lg.picked', chosen.length) }, chosen.length) : null,
+      h('span', { class: 'lg-fn', title: t('lg.values', listed.length) }, num(listed.length)));
+    if (!isOpen) {
+      // Closed, a group still shows what is ticked in it, to take away.
+      return h('div', { class: 'lg-facet' }, head,
+        chosen.length ? h('div', { class: 'lg-fchosen' }, chosen.map(v => h('span', { class: 'label-chip', title: v }, v,
+          h('button', { type: 'button', class: 'chip-x', title: t('lg.remove'), onclick: () => toggle(v) }, '✕')))) : null);
+    }
+    const many = lg.facetAll.has(f);
+    const q = ((lg.facetQ || {})[f] || '').trim().toLowerCase();
+    // A long list has a search; so does one that a search shortens, so
+    // that it can be emptied.
+    const searchable = vals.length > 8 || !!q;
+    const items = vals.map((v, i) => {
+      const on = chosen.includes(v.value);
+      return h('button', { type: 'button', class: 'lg-fv' + (on ? ' active' : ''), title: v.value, 'aria-pressed': String(on),
+        'data-v': v.value.toLowerCase(), hidden: q ? !v.value.toLowerCase().includes(q) : !many && i >= 8, onclick: () => toggle(v.value) },
         h('span', { class: 'lg-fbar', style: { width: Math.max(2, (v.count / top) * 100) + '%' } }),
-        h('span', { class: 'lg-fname' + (f === 'level' ? ' lv-text-' + v.value : '') }, f === 'level' ? t('lg.level.' + v.value) : v.value),
+        h('span', { class: 'lg-check' }, on ? '✓' : ''),
+        h('span', { class: 'lg-fname' }, v.value),
         h('span', { class: 'lg-fcount' }, num(v.count)),
-        v.errors ? h('span', { class: 'lg-ferr', title: t('lg.errors') }, num(v.errors)) : null)),
-      vals.length > 8 ? h('button', { type: 'button', class: 'link-button small-text', onclick: () => { many ? lg.facetAll.delete(f) : lg.facetAll.add(f); ui.redraw(); } },
-        many ? t('lg.fewer') : t('lg.more', vals.length - 8)) : null);
-  });
+        v.errors ? h('span', { class: 'lg-ferr', title: t('lg.errors') }, num(v.errors)) : null);
+    });
+    const more = vals.length > 8 ? h('button', { type: 'button', class: 'link-button small-text lg-fmore', hidden: !!q,
+      onclick: () => { many ? lg.facetAll.delete(f) : lg.facetAll.add(f); ui.redraw(); } },
+      many ? t('lg.fewer') : t('lg.more', vals.length - 8)) : null;
+    // A long list is searched where it is, without drawing the page again.
+    const find = searchable ? h('input', { type: 'search', class: 'filter lg-ffind', 'data-group': f, value: (lg.facetQ || {})[f] || '',
+      placeholder: t('lg.findIn', t('lg.f.' + f)), 'aria-label': t('lg.findIn', t('lg.f.' + f)),
+      oninput: e => {
+        lg.facetQ = Object.assign(lg.facetQ || {}, { [f]: e.target.value });
+        const w = e.target.value.trim().toLowerCase();
+        items.forEach((b, i) => { b.hidden = w ? !b.dataset.v.includes(w) : !many && i >= 8; });
+        if (more) more.hidden = !!w;
+      } }) : null;
+    return h('div', { class: 'lg-facet open' }, head, find, items, more);
+  })];
 }
 
 // ---------------------------------------------------------------- live

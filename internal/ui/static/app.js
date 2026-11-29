@@ -10,7 +10,7 @@ import { plot, sparkline } from './plot.js';
 import { lookSelf, lookVulns, LookupError } from './versions.js';
 import { REGISTRY_VIEWS, loadRegistry, renderRegistry, membersTable } from './registry.js';
 import { renderNetMap } from './netmap.js';
-import { LOG_VIEWS, loadLogs, renderLogs, encodeX, searchNamespaces, inNamespace } from './logs.js';
+import { LOG_VIEWS, loadLogs, renderLogs, logFacets, encodeX, searchNamespaces, inNamespace } from './logs.js';
 
 const REFRESH_MS = 10000;
 const FOLLOW_MS = 3000;
@@ -136,7 +136,7 @@ const STRINGS = {
     'lg.placeholder': 'Search the lines: words, "a phrase", -not, /regex/, status=500', 'lg.text': 'Search text', 'lg.range': 'Time',
     'lg.last': 'Last {0}', 'lg.since': 'Since {0}', 'lg.search': 'Search', 'lg.live': 'Live', 'lg.liveHint': 'Show new lines as they come, every two seconds', 'lg.liveRange': 'Live follows a time that ends now: pick one of the last minutes or hours',
     'lg.level.error': 'error', 'lg.level.warn': 'warning', 'lg.level.info': 'info', 'lg.level.debug': 'debug', 'lg.level.none': 'no level',
-    'lg.f.level': 'Level', 'lg.f.source': 'Source', 'lg.f.namespace': 'Namespace', 'lg.f.workload': 'Workload', 'lg.f.pod': 'Pod',
+    'lg.filters': 'Filters', 'lg.findIn': 'Search {0}', 'lg.picked': '{0} picked', 'lg.values': '{0} values', 'lg.f.level': 'Level', 'lg.f.source': 'Source', 'lg.f.namespace': 'Namespace', 'lg.f.workload': 'Workload', 'lg.f.pod': 'Pod',
     'lg.f.container': 'Container', 'lg.f.node': 'Node', 'lg.f.host': 'Host', 'lg.f.file': 'File',
     'lg.remove': 'Remove', 'lg.clear': 'Clear the search', 'lg.syntax': 'How to search',
     'lg.syn.words': 'lines with both, the second as a phrase; case aside', 'lg.syn.not': 'lines without the word', 'lg.syn.regex': 'a regular expression',
@@ -890,7 +890,7 @@ const STRINGS = {
     'lg.placeholder': 'Satırlarda ara: kelimeler, "bir ifade", -hariç, /regex/, status=500', 'lg.text': 'Arama metni', 'lg.range': 'Zaman',
     'lg.last': 'Son {0}', 'lg.since': '{0} sonrası', 'lg.search': 'Ara', 'lg.live': 'Canlı', 'lg.liveHint': 'Yeni satırları geldikçe göster, iki saniyede bir', 'lg.liveRange': 'Canlı akış şimdiye kadar süren bir zamanı izler: son dakikalardan ya da saatlerden birini seçin',
     'lg.level.error': 'hata', 'lg.level.warn': 'uyarı', 'lg.level.info': 'bilgi', 'lg.level.debug': 'debug', 'lg.level.none': 'seviyesiz',
-    'lg.f.level': 'Seviye', 'lg.f.source': 'Kaynak', 'lg.f.namespace': 'Namespace', 'lg.f.workload': 'İş yükü', 'lg.f.pod': 'Pod',
+    'lg.filters': 'Filtreler', 'lg.findIn': '{0} içinde ara', 'lg.picked': '{0} seçili', 'lg.values': '{0} değer', 'lg.f.level': 'Seviye', 'lg.f.source': 'Kaynak', 'lg.f.namespace': 'Namespace', 'lg.f.workload': 'İş yükü', 'lg.f.pod': 'Pod',
     'lg.f.container': 'Container', 'lg.f.node': 'Node', 'lg.f.host': 'Sunucu', 'lg.f.file': 'Dosya',
     'lg.remove': 'Kaldır', 'lg.clear': 'Aramayı temizle', 'lg.syntax': 'Nasıl aranır',
     'lg.syn.words': 'ikisinin de geçtiği satırlar, ikincisi ifade olarak; büyük/küçük harf fark etmez', 'lg.syn.not': 'kelimenin geçmediği satırlar',
@@ -2044,6 +2044,7 @@ function onRoute() {
     els.shell.classList.toggle('space-observe', spaceOf(state.view) === 'observe');
     els.shell.classList.toggle('space-registry', spaceOf(state.view) === 'registry');
     els.shell.classList.toggle('space-admin', spaceOf(state.view) === 'admin');
+    els.shell.classList.toggle('space-logs', spaceOf(state.view) === 'logs');
   }
   // Each half opens again where it was left.
   writeStore('localStorage', LAST_VIEW_KEY + spaceOf(state.view), state.view);
@@ -2467,6 +2468,8 @@ function startApp() {
   els.pinned = h('div');
   els.pinnedBox = h('div', { hidden: true }, h('h3', null, h('span', null, '★ ' + t('pinned'))), els.pinned);
   els.nav = h('nav', { class: 'nav', 'aria-label': t('menu') });
+  // In the logs, the counts by label of the search, under its pages.
+  els.sideFacets = h('div', { class: 'side-facets' });
   els.navSearch = h('input', {
     type: 'search', class: 'nav-search', placeholder: t('navSearch'), 'aria-label': t('navSearch'), value: state.navQ || '',
     oninput: e => { state.navQ = e.target.value; renderNav(); },
@@ -2493,7 +2496,8 @@ function startApp() {
     els.nsPicker,
     els.navSearch,
     els.pinnedBox,
-    els.nav);
+    els.nav,
+    els.sideFacets);
   els.head = h('div');
   els.banner = h('div');
   els.content = h('div');
@@ -2534,7 +2538,7 @@ function renderChooser() {
   resetDetail();
   els.shell = null;
   els.top = els.side = els.head = els.banner = els.content = els.detail = els.filter = els.updated = null;
-  els.nsPicker = els.nsMenuList = els.pinned = els.nav = els.spaceLabel = els.navSearch = null;
+  els.nsPicker = els.nsMenuList = els.pinned = els.nav = els.spaceLabel = els.navSearch = els.sideFacets = null;
   state.nsMenuOpen = false;
   document.title = 'Kartal Gözü';
   const cluster = readStore('localStorage', 'kartal.cluster') || '';
@@ -3309,8 +3313,28 @@ const regUI = {
   },
 };
 
+// renderSideFacets puts the logs' counts by label in the sidebar, drawn with
+// the page they narrow.
+function renderSideFacets() {
+  if (!els.sideFacets) return;
+  // A filter's search being typed in is typed in still once drawn again
+  // (the live lines redraw every two seconds); its text is kept by logs.js.
+  const a = document.activeElement;
+  const typing = a && a.classList.contains('lg-ffind') && els.sideFacets.contains(a)
+    ? { group: a.dataset.group, start: a.selectionStart, end: a.selectionEnd } : null;
+  fill(els.sideFacets, spaceOf(state.view) === 'logs' && state.data ? logFacets(state.view, state.data, logsUI) : null);
+  if (typing) {
+    const again = [...els.sideFacets.querySelectorAll('.lg-ffind')].find(i => i.dataset.group === typing.group);
+    if (again) {
+      again.focus();
+      try { again.setSelectionRange(typing.start, typing.end); } catch { /* a search field without a caret */ }
+    }
+  }
+}
+
 function renderContent() {
   if (!els.content) return;
+  renderSideFacets();
   state.dirty = false;
   drawnAt = Date.now();
   if (!state.data) {
@@ -11328,7 +11352,7 @@ async function showLogin(message) {
   resetDetail();
   els.shell = null;
   els.top = els.side = els.head = els.banner = els.content = els.detail = els.filter = els.updated = null;
-  els.nsPicker = els.nsMenuList = els.pinned = els.nav = els.spaceLabel = els.navSearch = els.chooser = null;
+  els.nsPicker = els.nsMenuList = els.pinned = els.nav = els.spaceLabel = els.navSearch = els.sideFacets = els.chooser = null;
   state.nsMenuOpen = false;
   state.me = null;
   // The next one to sign in may see other clusters; what the lookups found

@@ -868,9 +868,12 @@ The pages:
 
 - **Search:** the lines of a time (the last 5 minutes to 7 days, or a
   bar of the histogram), newest first, 300 at a time, with the histogram of
-  their levels and, next to them, how many lines (and errors) each level,
-  source, namespace, workload, pod, container, node, host and file has, a
-  click on any of them narrowing the search. A line opens on its fields
+  their levels. Each level's button says how many lines it has, and the
+  sidebar's filters, under the pages, how many lines (and errors) each
+  source, namespace, workload, pod, container, node, host and file has, in
+  a group each that opens by its name (a long one with a search of its
+  own): ticking values narrows the search, on Patterns and By pod as well
+  as here. A line opens on its fields
   (each one a search), its labels and the lines around it in its stream.
   **Live** adds the new lines every two seconds. The search is in the
   address: send it to someone. The text is words that must all be there,

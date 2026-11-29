@@ -89,11 +89,16 @@ a.chip, a.btn, a.shortcut, a.row, a.card, .row a.name, .brand, .ns-link { text-d
 .shell.space-admin, .space-card.admin { --accent: #f472b6; --accent-soft: rgba(244, 114, 182, .15); --accent-ink: #2a0b1a; }
 [data-theme="light"] .shell.space-admin, [data-theme="light"] .space-card.admin { --accent: #be185d; --accent-soft: rgba(190, 24, 93, .10); --accent-ink: #ffffff; }
 .shell.space-admin .ns-picker { display: none; }
+/* In the logs the filters of the sidebar pick namespaces, with their counts. */
+.shell.space-logs .ns-picker { display: none; }
 .space-switch { display: flex; flex: none; border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
 .space-switch a { padding: 5px 12px; color: var(--muted); text-decoration: none; font-size: 13px; white-space: nowrap; }
 .space-switch a + a { border-left: 1px solid var(--line); }
 .space-switch a:hover { color: var(--text); }
 .space-switch a.active { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+/* Five spaces do not fit a phone's width: they scroll, and the buttons
+   after them stay on the page. */
+@media (max-width: 720px) { .space-switch { flex: 0 1 auto; min-width: 0; overflow-x: auto; scrollbar-width: none; } }
 .space-label { padding: 2px 10px 10px; color: var(--accent); font-size: 11px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; }
 .side {
   grid-area: side;
@@ -987,7 +992,6 @@ table.sizing td > div + div { margin-top: 2px; }
 
 /* ---------------------------------------------------------------- logs */
 
-.lg-tabs { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
 .lg-bar { padding: 10px 14px; display: grid; gap: 8px; }
 .lg-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .lg-text { flex: 1 1 320px; min-width: 0; padding: 7px 10px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--bg); color: var(--text); }
@@ -996,12 +1000,28 @@ table.sizing td > div + div { margin-top: 2px; }
 .lg-help table { margin-top: 6px; font-size: 12.5px; }
 .lg-level-chip.active.lv-error { border-color: var(--bad); color: var(--bad); }
 .lg-level-chip.active.lv-warn { border-color: var(--warn); color: var(--warn); }
-.lg-grid { display: grid; grid-template-columns: 250px minmax(0, 1fr); gap: 12px; align-items: start; }
-@media (max-width: 900px) { .lg-grid { grid-template-columns: minmax(0, 1fr); } }
+.lg-lcount { margin-left: 6px; color: var(--muted); font-size: 11.5px; font-variant-numeric: tabular-nums; }
 .lg-main { min-width: 0; }
-.lg-facets { padding: 10px 12px; position: sticky; top: 8px; max-height: calc(100vh - 120px); overflow-y: auto; }
-.lg-facet { margin-bottom: 12px; }
-.lg-facet h3 { margin: 0 0 4px; font-size: 11px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); }
+.side-facets:not(:empty) { margin-top: 10px; padding: 0 2px; border-top: 1px solid var(--line); }
+.side-facets .lg-facet { margin: 0 0 2px; padding: 0 2px; }
+.side-facets .lg-facet.open { margin-bottom: 8px; }
+/* The sidebar's filters: a group a label, opened by its name (as written:
+   upper case would make Turkish's "Container" CONTAİNER). */
+.lg-fhead { display: flex; align-items: center; gap: 6px; width: 100%; padding: 6px; border: 0; border-radius: 4px; background: none;
+  color: var(--text); font-size: 13px; font-weight: 600; text-align: left; cursor: pointer; }
+.lg-fhead:hover { background: var(--panel-2); }
+.lg-caret { width: 10px; flex: none; color: var(--muted); font-size: 11px; }
+.lg-ftitle { flex: 1; min-width: 0; }
+.lg-fn { color: var(--muted); font-weight: 400; font-size: 12px; font-variant-numeric: tabular-nums; }
+.lg-fpicked { background: var(--accent); color: var(--accent-ink); border-radius: 8px; padding: 0 6px; font-size: 11px; font-weight: 700; }
+.lg-fchosen { display: flex; flex-wrap: wrap; gap: 4px; padding: 0 6px 6px 22px; }
+.lg-fchosen .label-chip { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.side .lg-ffind { width: calc(100% - 22px); margin: 0 0 4px 22px; }
+.lg-check { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 13px; height: 13px;
+  border: 1px solid var(--muted); border-radius: 3px; font-size: 10px; line-height: 1; color: var(--accent-ink); }
+.lg-fv.active .lg-check { background: var(--accent); border-color: var(--accent); }
+.lg-facet .lg-fmore { margin-left: 22px; }
+.lg-facet [hidden] { display: none; }
 .lg-fv { position: relative; display: flex; width: 100%; align-items: center; gap: 6px; padding: 3px 6px; border: 0; border-radius: 4px; background: none;
   text-align: left; cursor: pointer; font-size: 12.5px; overflow: hidden; }
 .lg-fv:hover { background: var(--panel-2); }
