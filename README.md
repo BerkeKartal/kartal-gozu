@@ -182,7 +182,8 @@ third space, **Images**, for it.
     something inside needs attention. In Clusters:
     - Overview
     - Workloads: Pods, Deployments, StatefulSets, DaemonSets, Jobs, CronJobs
-    - Networking: Services, Ingresses (with Traefik's IngressRoutes)
+    - Networking: Network map, Services, Ingresses (with Traefik's
+      IngressRoutes)
     - Configuration: ConfigMaps, Secrets, Certificates
     - Storage: volume claims, with how full each one is
     - Applications: Helm releases, Versions, Rollouts, Right-sizing, Probes
@@ -281,6 +282,32 @@ third space, **Images**, for it.
   copy as text, for a message to the network team. The agent needs
   `KARTAL_NETWORK_CHECKS` and `rbac-network-checks.yaml`, and each check is
   written to the audit log.
+- **Network map:** how traffic reaches the pods, left to right, a namespace
+  at a time: where it comes in (Traefik's entry points with their ports,
+  and the hostPort, host network, LoadBalancer or NodePort that opens them;
+  NodePort and
+  LoadBalancer Services of their own), the routes (Ingresses, and Traefik's
+  IngressRoutes for HTTP, TCP and UDP, rule by rule with their
+  middlewares), the Services and their ports, and what is behind each: the
+  pods of a workload and how many are ready, or the addresses outside the
+  cluster of an ExternalName Service or of one without a selector whose
+  addresses were listed by hand. Pointing at a box, or clicking it, lights
+  up its path. What is broken on the way is red and listed above the map:
+  a route to a Service that is not there or to a port it does not have, a
+  Service whose selector matches no pod or none of whose pods is ready.
+  Amber is what gets through only in part, such as a Service with some of
+  its pods ready, and what is likely amiss: an entry point no Traefik has,
+  a namespace whose routes no Traefik takes (its
+  `--providers.kubernetescrd.namespaces`). Ports of
+  well-known databases are marked as such. Kubernetes does not record which
+  pods connect to which database, so connections that go out of a pod are
+  not shown; only what is declared is. The entry points are read from the
+  arguments of the Traefik the cluster runs (`--entryPoints.<name>.address`,
+  as its Helm chart sets them); a Traefik set up from a file shows them by
+  name only. Whoever sees only some namespaces is not told that no Traefik
+  serves a route, as theirs may be in a namespace they do not see. The agent
+  reads EndpointSlices for it (in `rbac.yaml`); an older agent's map ends at
+  the Services.
 - **Ingresses** lists Traefik's IngressRoutes too (`traefik.io`, or
   `traefik.containo.us` before Traefik 3), with their hosts, entry points
   and services. **Certificates** adds the hosts served over TLS, by Ingress
@@ -1403,7 +1430,8 @@ is the least role a call needs. In the table, `{c}` is the cluster name.
 | POST | `/api/v1/logrules/try` | admin | Same body; counts the lines once, without saving anything |
 | GET | `/api/v1/clusters/{c}/namespaces/{ns}/pods/{pod}/scrape?port=&path=` | viewer | The metrics a pod exposes, by name, with their samples |
 | GET | `/api/v1/clusters/{c}/metric-sources?namespace=` | viewer | Asks one running pod of each workload, at its likely ports (not those of databases and other servers that do not speak HTTP), whether it exposes metrics; returns where and how many, within 15 seconds |
-| GET | `/api/v1/clusters/{c}/routes?namespace=` | viewer | Traefik's IngressRoutes: hosts, entry points, services and where their certificate comes from |
+| GET | `/api/v1/clusters/{c}/routes?namespace=` | viewer | Traefik's IngressRoutes, IngressRouteTCPs and IngressRouteUDPs: hosts, entry points, rules, services and where their certificate comes from |
+| GET | `/api/v1/clusters/{c}/network-map?namespace=` | viewer | The network map: `boxes` (entry points, routes, Services, what backs them; each with its `rows`, `facts` and `problems`), the `links` between them and their rows, `bad` where nothing gets through and `warn` where not all of it does |
 | GET | `/api/v1/clusters/{c}/sizing?namespace=` | viewer | For each workload: its requests and limits, its usage (p50, p95, peak), the requests and limits suggested, its issues and what it would give back |
 | GET | `/api/v1/rollouts?cluster=&namespace=&kind=&name=&state=&limit=` | viewer | The rollouts, newest first: versions, state (`progressing`, `done`, `stuck`, `replaced`, `deleted`), how long they took and, for operators, who started them through Kartal Gözü |
 | GET | `/api/v1/clusters/{c}/namespaces/{ns}/pods/{pod}/network-policies?port=` | viewer | The NetworkPolicies that select the pod, their rules and what each lets reach the port; a `verdict` (`none`, `open`, `maybe` or `blocked`) and, unless open, a policy that would open the port |

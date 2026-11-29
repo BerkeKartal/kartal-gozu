@@ -23,8 +23,13 @@ type Snapshot struct {
 	Workloads        []Workload  `json:"workloads"`
 	Pods             []Pod       `json:"pods"`
 	Services         []Service   `json:"services"`
-	Ingresses        []Ingress   `json:"ingresses"`
-	// Routes are Traefik's IngressRoutes, when the cluster has them.
+	// EndpointsKnown says the Services' Endpoints were read: a Service
+	// without any has nothing behind it, rather than an agent too old, or
+	// without the RBAC, to tell.
+	EndpointsKnown bool      `json:"endpointsKnown,omitempty"`
+	Ingresses      []Ingress `json:"ingresses"`
+	// Routes are Traefik's IngressRoutes, IngressRouteTCPs and
+	// IngressRouteUDPs, when the cluster has them.
 	Routes       []Route       `json:"routes,omitempty"`
 	ConfigMaps   []ObjectRef   `json:"configMaps"`
 	Secrets      []ObjectRef   `json:"secrets,omitempty"`
@@ -163,6 +168,39 @@ type Workload struct {
 	// Probes are the pod template's containers and the probes each has;
 	// nil from an agent too old to tell.
 	Probes []ContainerProbes `json:"probes,omitempty"`
+	// Traefik is what the arguments of the Traefik the workload runs say;
+	// nil for any other workload, or a Traefik set up from a file.
+	Traefik *Traefik `json:"traefik,omitempty"`
+}
+
+// Traefik is how a Traefik takes traffic in and which routes it serves: its
+// entry points, and the namespaces its Kubernetes providers read routes
+// from (none named: all of them). A provider it does not run serves none.
+type Traefik struct {
+	EntryPoints []EntryPoint `json:"entryPoints"`
+	// CRD and Ingress say it reads IngressRoutes and Ingresses; when its
+	// arguments name neither provider, both are taken to be on.
+	CRD               bool     `json:"crd,omitempty"`
+	CRDNamespaces     []string `json:"crdNamespaces,omitempty"`
+	Ingress           bool     `json:"ingress,omitempty"`
+	IngressNamespaces []string `json:"ingressNamespaces,omitempty"`
+	// IngressClass is the only class of Ingresses it serves, when it is set.
+	IngressClass string `json:"ingressClass,omitempty"`
+	// HostNetwork says its pods are on their nodes' network: every entry
+	// point is open on those nodes, at its own port.
+	HostNetwork bool `json:"hostNetwork,omitempty"`
+}
+
+// EntryPoint is where a Traefik listens: a port of its pods, which a
+// hostPort may open on their nodes.
+type EntryPoint struct {
+	Name     string `json:"name"`
+	Port     int32  `json:"port,omitempty"`
+	Protocol string `json:"protocol,omitempty"`
+	HostPort int32  `json:"hostPort,omitempty"`
+	// Default marks the entry points a route that names none listens on;
+	// when none is marked, such a route listens on all of them.
+	Default bool `json:"default,omitempty"`
 }
 
 // ContainerProbes tells which probes a container has: readiness, without
@@ -252,6 +290,9 @@ type ServicePort struct {
 	TargetPort string `json:"targetPort,omitempty"`
 	NodePort   int32  `json:"nodePort,omitempty"`
 	Protocol   string `json:"protocol"`
+	// EndpointPort is the port traffic reaches the pods on, a named
+	// TargetPort looked up, as the Service's Endpoints say.
+	EndpointPort int32 `json:"endpointPort,omitempty"`
 }
 
 type Service struct {
@@ -262,6 +303,24 @@ type Service struct {
 	Ports     []ServicePort     `json:"ports"`
 	Selector  map[string]string `json:"selector,omitempty"`
 	CreatedAt time.Time         `json:"createdAt"`
+	// ExternalName is the host an ExternalName Service stands for.
+	ExternalName string `json:"externalName,omitempty"`
+	// ExternalIPs are where it is reached from outside: the addresses a
+	// LoadBalancer was given, and the Service's own external IPs.
+	ExternalIPs []string `json:"externalIPs,omitempty"`
+	// Endpoints are what the Service sends traffic to, when the snapshot's
+	// EndpointsKnown: its pods, or for a Service without a selector the
+	// addresses someone listed by hand.
+	Endpoints []Endpoint `json:"endpoints,omitempty"`
+}
+
+// Endpoint is one address behind a Service: a pod of its namespace, or an
+// address that is no pod, such as a database outside the cluster.
+type Endpoint struct {
+	Pod   string `json:"pod,omitempty"`
+	IP    string `json:"ip,omitempty"`
+	Node  string `json:"node,omitempty"`
+	Ready bool   `json:"ready"`
 }
 
 type IngressRule struct {
@@ -281,11 +340,17 @@ type Ingress struct {
 	// that hold their certificates.
 	TLSHosts   []string `json:"tlsHosts,omitempty"`
 	TLSSecrets []string `json:"tlsSecrets,omitempty"`
+	// EntryPoints are the Traefik entry points it is limited to (its
+	// traefik.ingress.kubernetes.io/router.entrypoints annotation).
+	EntryPoints []string `json:"entryPoints,omitempty"`
 }
 
-// Route is a Traefik IngressRoute: the hosts its rules match, where it
-// listens, and where its certificate comes from.
+// Route is a Traefik IngressRoute, IngressRouteTCP or IngressRouteUDP: the
+// hosts its rules match, where it listens, and where its certificate comes
+// from.
 type Route struct {
+	// Kind is IngressRoute when empty (an agent older than the others).
+	Kind        string   `json:"kind,omitempty"`
 	Namespace   string   `json:"namespace"`
 	Name        string   `json:"name"`
 	Hosts       []string `json:"hosts,omitempty"`
@@ -294,10 +359,40 @@ type Route struct {
 	TLS         bool     `json:"tls"`
 	// TLSSecret holds the certificate; CertResolver gets one (from ACME,
 	// say); with neither, Traefik serves its default certificate.
-	TLSSecret    string    `json:"tlsSecret,omitempty"`
-	CertResolver string    `json:"certResolver,omitempty"`
-	CreatedAt    time.Time `json:"createdAt"`
+	TLSSecret    string `json:"tlsSecret,omitempty"`
+	CertResolver string `json:"certResolver,omitempty"`
+	// Passthrough says a TCP route hands TLS on to its Services.
+	Passthrough bool      `json:"passthrough,omitempty"`
+	CreatedAt   time.Time `json:"createdAt"`
+	// Rules are its rules one by one: what each matches, and where it sends
+	// what it matches.
+	Rules []RouteRule `json:"rules,omitempty"`
 }
+
+// RouteRule is one rule of a Traefik route: its match (none for UDP), its
+// middlewares and its services.
+type RouteRule struct {
+	Match       string         `json:"match,omitempty"`
+	Middlewares []string       `json:"middlewares,omitempty"`
+	Services    []RouteService `json:"services,omitempty"`
+}
+
+// RouteService is where a rule sends traffic: a Service (of the route's
+// namespace when Namespace is empty) and its port, by number or name; or,
+// with a Kind of TraefikService, one of Traefik's own services.
+type RouteService struct {
+	Namespace string `json:"namespace,omitempty"`
+	Name      string `json:"name"`
+	Port      string `json:"port,omitempty"`
+	Kind      string `json:"kind,omitempty"`
+}
+
+// Route kinds.
+const (
+	KindIngressRoute    = "IngressRoute"
+	KindIngressRouteTCP = "IngressRouteTCP"
+	KindIngressRouteUDP = "IngressRouteUDP"
+)
 
 // ObjectRef identifies an object without any of its contents.
 type ObjectRef struct {

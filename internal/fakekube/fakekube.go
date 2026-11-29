@@ -41,6 +41,9 @@ type Server struct {
 	Variant string
 	// NetCheckDelay is how long the pods of network checks take to finish.
 	NetCheckDelay time.Duration
+	// Network adds a Traefik in front of the generated namespaces, and
+	// their Services and routes of every kind, some of them broken.
+	Network bool
 
 	mu       sync.Mutex
 	patches  []Patch
@@ -140,13 +143,32 @@ const (
 			"services":[{"name":"api","port":"http"}]}],"tls":{"certResolver":"letsencrypt"}}}`
 	routeStatus = `{"metadata":{"name":"status","namespace":"demo","creationTimestamp":"2026-09-04T10:00:00Z"},
 		"spec":{"entryPoints":["web"],"routes":[{"match":"Host(` + "`status.example.org`" + `)","services":[{"name":"api","port":80}]}]}}`
-	traefikResources = `{"groupVersion":"traefik.io/v1alpha1","resources":[{"name":"ingressroutes","namespaced":true,"kind":"IngressRoute","verbs":["get","list"]}]}`
+	traefikResources = `{"groupVersion":"traefik.io/v1alpha1","resources":[{"name":"ingressroutes","namespaced":true,"kind":"IngressRoute","verbs":["get","list"]},
+		{"name":"ingressroutetcps","namespaced":true,"kind":"IngressRouteTCP","verbs":["get","list"]},
+		{"name":"ingressrouteudps","namespaced":true,"kind":"IngressRouteUDP","verbs":["get","list"]}]}`
 )
 
 func list(items ...string) string { return `{"items":[` + strings.Join(items, ",") + `]}` }
 
 func page(cont string, items ...string) string {
 	return `{"metadata":{"continue":"` + cont + `"},"items":[` + strings.Join(items, ",") + `]}`
+}
+
+// metaOf is what the API server returns for a metadata-only list of the
+// objects.
+func metaOf(items []string) []string {
+	out := make([]string, 0, len(items))
+	for _, it := range items {
+		var o struct {
+			Metadata struct {
+				Name      string `json:"name"`
+				Namespace string `json:"namespace"`
+			} `json:"metadata"`
+		}
+		json.Unmarshal([]byte(it), &o)
+		out = append(out, metaItem(o.Metadata.Namespace, o.Metadata.Name))
+	}
+	return out
 }
 
 // metaItem is what the API server returns for a metadata-only list.
@@ -159,6 +181,8 @@ func metaItem(ns, name string) string {
 type extra struct {
 	namespaces, deployments, pods, podMetrics, events, pvcs []string
 	volumes                                                 []volumeUse
+	// What Network adds.
+	statefulsets, services, slices, ingresses, routes, tcpRoutes, udpRoutes []string
 }
 
 func (f *Server) extra() extra {
@@ -253,6 +277,9 @@ func (f *Server) extra() extra {
 				"startTime":"2026-09-20T08:00:00Z"}}`, i, ns))
 		}
 	}
+	if f.Network {
+		f.network(&e)
+	}
 	return e
 }
 
@@ -334,7 +361,9 @@ func (f *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		io.WriteString(w, list(append([]string{deployAPI}, x.deployments...)...))
 	case "/apis/apps/v1/namespaces/demo/deployments":
 		io.WriteString(w, list(deployAPI))
-	case "/apis/apps/v1/statefulsets", "/apis/apps/v1/namespaces/demo/statefulsets":
+	case "/apis/apps/v1/statefulsets":
+		io.WriteString(w, list(x.statefulsets...))
+	case "/apis/apps/v1/namespaces/demo/statefulsets":
 		io.WriteString(w, list())
 	case "/apis/apps/v1/daemonsets":
 		io.WriteString(w, list(dsExporter))
@@ -349,9 +378,17 @@ func (f *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	case "/api/v1/namespaces/demo/pods":
 		io.WriteString(w, list(podAPI))
-	case "/api/v1/services", "/api/v1/namespaces/demo/services":
+	case "/api/v1/services":
+		io.WriteString(w, list(append([]string{svcAPI}, x.services...)...))
+	case "/api/v1/namespaces/demo/services":
 		io.WriteString(w, list(svcAPI))
-	case "/apis/networking.k8s.io/v1/ingresses", "/apis/networking.k8s.io/v1/namespaces/demo/ingresses":
+	case "/apis/discovery.k8s.io/v1/endpointslices":
+		io.WriteString(w, list(append([]string{sliceAPI}, x.slices...)...))
+	case "/apis/discovery.k8s.io/v1/namespaces/demo/endpointslices":
+		io.WriteString(w, list(sliceAPI))
+	case "/apis/networking.k8s.io/v1/ingresses":
+		io.WriteString(w, list(append([]string{ingAPI}, x.ingresses...)...))
+	case "/apis/networking.k8s.io/v1/namespaces/demo/ingresses":
 		io.WriteString(w, list(ingAPI))
 	case "/api/v1/configmaps", "/api/v1/namespaces/demo/configmaps":
 		if requireMeta() {
@@ -399,11 +436,25 @@ func (f *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "/apis/broken.example.org/v1":
 		writeStatus(w, http.StatusServiceUnavailable, "ServiceUnavailable", "aggregated API is down")
 	case "/apis/traefik.io/v1alpha1/namespaces/demo/ingressroutes", "/apis/traefik.io/v1alpha1/ingressroutes":
-		if metaOnly {
-			io.WriteString(w, list(metaItem("demo", "web"), metaItem("demo", "admin"), metaItem("demo", "status")))
-		} else {
-			io.WriteString(w, list(routeWeb, routeAdmin, routeStatus))
+		items := []string{routeWeb, routeAdmin, routeStatus}
+		if p == "/apis/traefik.io/v1alpha1/ingressroutes" {
+			items = append(items, x.routes...)
 		}
+		if metaOnly {
+			items = metaOf(items)
+		}
+		io.WriteString(w, list(items...))
+	case "/apis/traefik.io/v1alpha1/namespaces/demo/ingressroutetcps", "/apis/traefik.io/v1alpha1/namespaces/demo/ingressrouteudps":
+		io.WriteString(w, list())
+	case "/apis/traefik.io/v1alpha1/ingressroutetcps", "/apis/traefik.io/v1alpha1/ingressrouteudps":
+		items := x.tcpRoutes
+		if strings.HasSuffix(p, "udps") {
+			items = x.udpRoutes
+		}
+		if metaOnly {
+			items = metaOf(items)
+		}
+		io.WriteString(w, list(items...))
 	case "/api/v1/namespaces/demo/secrets/db":
 		io.WriteString(w, secretDB)
 	case "/api/v1/namespaces/demo/configmaps/app-config":
@@ -420,20 +471,24 @@ func (f *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // collections lists every fixture by the path of its cluster-wide list.
 func (f *Server) collections(x extra) map[string][]string {
 	return map[string][]string{
-		"/api/v1/namespaces":                      append([]string{nsDemo, nsKubeSystem}, x.namespaces...),
-		"/api/v1/nodes":                           {nodeCP, nodeWorker},
-		"/api/v1/pods":                            append([]string{podAPI, podExporter}, x.pods...),
-		"/api/v1/services":                        {svcAPI},
-		"/api/v1/persistentvolumeclaims":          append([]string{pvcData}, x.pvcs...),
-		"/apis/apps/v1/deployments":               append([]string{deployAPI}, x.deployments...),
-		"/apis/apps/v1/daemonsets":                {dsExporter},
-		"/apis/networking.k8s.io/v1/ingresses":    {ingAPI},
-		"/apis/batch/v1/jobs":                     {jobBackup},
-		"/apis/batch/v1/cronjobs":                 {cronBackup},
-		"/apis/apps/v1/replicasets":               {rsAPICurrent, rsAPIPrevious},
-		"/api/v1/secrets":                         helmSecrets(),
-		"/api/v1/configmaps":                      {configApp},
-		"/apis/traefik.io/v1alpha1/ingressroutes": {routeWeb, routeAdmin, routeStatus},
+		"/api/v1/namespaces": append([]string{nsDemo, nsKubeSystem}, x.namespaces...),
+		"/api/v1/nodes":      {nodeCP, nodeWorker},
+		"/api/v1/pods":       append([]string{podAPI, podExporter}, x.pods...),
+		"/api/v1/services":   append([]string{svcAPI}, x.services...),
+		"/apis/discovery.k8s.io/v1/endpointslices":   append([]string{sliceAPI}, x.slices...),
+		"/api/v1/persistentvolumeclaims":             append([]string{pvcData}, x.pvcs...),
+		"/apis/apps/v1/deployments":                  append([]string{deployAPI}, x.deployments...),
+		"/apis/apps/v1/daemonsets":                   {dsExporter},
+		"/apis/networking.k8s.io/v1/ingresses":       append([]string{ingAPI}, x.ingresses...),
+		"/apis/apps/v1/statefulsets":                 x.statefulsets,
+		"/apis/batch/v1/jobs":                        {jobBackup},
+		"/apis/batch/v1/cronjobs":                    {cronBackup},
+		"/apis/apps/v1/replicasets":                  {rsAPICurrent, rsAPIPrevious},
+		"/api/v1/secrets":                            helmSecrets(),
+		"/api/v1/configmaps":                         {configApp},
+		"/apis/traefik.io/v1alpha1/ingressroutes":    append([]string{routeWeb, routeAdmin, routeStatus}, x.routes...),
+		"/apis/traefik.io/v1alpha1/ingressroutetcps": x.tcpRoutes,
+		"/apis/traefik.io/v1alpha1/ingressrouteudps": x.udpRoutes,
 	}
 }
 
@@ -442,6 +497,7 @@ var kinds = map[string]string{
 	"persistentvolumeclaims": "PersistentVolumeClaim", "deployments": "Deployment", "daemonsets": "DaemonSet",
 	"replicasets": "ReplicaSet", "secrets": "Secret", "configmaps": "ConfigMap",
 	"ingresses": "Ingress", "jobs": "Job", "cronjobs": "CronJob", "ingressroutes": "IngressRoute",
+	"statefulsets": "StatefulSet", "endpointslices": "EndpointSlice", "ingressroutetcps": "IngressRouteTCP", "ingressrouteudps": "IngressRouteUDP",
 }
 
 // find returns the fixture a single-object path such as

@@ -9,6 +9,7 @@ import { lineChart } from './chart.js';
 import { plot, sparkline } from './plot.js';
 import { lookSelf, lookVulns, LookupError } from './versions.js';
 import { REGISTRY_VIEWS, loadRegistry, renderRegistry, membersTable } from './registry.js';
+import { renderNetMap } from './netmap.js';
 
 const REFRESH_MS = 10000;
 const FOLLOW_MS = 3000;
@@ -17,7 +18,7 @@ const ROW_LIMIT = 500;
 const TOKEN_KEY = 'kartal.token';
 
 const VIEWS = ['overview', 'pods', 'deployments', 'statefulsets', 'daemonsets', 'jobs', 'cronjobs', 'workloads',
-  'services', 'ingresses', 'configmaps', 'secrets', 'certificates', 'volumeclaims', 'helm', 'nodes', 'namespaces', 'events',
+  'netmap', 'services', 'ingresses', 'configmaps', 'secrets', 'certificates', 'volumeclaims', 'helm', 'nodes', 'namespaces', 'events',
   'alerts', 'appmetrics', 'explore', 'dashboards', 'uptime', 'changes', 'releases', 'audit', 'users', 'resources',
   'placement', 'netcheck', 'sizing', 'probes', 'rollouts', 'updates', ...REGISTRY_VIEWS, 'groups', 'access', 'sessions', 'adminlog'];
 // Views that are not about one namespace.
@@ -41,7 +42,8 @@ const KIND_API = {
   DaemonSet: 'apps/v1/daemonsets', Service: 'core/v1/services', Ingress: 'networking.k8s.io/v1/ingresses',
   ConfigMap: 'core/v1/configmaps', Secret: 'core/v1/secrets', PersistentVolumeClaim: 'core/v1/persistentvolumeclaims',
   Job: 'batch/v1/jobs', CronJob: 'batch/v1/cronjobs', Node: 'core/v1/nodes', Namespace: 'core/v1/namespaces',
-  IngressRoute: 'traefik.io/v1alpha1/ingressroutes',
+  IngressRoute: 'traefik.io/v1alpha1/ingressroutes', IngressRouteTCP: 'traefik.io/v1alpha1/ingressroutetcps',
+  IngressRouteUDP: 'traefik.io/v1alpha1/ingressrouteudps',
 };
 const API_KIND = Object.fromEntries(Object.entries(KIND_API).map(([k, v]) => [v, k]));
 // Views that show one kind of workload out of the workloads list.
@@ -76,7 +78,7 @@ const LAST_VIEW_KEY = 'kartal.lastView.';
 const NAV = [
   { items: ['overview'] },
   { group: 'workloads', items: ['pods', 'deployments', 'statefulsets', 'daemonsets', 'jobs', 'cronjobs'] },
-  { group: 'grpNetwork', items: ['services', 'ingresses'] },
+  { group: 'grpNetwork', items: ['netmap', 'services', 'ingresses'] },
   { group: 'grpConfig', items: ['configmaps', 'secrets', 'certificates'] },
   { group: 'grpStorage', items: ['volumeclaims'] },
   { group: 'grpApps', items: ['helm', 'releases', 'rollouts', 'sizing', 'probes'] },
@@ -123,7 +125,30 @@ const STRINGS = {
     grpApps: 'Applications', grpOps: 'Operations',
     navSearch: 'Search the menu…', navFavorites: 'Favorites', navFavAdd: 'Add to favorites', navFavRemove: 'Remove from favorites',
     navCollapse: 'Close this group', navExpand: 'Open this group', navNeedsAttention: '{0} need attention',
-    sizing: 'Right-sizing', rollouts: 'Rollouts', probes: 'Probes',
+    sizing: 'Right-sizing', rollouts: 'Rollouts', probes: 'Probes', netmap: 'Network map',
+    'nm.colEntry': 'Comes in', 'nm.colRoute': 'Routes', 'nm.colService': 'Services', 'nm.colBackend': 'Behind them',
+    'nm.kindEntry': 'entry point', 'nm.kindClass': 'Ingress class', 'nm.kindAddress': 'address',
+    'nm.hint': 'How traffic reaches the pods, left to right: where it comes in (Traefik’s entry points, NodePort and LoadBalancer Services), the routes, the Services and what is behind them. Point at a box, or click it, to follow its path. Red is where nothing gets through, amber where not all of it does.',
+    'nm.outbound': 'Kubernetes does not record which pods connect to which database: only what is declared shows, such as ExternalName Services, Services with addresses listed by hand, and TCP routes. Databases are guessed from their ports.',
+    'nm.noEndpoints': 'This cluster’s agent does not report what backs the Services: it is older than this page, or lacks the EndpointSlice rights of deploy/agent/rbac.yaml. The map ends at the Services.',
+    'nm.noTraefik': 'No Traefik was found whose arguments name its entry points (or it is in a namespace you do not see), so the routes are not checked against them.',
+    'nm.broken': '{0} broken', 'nm.toLook': '{0} to look at', 'nm.allFine': 'Every route reaches a ready pod',
+    'nm.empty': 'Nothing to draw: there are no routes or Services here.', 'nm.counts': 'routes: {0} · Services: {1}',
+    'nm.more': '…and {0} more', 'nm.default': '(default)', 'nm.dbGuess': 'A database, by its port', 'nm.middleware': 'Middleware',
+    'nmf.address': 'port {0}', 'nmf.addressUnknown': 'port not known', 'nmf.allEntryPoints': 'all entry points',
+    'nmf.traefik': 'Traefik {0}', 'nmf.hostPort': 'hostPort {0} on {1}', 'nmf.hostNetwork': 'port {0} of {1} itself (hostNetwork)', 'nmf.viaLoadBalancer': 'LoadBalancer {0}: {1}',
+    'nmf.viaNodePort': 'NodePort {0}: port {1} of every node', 'nmf.viaService': 'Service {0}:{1}', 'nmf.watches': 'routes of {0} only',
+    'nmf.passthrough': 'TLS passed through', 'nmf.tlsSecret': 'TLS: {0}', 'nmf.certResolver': 'TLS from {0}',
+    'nmf.tlsDefault': 'TLS, the default certificate', 'nmf.class': 'class {0}', 'nmf.type': '{0}', 'nmf.externalName': 'stands for {0}',
+    'nmf.headless': 'headless', 'nmf.clusterIP': '{0}', 'nmf.noSelector': 'no selector: addresses listed by hand',
+    'nmf.pods': '{0}/{1} pods ready', 'nmf.nodes': 'on {0}', 'nmf.ports': 'port {0}', 'nmf.hidden': 'in a namespace you do not see',
+    'nmp.noRules': 'It has no rules.', 'nmp.noTarget': 'It sends traffic nowhere.', 'nmp.noService': 'Service {0} is not there.',
+    'nmp.noPort': 'Service {0} has no port {1}.', 'nmp.noPortNamed': 'It names no port of {0}, which has several.',
+    'nmp.notWatched': 'No Traefik takes routes from {0}.', 'nmp.notWatchedBy': 'Entry point {0} is that of Traefik {1}, which does not take routes from {2}.',
+    'nmp.unknownEntryPoint': 'No Traefik has an entry point {0}.', 'nmp.missing': 'It is not in the cluster.',
+    'nmp.lbPending': 'It has no address yet.', 'nmp.noEndpoints': 'Its selector matches no pod.', 'nmp.noAddresses': 'No addresses are listed for it.',
+    'nmp.noneReady': 'None of its {0} pods is ready.', 'nmp.someNotReady': '{0} of its {1} pods are ready.',
+    'nmp.noPodReady': 'No pod is ready.', 'nmp.podsNotReady': '{0} of {1} pods are ready.', 'nmp.podNotReady': 'It is not ready.',
     prHint: 'Each workload’s containers and their probes. Without a readiness probe a pod gets traffic before it can answer, as it does in every deploy; without a liveness probe a pod that hangs is not restarted. A startup probe holds the others back while a slow app starts.',
     prReadiness: 'readiness', prLiveness: 'liveness', prStartup: 'startup', prContainer: 'Container',
     prMissing: '{0} without a readiness probe, {1} without a liveness probe', prAllFine: 'Every container has a readiness and a liveness probe.',
@@ -825,7 +850,30 @@ const STRINGS = {
     grpApps: 'Uygulamalar', grpOps: 'Operasyon',
     navSearch: 'Menüde ara…', navFavorites: 'Sık kullanılanlar', navFavAdd: 'Sık kullanılanlara ekle', navFavRemove: 'Sık kullanılanlardan çıkar',
     navCollapse: 'Bu grubu kapat', navExpand: 'Bu grubu aç', navNeedsAttention: '{0} tanesi ilgi bekliyor',
-    sizing: 'Kaynak önerisi', rollouts: 'Dağıtımlar', probes: 'Probe’lar',
+    sizing: 'Kaynak önerisi', rollouts: 'Dağıtımlar', probes: 'Probe’lar', netmap: 'Ağ haritası',
+    'nm.colEntry': 'Giriş', 'nm.colRoute': 'Yönlendirme', 'nm.colService': 'Servis', 'nm.colBackend': 'Arkasında',
+    'nm.kindEntry': 'giriş noktası', 'nm.kindClass': 'Ingress sınıfı', 'nm.kindAddress': 'adres',
+    'nm.hint': 'Trafiğin pod’lara nasıl ulaştığı, soldan sağa: nereden girdiği (Traefik’in giriş noktaları, NodePort ve LoadBalancer servisleri), yönlendirmeler, servisler ve arkalarındakiler. Bir kutunun üstüne gelin ya da tıklayın, yolu görünsün. Kırmızı hiçbir şeyin geçmediği, sarı bir kısmının geçmediği yerdir.',
+    'nm.outbound': 'Kubernetes hangi pod’un hangi veritabanına bağlandığını kaydetmez: yalnızca tanımlı olanlar görünür; ExternalName servisleri, adresleri elle verilmiş servisler ve TCP yönlendirmeleri gibi. Veritabanları portlarından tahmin edilir.',
+    'nm.noEndpoints': 'Bu cluster’ın agent’ı servislerin arkasında ne olduğunu bildirmiyor: bu sayfadan eski, ya da deploy/agent/rbac.yaml’daki EndpointSlice izni yok. Harita servislerde biter.',
+    'nm.noTraefik': 'Argümanlarında giriş noktaları yazan bir Traefik bulunamadı (ya da görmediğiniz bir namespace’te); yönlendirmeler giriş noktalarına göre denetlenmiyor.',
+    'nm.broken': '{0} kopuk', 'nm.toLook': '{0} bakılacak', 'nm.allFine': 'Her yönlendirme hazır bir pod’a ulaşıyor',
+    'nm.empty': 'Çizilecek bir şey yok: burada yönlendirme ya da servis yok.', 'nm.counts': '{0} yönlendirme · {1} servis',
+    'nm.more': '…ve {0} tane daha', 'nm.default': '(varsayılan)', 'nm.dbGuess': 'Veritabanı, portundan tahmin', 'nm.middleware': 'Middleware',
+    'nmf.address': 'port {0}', 'nmf.addressUnknown': 'portu bilinmiyor', 'nmf.allEntryPoints': 'tüm giriş noktaları',
+    'nmf.traefik': 'Traefik {0}', 'nmf.hostPort': '{1} üzerinde hostPort {0}', 'nmf.hostNetwork': '{1} node’unun kendi {0} portu (hostNetwork)', 'nmf.viaLoadBalancer': 'LoadBalancer {0}: {1}',
+    'nmf.viaNodePort': 'NodePort {0}: her node’un {1} portu', 'nmf.viaService': 'Servis {0}:{1}', 'nmf.watches': 'yalnızca {0} yönlendirmeleri',
+    'nmf.passthrough': 'TLS olduğu gibi geçer', 'nmf.tlsSecret': 'TLS: {0}', 'nmf.certResolver': 'TLS {0} ile',
+    'nmf.tlsDefault': 'TLS, varsayılan sertifika', 'nmf.class': 'sınıf {0}', 'nmf.type': '{0}', 'nmf.externalName': '{0} adını gösterir',
+    'nmf.headless': 'headless', 'nmf.clusterIP': '{0}', 'nmf.noSelector': 'selector yok: adresler elle verilmiş',
+    'nmf.pods': '{0}/{1} pod hazır', 'nmf.nodes': '{0} üzerinde', 'nmf.ports': 'port {0}', 'nmf.hidden': 'görmediğiniz bir namespace’te',
+    'nmp.noRules': 'Hiç kuralı yok.', 'nmp.noTarget': 'Trafiği hiçbir yere göndermiyor.', 'nmp.noService': '{0} servisi yok.',
+    'nmp.noPort': '{0} servisinin {1} portu yok.', 'nmp.noPortNamed': '{0} servisinin hangi portu olduğunu söylemiyor; servisin birden çok portu var.',
+    'nmp.notWatched': 'Hiçbir Traefik {0} yönlendirmelerini almıyor.', 'nmp.notWatchedBy': '{0} giriş noktası {1} Traefik’inin; o {2} yönlendirmelerini almıyor.',
+    'nmp.unknownEntryPoint': 'Hiçbir Traefik’te {0} giriş noktası yok.', 'nmp.missing': 'Cluster’da yok.',
+    'nmp.lbPending': 'Henüz adres verilmedi.', 'nmp.noEndpoints': 'Selector’ı hiçbir pod’la eşleşmiyor.', 'nmp.noAddresses': 'Arkasında adres verilmemiş.',
+    'nmp.noneReady': '{0} pod’unun hiçbiri hazır değil.', 'nmp.someNotReady': '{1} pod’undan {0} tanesi hazır.',
+    'nmp.noPodReady': 'Hiçbir pod hazır değil.', 'nmp.podsNotReady': '{1} pod’dan {0} tanesi hazır.', 'nmp.podNotReady': 'Hazır değil.',
     prHint: 'Her iş yükünün container’ları ve probe’ları. Readiness probe’u olmayan pod, cevap veremeden trafik alır; bu her deploy’da olur. Liveness probe’u olmayan pod takılırsa yeniden başlatılmaz. Startup probe’u, yavaş açılan bir uygulama açılana kadar diğerlerini bekletir.',
     prReadiness: 'readiness', prLiveness: 'liveness', prStartup: 'startup', prContainer: 'Container',
     prMissing: '{0} iş yükünde readiness, {1} iş yükünde liveness probe’u yok', prAllFine: 'Her container’ın readiness ve liveness probe’u var.',
@@ -2210,6 +2258,8 @@ async function loadView(signal) {
       return { nodes: await api(c + '/nodes', { signal }) };
     case 'sizing':
       return await api(c + '/sizing' + nsq, { signal });
+    case 'netmap':
+      return { map: await api(c + '/network-map' + nsq, { signal }) };
     case 'probes':
       return await api(c + '/workloads' + nsq, { signal });
     case 'rollouts': {
@@ -2990,6 +3040,7 @@ const NAV_ICONS = {
   rollouts: ['M12 20V7', 'M6.5 12.5L12 7l5.5 5.5', 'M5 4h14'],
   sizing: ['M4 18a8 8 0 1 1 16 0', 'M12 18l4-6', [12, 18, 1.2]],
   probes: ['M3 12h4l2-5 4 10 2-5h6'],
+  netmap: [[4.5, 12, 2.2], [12, 6, 2.2], [12, 18, 2.2], [19.5, 12, 2.2], 'M6.4 10.7l3.7-3.4', 'M6.4 13.3l3.7 3.4', 'M13.9 7.3l3.7 3.4', 'M13.9 16.7l3.7-3.4'],
   nodes: [[3, 4, 18, 7, 2], [3, 13, 18, 7, 2], 'M7 7.5h.01', 'M7 16.5h.01'],
   namespaces: ['M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z'],
   events: ['M13 3L5 13h6l-1 8 8-10h-6z'],
@@ -3130,6 +3181,12 @@ function renderBanner() {
 let drawnAt = 0;
 
 // regUI is what the image registry's pages (registry.js) draw with.
+// The network map's helpers (netmap.js).
+const nmUI = {
+  h, t, matches, nameLink, nsLink, redraw: () => renderContent(), namespace: () => state.ns,
+  words: () => state.q.toLowerCase().split(/\s+/).filter(Boolean),
+};
+
 const regUI = {
   h, t, button, pill, panel, emptyState, mono, bytes, age, ago, duration, copyText, modal, ask, toast, dialogField, formNote, api, download,
   grantChips, matches, routeHash, go, refresh: () => refresh(), me: () => state.me,
@@ -3165,6 +3222,7 @@ function renderContent() {
     case 'netcheck': body = renderNetCheck(state.data); break;
     case 'sizing': body = renderSizing(state.data); break;
     case 'probes': body = renderProbes(state.data); break;
+    case 'netmap': body = renderNetMap(state.data.map, nmUI); break;
     case 'rollouts': body = renderRollouts(state.data.items); break;
     case 'appmetrics': body = renderAppMetrics(state.data.watches, state.data.store); break;
     case 'explore': body = renderExplore(); break;
@@ -3427,13 +3485,13 @@ const TABLES = {
   },
   ingresses: {
     key: i => (i.kind || 'Ingress') + '/' + i.namespace + '/' + i.name,
-    text: i => [i.namespace, i.name, i.class, i.kind, ...(i.entryPoints || []), ...(i.rules || []).map(r => r.host + r.path + ' ' + r.backend)],
+    text: i => [i.namespace, i.name, i.class, i.kind, ...(i.entryPoints || []), ...(i.rules || []).map(r => (r.plain || r.host + r.path) + ' ' + r.backend)],
     columns: [
       ['name', i => nameLink(i.kind || 'Ingress', i.namespace, i.name), i => i.name],
       ['namespace', i => nsLink(i.namespace), i => i.namespace],
       ['class', i => [i.class || '—', i.kind ? h('div', { class: 'muted small-text' }, i.kind + (i.entryPoints && i.entryPoints.length ? ' · ' + i.entryPoints.join(', ') : '')) : null],
         i => i.class],
-      ['rules', i => (i.rules || []).map(r => h('div', null, hostLink(r.host, r.path, i.tls), h('span', { class: 'muted' }, ' → ' + r.backend)))],
+      ['rules', i => (i.rules || []).map(r => h('div', null, r.plain ? mono(r.plain) : hostLink(r.host, r.path, i.tls), h('span', { class: 'muted' }, ' → ' + r.backend)))],
       ['tls', i => (i.tls ? '✓' : '—')],
       ['age', i => age(i.createdAt), i => ageOf(i.createdAt)],
     ],
@@ -5380,13 +5438,16 @@ function renderRollouts(items) {
 
 // ---------------------------------------------------------------- routes and hosts
 
-// routeAsIngress shows a Traefik IngressRoute in the Ingresses' list.
+// routeAsIngress shows a Traefik route in the Ingresses' list. A TCP or UDP
+// route has no hosts to open: its rules show as they are written.
 function routeAsIngress(r) {
   const backend = (r.services || []).join(', ');
+  const kind = r.kind || 'IngressRoute';
+  const rules = kind === 'IngressRoute' ? (r.hosts && r.hosts.length ? r.hosts : ['']).map(host => ({ host, path: '', backend }))
+    : (r.rules && r.rules.length ? r.rules : [{}]).map(x => ({ plain: x.match || kind.slice(-3), host: '', path: '', backend }));
   return {
-    kind: 'IngressRoute', namespace: r.namespace, name: r.name, class: 'traefik', tls: r.tls, createdAt: r.createdAt,
-    entryPoints: r.entryPoints, tlsSecrets: r.tlsSecret ? [r.tlsSecret] : [], resolver: r.certResolver,
-    rules: (r.hosts && r.hosts.length ? r.hosts : ['']).map(host => ({ host, path: '', backend })),
+    kind, namespace: r.namespace, name: r.name, class: 'traefik', tls: r.tls, createdAt: r.createdAt,
+    entryPoints: r.entryPoints, tlsSecrets: r.tlsSecret ? [r.tlsSecret] : [], resolver: r.certResolver, rules,
   };
 }
 

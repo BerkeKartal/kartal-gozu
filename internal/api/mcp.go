@@ -526,6 +526,8 @@ var mcpKinds = []struct{ kind, gvr, short string }{
 	{"ClusterRole", "rbac.authorization.k8s.io/v1/clusterroles", ""},
 	{"ClusterRoleBinding", "rbac.authorization.k8s.io/v1/clusterrolebindings", ""},
 	{"IngressRoute", "traefik.io/v1alpha1/ingressroutes", ""},
+	{"IngressRouteTCP", "traefik.io/v1alpha1/ingressroutetcps", ""},
+	{"IngressRouteUDP", "traefik.io/v1alpha1/ingressrouteudps", ""},
 }
 
 // resolveKind reads a kind ("Deployment", "deployments", "deploy") or an

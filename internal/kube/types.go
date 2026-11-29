@@ -58,10 +58,12 @@ type Node struct {
 type Service struct {
 	Metadata Meta `json:"metadata"`
 	Spec     struct {
-		Type      string            `json:"type"`
-		ClusterIP string            `json:"clusterIP"`
-		Selector  map[string]string `json:"selector"`
-		Ports     []struct {
+		Type         string            `json:"type"`
+		ClusterIP    string            `json:"clusterIP"`
+		ExternalName string            `json:"externalName"`
+		ExternalIPs  []string          `json:"externalIPs"`
+		Selector     map[string]string `json:"selector"`
+		Ports        []struct {
 			Name       string      `json:"name"`
 			Port       int32       `json:"port"`
 			TargetPort IntOrString `json:"targetPort"`
@@ -69,11 +71,44 @@ type Service struct {
 			Protocol   string      `json:"protocol"`
 		} `json:"ports"`
 	} `json:"spec"`
+	Status struct {
+		LoadBalancer struct {
+			Ingress []struct {
+				IP       string `json:"ip"`
+				Hostname string `json:"hostname"`
+			} `json:"ingress"`
+		} `json:"loadBalancer"`
+	} `json:"status"`
+}
+
+// EndpointSlice says which pods, or which addresses for a Service without a
+// selector, a Service sends its traffic to, and on which ports.
+type EndpointSlice struct {
+	Metadata  Meta `json:"metadata"`
+	Endpoints []struct {
+		Addresses  []string `json:"addresses"`
+		Conditions struct {
+			// Ready unset means ready.
+			Ready *bool `json:"ready"`
+		} `json:"conditions"`
+		TargetRef *struct {
+			Kind string `json:"kind"`
+			Name string `json:"name"`
+		} `json:"targetRef"`
+		NodeName string `json:"nodeName"`
+	} `json:"endpoints"`
+	Ports []struct {
+		Name *string `json:"name"`
+		Port *int32  `json:"port"`
+	} `json:"ports"`
 }
 
 type Ingress struct {
-	Metadata Meta `json:"metadata"`
-	Spec     struct {
+	Metadata struct {
+		Meta
+		Annotations map[string]string `json:"annotations"`
+	} `json:"metadata"`
+	Spec struct {
 		IngressClassName *string `json:"ingressClassName"`
 		TLS              []struct {
 			Hosts      []string `json:"hosts"`
@@ -215,6 +250,9 @@ type Container struct {
 	// RestartPolicy "Always" on an init container makes it a sidecar.
 	RestartPolicy string          `json:"restartPolicy"`
 	Ports         []ContainerPort `json:"ports"`
+	// Command and Args tell, for Traefik, its entry points and providers.
+	Command []string `json:"command"`
+	Args    []string `json:"args"`
 	// Only whether each probe is there matters here.
 	ReadinessProbe *struct{} `json:"readinessProbe"`
 	LivenessProbe  *struct{} `json:"livenessProbe"`
@@ -224,11 +262,15 @@ type Container struct {
 type ContainerPort struct {
 	Name          string `json:"name"`
 	ContainerPort int32  `json:"containerPort"`
+	HostPort      int32  `json:"hostPort"`
 	Protocol      string `json:"protocol"`
 }
 
 type PodTemplate struct {
 	Spec struct {
+		// HostNetwork puts the pods on their node's network: their ports
+		// are the node's.
+		HostNetwork  bool              `json:"hostNetwork"`
 		Containers   []Container       `json:"containers"`
 		NodeSelector map[string]string `json:"nodeSelector"`
 		Affinity     *Affinity         `json:"affinity"`
@@ -417,7 +459,8 @@ type ReplicaSet struct {
 }
 
 // IngressRoute is Traefik's own kind of route (traefik.io, or
-// traefik.containo.us before Traefik 3).
+// traefik.containo.us before Traefik 3); IngressRouteTCP and
+// IngressRouteUDP have the same shape, a UDP route without a match.
 type IngressRoute struct {
 	Metadata Meta `json:"metadata"`
 	Spec     struct {
@@ -425,14 +468,19 @@ type IngressRoute struct {
 		Routes      []struct {
 			Match    string `json:"match"`
 			Services []struct {
-				Name string      `json:"name"`
-				Port IntOrString `json:"port"`
-				Kind string      `json:"kind"`
+				Name      string      `json:"name"`
+				Namespace string      `json:"namespace"`
+				Port      IntOrString `json:"port"`
+				Kind      string      `json:"kind"`
 			} `json:"services"`
+			Middlewares []struct {
+				Name string `json:"name"`
+			} `json:"middlewares"`
 		} `json:"routes"`
 		TLS *struct {
 			SecretName   string `json:"secretName"`
 			CertResolver string `json:"certResolver"`
+			Passthrough  bool   `json:"passthrough"`
 		} `json:"tls"`
 	} `json:"spec"`
 }

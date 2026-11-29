@@ -88,7 +88,7 @@ func run(listen, adminToken string, namespaces int, withLDAP, withRegistry bool,
 	defer stop()
 
 	clusters := []demoCluster{
-		{"production", &fakekube.Server{Extra: namespaces, Live: true, NetCheckDelay: 4 * time.Second}},
+		{"production", &fakekube.Server{Extra: namespaces, Live: true, NetCheckDelay: 4 * time.Second, Network: true}},
 		// Staging runs release candidates of every other team's app.
 		{"staging", &fakekube.Server{Extra: 4, NoMetrics: true, Variant: "-rc1"}},
 	}

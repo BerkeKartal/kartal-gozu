@@ -67,12 +67,17 @@ func TestCollectWholeCluster(t *testing.T) {
 		t.Errorf("workloads = %+v", snap.Workloads)
 	}
 
+	// The named target port as the EndpointSlice resolves it.
 	wantPorts := []protocol.ServicePort{
-		{Name: "http", Port: 80, TargetPort: "http", Protocol: "TCP"},
-		{Name: "https", Port: 443, TargetPort: "8443", Protocol: "TCP"},
+		{Name: "http", Port: 80, TargetPort: "http", Protocol: "TCP", EndpointPort: 8080},
+		{Name: "https", Port: 443, TargetPort: "8443", Protocol: "TCP", EndpointPort: 8443},
 	}
 	if len(snap.Services) != 1 || !reflect.DeepEqual(snap.Services[0].Ports, wantPorts) {
 		t.Errorf("services = %+v", snap.Services)
+	}
+	wantEndpoints := []protocol.Endpoint{{Pod: "api-7c9f-abcde", IP: "10.0.0.5", Node: "worker1", Ready: false}}
+	if !snap.EndpointsKnown || !reflect.DeepEqual(snap.Services[0].Endpoints, wantEndpoints) {
+		t.Errorf("endpoints (known %v) = %+v", snap.EndpointsKnown, snap.Services[0].Endpoints)
 	}
 	if len(snap.Ingresses) != 1 || !snap.Ingresses[0].TLS || snap.Ingresses[0].Class != "traefik" ||
 		!reflect.DeepEqual(snap.Ingresses[0].Rules, []protocol.IngressRule{{Host: "demo.example.org", Path: "/", Backend: "api:80"}}) {

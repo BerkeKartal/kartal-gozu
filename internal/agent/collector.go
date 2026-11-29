@@ -84,6 +84,7 @@ func (c *Collector) Collect(ctx context.Context) *protocol.Snapshot {
 		mu                                    sync.Mutex
 		deployments, statefulsets, daemonsets []protocol.Workload
 		nodeUsage, podUsage                   map[string]protocol.Resources
+		endpoints                             map[string][]kube.EndpointSlice
 	)
 	fail := func(what string, err error) {
 		mu.Lock()
@@ -130,6 +131,7 @@ func (c *Collector) Collect(ctx context.Context) *protocol.Snapshot {
 		},
 		func() { snap.Pods = each(ctx, c, fail, "pods", "/api/v1", "pods", nil, toPod) },
 		func() { snap.Services = each(ctx, c, fail, "services", "/api/v1", "services", nil, toService) },
+		func() { endpoints = c.endpointSlices(ctx, fail) },
 		func() {
 			snap.Ingresses = each(ctx, c, fail, "ingresses", "/apis/networking.k8s.io/v1", "ingresses", nil, toIngress)
 		},
@@ -175,6 +177,10 @@ func (c *Collector) Collect(ctx context.Context) *protocol.Snapshot {
 
 	snap.Workloads = append(append(deployments, statefulsets...), daemonsets...)
 	snap.MetricsAvailable = nodeUsage != nil || podUsage != nil
+	if endpoints != nil {
+		snap.EndpointsKnown = true
+		addEndpoints(snap.Services, endpoints)
+	}
 	if c.VolumeStats {
 		c.addVolumeStats(ctx, snap)
 	}
@@ -386,6 +392,7 @@ func replicatedWorkload(kind string, r kube.Replicated) protocol.Workload {
 		NodeSelector:       r.Spec.Template.Spec.NodeSelector,
 		NodeAffinity:       affinityKeys(r.Spec.Template),
 		Probes:             probes(r.Spec.Template),
+		Traefik:            traefikOf(r.Spec.Template),
 	}
 }
 
@@ -405,6 +412,7 @@ func daemonSetWorkload(d kube.DaemonSet) protocol.Workload {
 		NodeSelector:       d.Spec.Template.Spec.NodeSelector,
 		NodeAffinity:       affinityKeys(d.Spec.Template),
 		Probes:             probes(d.Spec.Template),
+		Traefik:            traefikOf(d.Spec.Template),
 	}
 }
 
@@ -587,6 +595,19 @@ func toService(s kube.Service) protocol.Service {
 		Selector:  s.Spec.Selector,
 		CreatedAt: s.Metadata.CreationTimestamp,
 	}
+	// The field means something for a Service of type ExternalName only.
+	if s.Spec.Type == "ExternalName" {
+		out.ExternalName = s.Spec.ExternalName
+	}
+	addresses := slices.Clone(s.Spec.ExternalIPs)
+	for _, in := range s.Status.LoadBalancer.Ingress {
+		addresses = append(addresses, in.IP, in.Hostname)
+	}
+	for _, a := range addresses {
+		if a != "" && !slices.Contains(out.ExternalIPs, a) {
+			out.ExternalIPs = append(out.ExternalIPs, a)
+		}
+	}
 	for _, p := range s.Spec.Ports {
 		out.Ports = append(out.Ports, protocol.ServicePort{
 			Name: p.Name, Port: p.Port, TargetPort: string(p.TargetPort), NodePort: p.NodePort, Protocol: p.Protocol,
@@ -604,6 +625,11 @@ func toIngress(in kube.Ingress) protocol.Ingress {
 	}
 	if in.Spec.IngressClassName != nil {
 		out.Class = *in.Spec.IngressClassName
+	}
+	for _, ep := range strings.Split(in.Metadata.Annotations["traefik.ingress.kubernetes.io/router.entrypoints"], ",") {
+		if ep = strings.TrimSpace(ep); ep != "" {
+			out.EntryPoints = append(out.EntryPoints, ep)
+		}
 	}
 	for _, t := range in.Spec.TLS {
 		out.TLSHosts = append(out.TLSHosts, t.Hosts...)
@@ -734,31 +760,50 @@ func toEvent(e kube.Event) protocol.Event {
 // Traefik 2.10, traefik.containo.us before.
 var traefikGroups = []string{"/apis/traefik.io/v1alpha1", "/apis/traefik.containo.us/v1alpha1"}
 
-// routes lists Traefik's IngressRoutes, from the first group the cluster
-// has; a cluster without Traefik has none, which is no error.
+// routeKind is a kind of Traefik route and the resource it is listed by.
+type routeKind struct{ resource, kind string }
+
+var routeKinds = []routeKind{
+	{"ingressroutes", protocol.KindIngressRoute},
+	{"ingressroutetcps", protocol.KindIngressRouteTCP},
+	{"ingressrouteudps", protocol.KindIngressRouteUDP},
+}
+
+// routes lists Traefik's routes of every kind, from the first group the
+// cluster has IngressRoutes in; a cluster without Traefik has none, nor one
+// without its TCP or UDP routes, which is no error.
 func (c *Collector) routes(ctx context.Context, fail func(string, error)) []protocol.Route {
 	for _, group := range traefikGroups {
-		var out []protocol.Route
-		missing := false
-		for _, scope := range c.scopes() {
-			items, err := kube.ListAll[kube.IngressRoute](ctx, c.Kube, group+scope+"/ingressroutes", nil)
-			if kube.IsNotFound(err) {
-				missing = true
-				break
-			}
-			if err != nil {
-				fail("ingressroutes", err)
-				return out
-			}
-			for _, it := range items {
-				out = append(out, toRoute(it))
-			}
+		out, found := c.routesOf(ctx, fail, group, routeKinds[0])
+		if !found {
+			continue
 		}
-		if !missing {
-			return out
+		for _, k := range routeKinds[1:] {
+			more, _ := c.routesOf(ctx, fail, group, k)
+			out = append(out, more...)
 		}
+		return out
 	}
 	return nil
+}
+
+// routesOf lists one kind of route in every scope; found is false when the
+// cluster does not have that kind.
+func (c *Collector) routesOf(ctx context.Context, fail func(string, error), group string, k routeKind) (out []protocol.Route, found bool) {
+	for _, scope := range c.scopes() {
+		items, err := kube.ListAll[kube.IngressRoute](ctx, c.Kube, group+scope+"/"+k.resource, nil)
+		if kube.IsNotFound(err) {
+			return nil, false
+		}
+		if err != nil {
+			fail(k.resource, err)
+			return out, true
+		}
+		for _, it := range items {
+			out = append(out, toRoute(k.kind, it))
+		}
+	}
+	return out, true
 }
 
 var (
@@ -781,18 +826,24 @@ func ruleHosts(match string) []string {
 	return out
 }
 
-func toRoute(r kube.IngressRoute) protocol.Route {
+func toRoute(kind string, r kube.IngressRoute) protocol.Route {
 	out := protocol.Route{
+		Kind:        kind,
 		Namespace:   r.Metadata.Namespace,
 		Name:        r.Metadata.Name,
 		EntryPoints: r.Spec.EntryPoints,
 		CreatedAt:   r.Metadata.CreationTimestamp,
 	}
 	for _, rt := range r.Spec.Routes {
+		// A TCP route's HostSNI is no Host rule; its hosts are no sites.
 		for _, h := range ruleHosts(rt.Match) {
 			if !slices.Contains(out.Hosts, h) {
 				out.Hosts = append(out.Hosts, h)
 			}
+		}
+		rule := protocol.RouteRule{Match: rt.Match}
+		for _, m := range rt.Middlewares {
+			rule.Middlewares = append(rule.Middlewares, m.Name)
 		}
 		for _, svc := range rt.Services {
 			name := svc.Name
@@ -802,10 +853,12 @@ func toRoute(r kube.IngressRoute) protocol.Route {
 			if !slices.Contains(out.Services, name) {
 				out.Services = append(out.Services, name)
 			}
+			rule.Services = append(rule.Services, protocol.RouteService{Namespace: svc.Namespace, Name: svc.Name, Port: string(svc.Port), Kind: svc.Kind})
 		}
+		out.Rules = append(out.Rules, rule)
 	}
 	if t := r.Spec.TLS; t != nil {
-		out.TLS, out.TLSSecret, out.CertResolver = true, t.SecretName, t.CertResolver
+		out.TLS, out.TLSSecret, out.CertResolver, out.Passthrough = true, t.SecretName, t.CertResolver, t.Passthrough
 	}
 	return out
 }

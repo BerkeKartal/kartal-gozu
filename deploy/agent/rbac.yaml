@@ -24,10 +24,15 @@ rules:
     # NetworkPolicies say why a pod's metrics cannot be read.
     resources: ["ingresses", "networkpolicies"]
     verbs: ["get", "list"]
-  # Traefik's IngressRoutes, shown next to the Ingresses; a cluster without
-  # Traefik simply has none.
+  # What backs each Service (its pods, or addresses listed by hand), for the
+  # network map.
+  - apiGroups: ["discovery.k8s.io"]
+    resources: ["endpointslices"]
+    verbs: ["get", "list"]
+  # Traefik's routes, shown next to the Ingresses and on the network map; a
+  # cluster without Traefik simply has none.
   - apiGroups: ["traefik.io", "traefik.containo.us"]
-    resources: ["ingressroutes"]
+    resources: ["ingressroutes", "ingressroutetcps", "ingressrouteudps"]
     verbs: ["get", "list"]
   - apiGroups: ["metrics.k8s.io"]
     resources: ["nodes", "pods"]

@@ -7,19 +7,30 @@ import (
 	"time"
 
 	"github.com/BerkeKartal/kartal-gozu/internal/auth"
+	"github.com/BerkeKartal/kartal-gozu/internal/netmap"
 	"github.com/BerkeKartal/kartal-gozu/internal/protocol"
 	"github.com/BerkeKartal/kartal-gozu/internal/rollout"
 )
 
 // routeWorkloads adds what the server learns about workloads over time: the
 // requests and limits their usage suggests, and how their new versions
-// rolled out. Also Traefik's IngressRoutes, next to the Ingresses.
+// rolled out. Also Traefik's IngressRoutes, next to the Ingresses, and the
+// network map of how traffic reaches the pods.
 func (s *Server) routeWorkloads(mux *http.ServeMux) {
 	const c = "/api/v1/clusters/{cluster}"
 	mux.HandleFunc("GET "+c+"/sizing", s.inCluster(auth.Viewer, anywhere, s.sizingList))
 	mux.HandleFunc("GET "+c+"/routes", snapshotList(s, func(x *protocol.Snapshot) []protocol.Route { return x.Routes },
 		func(x protocol.Route) string { return x.Namespace }, nil))
+	mux.HandleFunc("GET "+c+"/network-map", s.inCluster(auth.Viewer, anywhere, s.networkMap))
 	mux.HandleFunc("GET /api/v1/rollouts", s.require(auth.Viewer, s.rolloutList))
+}
+
+// networkMap lays out how traffic reaches the pods of the namespaces the
+// user sees, or of ?namespace=.
+func (s *Server) networkMap(w http.ResponseWriter, r *http.Request) {
+	cluster, ns := r.PathValue("cluster"), r.URL.Query().Get("namespace")
+	whole := userOf(r).RoleIn(cluster, "") >= auth.Viewer
+	s.fromSnapshot(w, r, func(snap *protocol.Snapshot) any { return netmap.Build(snap, ns, whole) })
 }
 
 // sizingList suggests requests and limits for the workloads the user sees,
