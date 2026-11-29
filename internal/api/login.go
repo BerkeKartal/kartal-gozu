@@ -151,9 +151,22 @@ func (t *throttle) failed(name string, now time.Time) {
 	if t.byName == nil {
 		t.byName = map[string][]time.Time{}
 	}
+	// Names tried once and never again would stay: sweep them out now
+	// and then.
+	if len(t.byName) >= maxThrottled {
+		for n, fails := range t.byName {
+			if len(recent(fails, now, nameWindow)) == 0 {
+				delete(t.byName, n)
+			}
+		}
+	}
 	t.byName[name] = append(t.byName[name], now)
 	t.all = append(t.all, now)
 }
+
+// maxThrottled is how many names' failures are kept before the old ones
+// are swept out.
+const maxThrottled = 1000
 
 func (t *throttle) succeeded(name string) {
 	t.mu.Lock()

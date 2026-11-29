@@ -778,7 +778,10 @@ func (m *Manager) Test(ctx context.Context) map[string]string {
 		if !enabled(nt) {
 			continue
 		}
-		if err := nt.Send(ctx, n); err != nil {
+		sctx, cancel := context.WithTimeout(ctx, sendTimeout)
+		err := nt.Send(sctx, n)
+		cancel()
+		if err != nil {
 			out[nt.Name()] = err.Error()
 		} else {
 			out[nt.Name()] = "ok"

@@ -205,7 +205,8 @@ func (a *Agent) poll(ctx context.Context) ([]protocol.Command, error) {
 		return nil, statusError(resp)
 	}
 	var cmds []protocol.Command
-	if err := json.NewDecoder(resp.Body).Decode(&cmds); err != nil {
+	// Commands carry YAML to save at most; more is no command list.
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 64<<20)).Decode(&cmds); err != nil {
 		return nil, fmt.Errorf("decode commands: %w", err)
 	}
 	return cmds, nil
