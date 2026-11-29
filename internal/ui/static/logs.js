@@ -67,8 +67,10 @@ function query(s, extra) {
 // loadLogs asks the server for what a page shows. A search it cannot
 // read comes back as the page's error, with the search to correct.
 export async function loadLogs(view, x, api, signal) {
-  if (!x && lg.lastX && view !== 'logsources') x = lg.lastX;
-  lg.lastX = x || '';
+  if (view !== 'logsources') {
+    if (!x && lg.lastX) x = lg.lastX;
+    lg.lastX = x || '';
+  }
   const s = parseX(x);
   const key = view + '\u0000' + (x || '');
   if (key !== lg.key) {
@@ -96,9 +98,26 @@ export async function loadLogs(view, x, api, signal) {
   }
 }
 
-// go opens a page of the logs with a search.
+// go opens a page of the logs with a search. One with nothing in it is
+// "{}", since a page opened without a search shows the last one.
 function go(ui, view, s) {
-  location.hash = ui.routeHash({ view, x: encodeX(s), rest: [] });
+  location.hash = ui.routeHash({ view, x: encodeX(s) || '{}', rest: [] });
+}
+
+// searchNamespaces are the namespaces the search of x keeps to (the last
+// search's, for a page opened without one), for the namespace picker.
+export function searchNamespaces(x) {
+  return parseX(x || lg.lastX).filters.namespace || [];
+}
+
+// inNamespace is that search kept to one namespace, or to none: the
+// workload, pod or container it picked in the one before go with it.
+export function inNamespace(x, ns) {
+  const s = parseX(x || lg.lastX);
+  const filters = { ...s.filters };
+  for (const k of ['namespace', 'workload', 'pod', 'container']) delete filters[k];
+  if (ns) filters.namespace = [ns];
+  return encodeX({ ...s, filters }) || '{}';
 }
 
 export function renderLogs(view, data, ui) {

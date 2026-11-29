@@ -10,7 +10,7 @@ import { plot, sparkline } from './plot.js';
 import { lookSelf, lookVulns, LookupError } from './versions.js';
 import { REGISTRY_VIEWS, loadRegistry, renderRegistry, membersTable } from './registry.js';
 import { renderNetMap } from './netmap.js';
-import { LOG_VIEWS, loadLogs, renderLogs, encodeX } from './logs.js';
+import { LOG_VIEWS, loadLogs, renderLogs, encodeX, searchNamespaces, inNamespace } from './logs.js';
 
 const REFRESH_MS = 10000;
 const FOLLOW_MS = 3000;
@@ -2019,9 +2019,11 @@ function onRoute() {
       state.x = r.x;
       renderContent();
     }
-    // Another search of the logs: its lines are asked for.
+    // Another search of the logs: its lines are asked for, and the
+    // namespace picker shows the namespaces it keeps to.
     if (LOGS_SET.has(r.view) && r.x !== state.x) {
       state.x = r.x;
+      if (!state.nsMenuOpen) renderNsPicker();
       refresh();
     }
     return;
@@ -2123,6 +2125,8 @@ function clusterPath(cluster = state.cluster) { return 'clusters/' + enc(cluster
 
 let seq = 0;
 let inflight = null;
+// Whether the refresh in flight is one of its own, which another may cancel.
+let inflightAuto = false;
 let timer = 0;
 
 function scheduleRefresh() {
@@ -2139,10 +2143,19 @@ function stopRefresh() {
 }
 
 async function refresh({ auto = false } = {}) {
+  // A refresh of its own never cancels one asked for: on a page that
+  // reloads on demand only (a search of the logs, say) it would keep what
+  // was there before, and the new search would never come.
+  if (auto && inflight && !inflightAuto) {
+    scheduleRefresh();
+    return;
+  }
+  clearTimeout(timer);
   const my = ++seq;
   if (inflight) inflight.abort();
   const ctl = new AbortController();
   inflight = ctl;
+  inflightAuto = auto;
   const signal = ctl.signal;
   try {
     const me = state.me || await api('me', { signal });
@@ -2234,6 +2247,7 @@ async function refresh({ auto = false } = {}) {
     state.error = e;
     renderContent();
   } finally {
+    if (inflight === ctl) inflight = null;
     if (my === seq) scheduleRefresh();
   }
 }
@@ -2656,10 +2670,23 @@ function nsSummary(name) {
 
 function selectNamespace(ns) {
   state.nsMenuOpen = false;
+  // In the logs it narrows the search, on the page it is on (the Sources
+  // page has none: the search).
+  if (spaceOf(state.view) === 'logs') {
+    go({ view: state.view === 'logsources' ? 'logsearch' : state.view, x: inNamespace(state.x, ns), rest: [] });
+    return;
+  }
   // A view of the whole cluster gives way to one of the namespace, in the
   // same half of the UI.
   const view = !CLUSTER_SCOPED.has(state.view) ? state.view : spaceOf(state.view) === 'observe' ? 'appmetrics' : 'overview';
   go({ view, ns, rest: view === 'resources' ? state.rest : [] });
+}
+
+// pickedNamespaces are the namespaces the picker marks: in the logs, those
+// the search keeps to; elsewhere the one every view is scoped to.
+function pickedNamespaces() {
+  if (spaceOf(state.view) === 'logs') return searchNamespaces(state.x);
+  return state.ns ? [state.ns] : [];
 }
 
 function closeNsMenu() {
@@ -2672,10 +2699,11 @@ function closeNsMenu() {
 function renderNsPicker() {
   if (!els.nsPicker) return;
   const open = state.nsMenuOpen;
+  const picked = pickedNamespaces();
   const btn = h('button', {
     type: 'button', class: open ? 'ns-button open' : 'ns-button', title: t('chooseNamespace'), 'aria-expanded': String(open),
     onclick: () => { state.nsMenuOpen = !state.nsMenuOpen; renderNsPicker(); },
-  }, h('span', { class: 'ns-label' }, t('namespace')), h('span', { class: 'ns-value' }, state.ns || t('allNamespaces')), h('span', { class: 'caret' }, '▾'));
+  }, h('span', { class: 'ns-label' }, t('namespace')), h('span', { class: 'ns-value' }, picked.length ? picked[0] + (picked.length > 1 ? ' +' + (picked.length - 1) : '') : t('allNamespaces')), h('span', { class: 'caret' }, '▾'));
   if (!open) {
     els.nsMenuList = null;
     fill(els.nsPicker, btn);
@@ -2708,7 +2736,7 @@ function renderNsMenuList() {
   const pinned = shown.filter(n => favs.ns.includes(n.name));
   const rest = shown.filter(n => !favs.ns.includes(n.name));
   fill(els.nsMenuList,
-    q ? null : h('div', { class: state.ns ? 'row' : 'row active' },
+    q ? null : h('div', { class: pickedNamespaces().length ? 'row' : 'row active' },
       h('span', { class: 'star-space' }),
       h('button', { type: 'button', class: 'name', onclick: () => selectNamespace('') }, t('allNamespaces'))),
     pinned.map(n => namespaceRow(n, true)),
@@ -3170,7 +3198,7 @@ function navIcon(id) {
 
 // namespaceRow is one namespace with its Pods and Events shortcuts.
 function namespaceRow(n, pinned) {
-  return h('div', { class: state.ns === n.name ? 'row active' : 'row' },
+  return h('div', { class: pickedNamespaces().includes(n.name) ? 'row active' : 'row' },
     starButton(pinned, () => toggleFav('ns', n.name)),
     h('button', { type: 'button', class: 'name', title: t('scopeTo', n.name), onclick: () => selectNamespace(n.name) }, n.name),
     n.podsUnhealthy ? h('span', { class: 'badge bad', title: t('unhealthyPods', n.podsUnhealthy) }, n.podsUnhealthy) : null,
