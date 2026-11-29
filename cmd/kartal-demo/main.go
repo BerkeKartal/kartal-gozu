@@ -211,6 +211,13 @@ func run(listen, adminToken string, namespaces int, withLDAP, withRegistry bool,
 			}
 		}
 	}
+	// The pods' logs, and two servers' outside the clusters.
+	logsURL, logsSecret, stopLogs, err := demoLogs(ctx, filepath.Join(dataDir, "logs"), namespaces, log)
+	if err != nil {
+		return err
+	}
+	defer stopLogs()
+	cfg.LogsURL, cfg.LogsSecret = logsURL, logsSecret
 	server := api.New(cfg, st, log)
 	go backfill(ctx, st, hist, usage, "production")
 	srv := &http.Server{

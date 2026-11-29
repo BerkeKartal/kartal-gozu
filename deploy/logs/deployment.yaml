@@ -1,0 +1,100 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: kartal-logs
+  labels:
+    app.kubernetes.io/name: kartal-logs
+spec:
+  # The lines wait in memory and go to one volume: exactly one replica.
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: kartal-logs
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: kartal-logs
+    spec:
+      # It needs nothing of the Kubernetes API.
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      # Lines still in memory are written on stopping.
+      terminationGracePeriodSeconds: 30
+      containers:
+        - name: logs
+          image: kartal-gozu
+          command: ["/usr/local/bin/kartal-logs"]
+          env:
+            # The secret the server and the store share (at least 16
+            # characters), the server's KARTAL_LOGS_SECRET_FILE too.
+            - name: KARTAL_LOGS_SECRET_FILE
+              value: /etc/kartal/logs-secret
+            # Each source's token, as source=token lines. A cluster's
+            # source is named as the cluster is in the server, so that its
+            # namespaces' roles apply to its lines; servers outside the
+            # clusters get sources of their own, which only those with a
+            # role over everything see.
+            - name: KARTAL_LOGS_TOKENS_FILE
+              value: /etc/kartal/logs-tokens
+            - name: KARTAL_LOGS_DATA_DIR
+              value: /var/lib/kartal-logs
+            # How long lines are kept, and the most they may take (the
+            # oldest go first); size the volume (data.yaml) above it.
+            - name: KARTAL_LOGS_RETENTION_DAYS
+              value: "7"
+            - name: KARTAL_LOGS_MAX_GB
+              value: "45"
+          ports:
+            # kartal-logship sends here; publish it for servers outside the
+            # cluster (deploy/examples/traefik-logs.yaml).
+            - name: push
+              containerPort: 8088
+            # The search API, for the server only.
+            - name: admin
+              containerPort: 8089
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: push
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: push
+            periodSeconds: 20
+          resources:
+            requests:
+              cpu: 50m
+              memory: 128Mi
+            limits:
+              cpu: "2"
+              memory: 2Gi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: secrets
+              mountPath: /etc/kartal
+              readOnly: true
+            - name: data
+              mountPath: /var/lib/kartal-logs
+      volumes:
+        - name: secrets
+          secret:
+            secretName: kartal-server
+            items:
+              - key: logs-secret
+                path: logs-secret
+              - key: logs-tokens
+                path: logs-tokens
+        - name: data
+          persistentVolumeClaim:
+            claimName: kartal-logs-data

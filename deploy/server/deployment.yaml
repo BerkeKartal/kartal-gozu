@@ -72,6 +72,12 @@ spec:
             #   value: /etc/kartal/registry-secret
             # - name: KARTAL_REGISTRY_PUBLIC
             #   value: registry.example.org
+            # The log store (deploy/logs): its search API, and the secret
+            # both share (a logs-secret key in this Secret).
+            # - name: KARTAL_LOGS_URL
+            #   value: http://kartal-logs:8089
+            # - name: KARTAL_LOGS_SECRET_FILE
+            #   value: /etc/kartal/logs-secret
             # Where people open the UI; notifications link to it.
             # - name: KARTAL_PUBLIC_URL
             #   value: https://panel.example.org/devops/kartal

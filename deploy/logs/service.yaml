@@ -1,0 +1,19 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: kartal-logs
+  labels:
+    app.kubernetes.io/name: kartal-logs
+spec:
+  selector:
+    app.kubernetes.io/name: kartal-logs
+  ports:
+    # kartal-logship's KARTAL_LOGS_URL: http://kartal-logs:8088.
+    - name: push
+      port: 8088
+      targetPort: push
+    # The server's KARTAL_LOGS_URL: http://kartal-logs:8089. Never publish
+    # it.
+    - name: admin
+      port: 8089
+      targetPort: admin

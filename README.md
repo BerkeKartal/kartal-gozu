@@ -42,6 +42,13 @@ tunnel), and the server works under any URL path without configuration.
   Critical problems can go out sooner than the others and name the people
   on call in Teams, and a restart of the server neither forgets the alerts
   nor sends them again.
+- **A log store of its own.** kartal-logship sends the lines of every pod,
+  and of the files of servers outside the clusters, over HTTP or HTTPS to
+  kartal-logs. Search them by text, phrase, regular expression or the fields
+  of JSON and logfmt lines, by level and by namespace, workload, pod,
+  container, node or host, each with its count and its errors; see their
+  histogram by level, the patterns they fall into, the lines around one, and
+  how many each pod wrote; follow them live.
 - **Alerts from the logs.** A log rule counts the lines of an Elasticsearch
   that match a query, such as an application's database errors, and is an
   alert when there are more than it allows: what goes wrong while the pods
@@ -154,13 +161,14 @@ minutes, a new build of one app in production. Options:
 
 The UI has two halves, each with a menu of its own: **Clusters**, the
 objects of every cluster (workloads, nodes, logs, YAML, versions, changes),
-and **Observe**, what is watched over time (dashboards, Explore, the metrics
+and **Metrics**, what is watched over time (dashboards, Explore, the metrics
 apps expose, alerts and URL checks, in an accent of their own). The address
 `#/` asks which one to open; the top bar switches between them, each opening
-where it was left. A server with an [image registry](#image-registry) has a
-third space, **Images**, for it.
+where it was left. A server with a [log store](#logs) has a space for it,
+**Logs**, and one with an [image registry](#image-registry) another,
+**Images**.
 
-- **Top bar:** the Clusters | Observe switch, and each cluster with its
+- **Top bar:** the Clusters | Metrics switch, and each cluster with its
   status (online, offline or never connected) and a count of its problems.
   It also holds search
   (<kbd>Ctrl</kbd>/<kbd>⌘</kbd>+<kbd>K</kbd>), who you are signed in as, the
@@ -192,7 +200,8 @@ third space, **Images**, for it.
     - Operations: Changes, Audit log, Updates & security, Users (for admins)
     - All resources: a browser for every API type, including CRDs
 
-    In Observe: Dashboards, Explore, Metrics, Alerts, URL checks.
+    In Metrics: Dashboards, Explore, Metrics, Alerts, URL checks. In Logs:
+    Search, Patterns, By pod, Sources.
 - **Overview:** capacity, usage and requests, what needs attention, the
   cluster's usage over the last hour and recent warnings.
 - **Changes:** what changed in the cluster (or the selected namespace), newest
@@ -560,7 +569,7 @@ takes effect when the server restarts.
 ### The admin page
 
 Admins of everything manage who may do what in the **Admin** space, next
-to Clusters, Observe and Images in the top bar, without a restart. What
+to Clusters, Metrics, Logs and Images in the top bar, without a restart. What
 they change is kept with the other settings (`KARTAL_SETTINGS_SECRET` or
 `KARTAL_SETTINGS_FILE`); without either, it lasts until the server stops.
 Its pages:
@@ -813,6 +822,146 @@ come from the server, so the addresses must be reachable from where it runs;
 they honour `HTTPS_PROXY` and `NO_PROXY`. At most 200 checks, and 20 requests
 at a time.
 
+## Logs
+
+kartal-logs keeps the lines of every pod, and of servers outside the
+clusters, and the **Logs** space searches them. kartal-logship sends them:
+as a DaemonSet it follows the files the kubelet keeps under
+`/var/log/pods` on each node, and on a server (Linux or Windows) the files
+it is told to. Both run from the Kartal Gözü image (or the same binary
+built for the server), and only the standard library is used.
+
+```
+ nodes: kartal-logship ──┐                ┌── kartal-server ── the UI
+                         ├─ HTTP(S) :8088 ─┤   (searches :8089 for the user)
+ servers: kartal-logship ┘   kartal-logs  ┘
+```
+
+- **Sources and tokens.** Each source sends with a token of its own:
+  `KARTAL_LOGS_TOKENS` holds `source=token` entries, and the source is the
+  token's, whatever a push says. Name a cluster's source as the cluster is
+  named in the server: its lines are then seen as its objects are (all of
+  them with a role over the whole cluster, those of the namespaces one has
+  a role in otherwise). A source of servers outside the clusters is seen
+  with a role over everything only.
+- **What a line carries.** Its time (the runtime's, or one at the start of
+  a server's line, in `KARTAL_LOGSHIP_TIMEZONE` when it names no zone), its
+  level (a JSON line's level field, or the first level word near its start:
+  ERROR, WARN, INFO, DEBUG and their kin), whether it went to stderr, and
+  its labels: namespace, workload, pod, container and node in a cluster,
+  host and file on a server. The lines of a stack trace (those that start
+  with a space or a tab, `Caused by:`, `... 12 more`) are one, and so are
+  the pieces of a line the runtime split; `KARTAL_LOGSHIP_MULTILINE_START`
+  says what a message's first line looks like instead.
+- **Nothing lost, nothing twice.** kartal-logship keeps how far it sent
+  each file (`KARTAL_LOGSHIP_STATE`), follows files as they are rotated or
+  cut, and sends a batch again, later and later, until kartal-logs takes
+  it, reading nothing more meanwhile. kartal-logs writes a stream's lines
+  to disk once they are 512 KiB or ten seconds old; a crash of kartal-logs
+  loses at most those ten seconds.
+- **Kept.** Lines are compressed in hourly segments on kartal-logs'
+  volume for `KARTAL_LOGS_RETENTION_DAYS` (7), the oldest going first once
+  they take more than `KARTAL_LOGS_MAX_GB`; lines older than the retention
+  are not taken.
+
+The pages:
+
+- **Search:** the lines of a time (the last 5 minutes to 7 days, or a
+  bar of the histogram), newest first, 300 at a time, with the histogram of
+  their levels and, next to them, how many lines (and errors) each level,
+  source, namespace, workload, pod, container, node, host and file has, a
+  click on any of them narrowing the search. A line opens on its fields
+  (each one a search), its labels and the lines around it in its stream.
+  **Live** adds the new lines every two seconds. The search is in the
+  address: send it to someone. The text is words that must all be there,
+  case aside, and:
+
+  | Text | Finds |
+  |---|---|
+  | `timeout "connection refused"` | lines with both, the second as a phrase |
+  | `-healthz` | lines without the word |
+  | `/ORA-\d+/` | a regular expression (RE2) |
+  | `status=500 user!=admin` | a field of a JSON or logfmt line (`http.status` for a nested one) |
+  | `duration_ms>1000 code>=400` | fields compared as numbers; `1.5s` counts as 1.5 |
+  | `path~^/api/` | a field matching an expression |
+
+- **Patterns:** the lines that differ only in their numbers, IDs,
+  addresses and quoted values counted together, the most common first,
+  with their levels, the pods that wrote most of them and their newest line.
+- **By pod:** how many lines, errors and warnings each container of each
+  pod wrote (each file of each server), by workload.
+- **Sources:** what each source sends a minute, when it last did, and, for
+  admins, how much the store holds.
+
+A pod's Logs tab opens its stored lines too, those of its earlier
+containers included.
+
+### Setting it up
+
+```sh
+NS=kartal-gozu
+SECRET=$(openssl rand -hex 24)
+CLUSTER_TOKEN=$(openssl rand -hex 24)
+# The secret the server and the store share, and each source's token.
+kubectl -n $NS patch secret kartal-server --type merge -p "{\"stringData\":{\"logs-secret\":\"$SECRET\",\"logs-tokens\":\"production=$CLUSTER_TOKEN\"}}"
+kubectl -n $NS create secret generic kartal-logship --from-literal=token=$CLUSTER_TOKEN
+kubectl apply -k deploy/logs
+kubectl apply -k deploy/logship
+```
+
+Then give the server `KARTAL_LOGS_URL=http://kartal-logs:8089` and
+`KARTAL_LOGS_SECRET_FILE=/etc/kartal/logs-secret` (commented out in
+`deploy/server/deployment.yaml`).
+
+A server outside the cluster sends over HTTPS: publish the push API
+(`deploy/examples/traefik-logs.yaml`, which lets `/logs/v1/push` alone
+through), add a source of its own to `logs-tokens`
+(`production=…,legacy=…`), and run kartal-logship there:
+
+```sh
+KARTAL_LOGS_URL=https://logs.example.org \
+KARTAL_LOGS_TOKEN_FILE=/etc/kartal-logship/token \
+KARTAL_LOGSHIP_FILES=/opt/jboss/server/default/log/server.log,/var/log/nginx/*.log \
+kartal-logship
+```
+
+With systemd, as a unit whose `ExecStart` is that; on Windows, as a
+service with NSSM or as a scheduled task at start-up (it keeps its place in
+`%ProgramData%\kartal-logship`). kartal-logs can speak HTTPS itself instead
+(`KARTAL_LOGS_TLS_CERT_FILE`, `KARTAL_LOGS_TLS_KEY_FILE`).
+`KARTAL_LOGSHIP_CA_FILE` trusts a CA of one's own.
+
+| kartal-logs | Default | Meaning |
+|---|---|---|
+| `KARTAL_LOGS_SECRET` / `_FILE` | — | The secret shared with the server |
+| `KARTAL_LOGS_TOKENS` / `_FILE` | — | `source=token` entries, separated by commas or lines |
+| `KARTAL_LOGS_DATA_DIR` | `/var/lib/kartal-logs` | Where the lines are kept |
+| `KARTAL_LOGS_RETENTION_DAYS` | `7` | How long |
+| `KARTAL_LOGS_MAX_GB` | none | The most they may take; the oldest go first |
+| `KARTAL_LOGS_LISTEN`, `_ADMIN_LISTEN` | `:8088`, `:8089` | The push API, and the search API for the server |
+| `KARTAL_LOGS_TLS_CERT_FILE`, `_KEY_FILE` | — | HTTPS for the push API |
+
+| kartal-logship | Default | Meaning |
+|---|---|---|
+| `KARTAL_LOGS_URL` | — | Where kartal-logs takes lines |
+| `KARTAL_LOGS_TOKEN` / `_FILE` | — | The source's token |
+| `NODE_NAME`, `KARTAL_LOGSHIP_PODS_DIR` | —, `/var/log/pods` | On a node: its name, and the pods' logs |
+| `KARTAL_LOGSHIP_EXCLUDE_NAMESPACES` | — | Namespaces whose lines are not sent |
+| `KARTAL_LOGSHIP_FILES` | — | On a server: the files, as globs separated by commas |
+| `KARTAL_LOGSHIP_HOST` | the host name | The host label of a server's lines |
+| `KARTAL_LOGSHIP_START` | `beginning` for pods, `end` for files | Where the files there at the first start are read from |
+| `KARTAL_LOGSHIP_STATE` | `/var/lib/kartal-logship/positions.json` | How far each file was sent |
+| `KARTAL_LOGSHIP_MULTILINE_START` | — | An expression a message's first line matches |
+| `KARTAL_LOGSHIP_TIMEZONE` | the server's | The zone of a file's own times |
+| `KARTAL_LOGSHIP_CA_FILE`, `_INSECURE` | —, `false` | Trust a CA of one's own, or any |
+| `KARTAL_LOGSHIP_LISTEN` | — | An address for `/`, a health check |
+
+The push API is `POST /logs/v1/push` with the source's token as a bearer
+token and, gzipped or not, `{"streams": [{"labels": {"namespace": …, "pod":
+…}, "entries": [{"t": <Unix nanoseconds or RFC 3339>, "m": "text", "l":
+"error", "e": true}]}]}`: anything that can send JSON over HTTP can send
+lines.
+
 ## Metric store
 
 Besides watching single metrics, the server can keep every metric of chosen
@@ -1029,6 +1178,8 @@ They are kept with the other settings (`KARTAL_SETTINGS_SECRET` or
 | `KARTAL_REGISTRY_URL` | — | The [image registry](#image-registry)'s admin API, such as `http://kartal-registry:5001`; without it there is no registry |
 | `KARTAL_REGISTRY_SECRET` / `_FILE` | — | The secret the server and the registry share, at least 16 characters |
 | `KARTAL_REGISTRY_PUBLIC` | — | Where people push and pull, such as `registry.example.org`, shown in the UI's commands |
+| `KARTAL_LOGS_URL` | — | The [log store](#logs)'s search API, such as `http://kartal-logs:8089`; without it there are no stored logs |
+| `KARTAL_LOGS_SECRET` / `_FILE` | — | The secret the server and the log store share, at least 16 characters |
 | `KARTAL_LOG_LEVEL` | `info` | `debug`, `info`, `warn` or `error` |
 
 ### Agent
@@ -1431,6 +1582,10 @@ is the least role a call needs. In the table, `{c}` is the cluster name.
 | GET | `/api/v1/clusters/{c}/namespaces/{ns}/pods/{pod}/scrape?port=&path=` | viewer | The metrics a pod exposes, by name, with their samples |
 | GET | `/api/v1/clusters/{c}/metric-sources?namespace=` | viewer | Asks one running pod of each workload, at its likely ports (not those of databases and other servers that do not speak HTTP), whether it exposes metrics; returns where and how many, within 15 seconds |
 | GET | `/api/v1/clusters/{c}/routes?namespace=` | viewer | Traefik's IngressRoutes, IngressRouteTCPs and IngressRouteUDPs: hosts, entry points, rules, services and where their certificate comes from |
+| POST | `/api/v1/logs/search` | viewer | Body: `{"from", "to" (Unix nanoseconds as strings; none is the retention and now), "text", "filters": {"pod": [...]}, "levels": ["error"], "limit", "asc", "buckets", "facets", "perStream"}`; within what the user may see: the lines, their streams' labels, the total, a histogram, the counts of each label's values and each stream's |
+| POST | `/api/v1/logs/patterns` | viewer | The same body; the patterns of up to 200,000 of the lines, newest first |
+| POST | `/api/v1/logs/context` | viewer | Body: `{"stream", "time", "before", "after"}`; the lines around one in its stream |
+| GET | `/api/v1/logs/sources` | viewer | The sources the user sees and what each sends; for admins of everything, how much the store holds |
 | GET | `/api/v1/clusters/{c}/network-map?namespace=` | viewer | The network map: `boxes` (entry points, routes, Services, what backs them; each with its `rows`, `facts` and `problems`), the `links` between them and their rows, `bad` where nothing gets through and `warn` where not all of it does |
 | GET | `/api/v1/clusters/{c}/sizing?namespace=` | viewer | For each workload: its requests and limits, its usage (p50, p95, peak), the requests and limits suggested, its issues and what it would give back |
 | GET | `/api/v1/rollouts?cluster=&namespace=&kind=&name=&state=&limit=` | viewer | The rollouts, newest first: versions, state (`progressing`, `done`, `stuck`, `replaced`, `deleted`), how long they took and, for operators, who started them through Kartal Gözü |

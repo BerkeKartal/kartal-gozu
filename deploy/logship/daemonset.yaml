@@ -1,0 +1,118 @@
+# kartal-logship on every node: it follows the logs of the node's pods
+# under /var/log/pods and sends them to kartal-logs, with the token of the
+# cluster's source (the "token" key of the kartal-logship Secret).
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: kartal-logship
+---
+# The pods of its node, to say which workload runs each.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: kartal-logship
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: kartal-logship
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: kartal-logship
+subjects:
+  - kind: ServiceAccount
+    name: kartal-logship
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: kartal-logship
+  labels:
+    app.kubernetes.io/name: kartal-logship
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: kartal-logship
+  updateStrategy:
+    type: RollingUpdate
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: kartal-logship
+    spec:
+      serviceAccountName: kartal-logship
+      # Every node, the control plane's too.
+      tolerations:
+        - operator: Exists
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: logship
+          image: kartal-gozu
+          command: ["/usr/local/bin/kartal-logship"]
+          env:
+            - name: NODE_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+            - name: KARTAL_LOGS_URL
+              value: http://kartal-logs:8088
+            - name: KARTAL_LOGS_TOKEN_FILE
+              value: /etc/kartal-logship/token
+            - name: KARTAL_LOGSHIP_STATE
+              value: /var/lib/kartal-logship/positions.json
+            - name: KARTAL_LOGSHIP_LISTEN
+              value: ":8087"
+            # Namespaces whose pods' lines are not sent, comma separated.
+            # - name: KARTAL_LOGSHIP_EXCLUDE_NAMESPACES
+            #   value: kube-system
+          ports:
+            - name: health
+              containerPort: 8087
+          livenessProbe:
+            httpGet:
+              path: /
+              port: health
+            periodSeconds: 30
+          resources:
+            requests:
+              cpu: 20m
+              memory: 48Mi
+            limits:
+              memory: 256Mi
+          securityContext:
+            # The kubelet's log files are root's and readable by it alone;
+            # reading what one owns needs no capability.
+            runAsUser: 0
+            runAsNonRoot: false
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: pods
+              mountPath: /var/log/pods
+              readOnly: true
+            - name: state
+              mountPath: /var/lib/kartal-logship
+            - name: token
+              mountPath: /etc/kartal-logship
+              readOnly: true
+      volumes:
+        - name: pods
+          hostPath:
+            path: /var/log/pods
+        # Where it got to, kept across restarts of the pod.
+        - name: state
+          hostPath:
+            path: /var/lib/kartal-logship
+            type: DirectoryOrCreate
+        - name: token
+          secret:
+            secretName: kartal-logship

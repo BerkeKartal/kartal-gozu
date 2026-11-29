@@ -10,6 +10,7 @@ import { plot, sparkline } from './plot.js';
 import { lookSelf, lookVulns, LookupError } from './versions.js';
 import { REGISTRY_VIEWS, loadRegistry, renderRegistry, membersTable } from './registry.js';
 import { renderNetMap } from './netmap.js';
+import { LOG_VIEWS, loadLogs, renderLogs, encodeX } from './logs.js';
 
 const REFRESH_MS = 10000;
 const FOLLOW_MS = 3000;
@@ -20,16 +21,16 @@ const TOKEN_KEY = 'kartal.token';
 const VIEWS = ['overview', 'pods', 'deployments', 'statefulsets', 'daemonsets', 'jobs', 'cronjobs', 'workloads',
   'netmap', 'services', 'ingresses', 'configmaps', 'secrets', 'certificates', 'volumeclaims', 'helm', 'nodes', 'namespaces', 'events',
   'alerts', 'appmetrics', 'explore', 'dashboards', 'uptime', 'changes', 'releases', 'audit', 'users', 'resources',
-  'placement', 'netcheck', 'sizing', 'probes', 'rollouts', 'updates', ...REGISTRY_VIEWS, 'groups', 'access', 'sessions', 'adminlog'];
+  'placement', 'netcheck', 'sizing', 'probes', 'rollouts', 'updates', ...REGISTRY_VIEWS, ...LOG_VIEWS, 'groups', 'access', 'sessions', 'adminlog'];
 // Views that are not about one namespace.
 const CLUSTER_SCOPED = new Set(['nodes', 'namespaces', 'alerts', 'uptime', 'releases', 'audit', 'explore', 'dashboards', 'users',
-  'placement', 'netcheck', 'updates', ...REGISTRY_VIEWS, 'groups', 'access', 'sessions', 'adminlog']);
+  'placement', 'netcheck', 'updates', ...REGISTRY_VIEWS, ...LOG_VIEWS, 'groups', 'access', 'sessions', 'adminlog']);
 // Views that show every cluster at once.
 const ALL_CLUSTERS = new Set(['alerts', 'releases', 'audit', 'explore', 'dashboards', 'updates']);
 // Views of the server itself: the addresses it checks, its users.
 const SERVER_VIEWS = new Set(['uptime', 'users']);
 // Views whose data the agent fetches live; they reload on demand only.
-const LIVE_VIEWS = new Set(['resources', 'helm', 'explore', 'dashboards', 'netcheck']);
+const LIVE_VIEWS = new Set(['resources', 'helm', 'explore', 'dashboards', 'netcheck', ...LOG_VIEWS]);
 const WORKLOAD_KINDS = new Set(['Deployment', 'StatefulSet', 'DaemonSet']);
 const KIND_VIEW = {
   Pod: 'pods', Deployment: 'deployments', StatefulSet: 'statefulsets', DaemonSet: 'daemonsets',
@@ -56,19 +57,21 @@ const VIEW_KIND = { deployments: 'Deployment', statefulsets: 'StatefulSet', daem
 // space for it (registry.js).
 const OBSERVE_VIEWS = new Set(['dashboards', 'explore', 'appmetrics', 'alerts', 'uptime']);
 const REGISTRY_SET = new Set(REGISTRY_VIEWS);
+// The stored logs (logs.js), of no one cluster.
+const LOGS_SET = new Set(LOG_VIEWS);
 // The registry's pages under its projects, which the menu does not list.
 const REGISTRY_PAGES = new Set(['regproject', 'regrepo', 'regartifact']);
 // The admin space: who may do what, of no cluster. The admins of
 // everything see all of it; the registry's admins its robot accounts.
 const ADMIN_VIEWS = ['users', 'groups', 'robots', 'access', 'sessions', 'adminlog'];
 const ADMIN_SET = new Set(ADMIN_VIEWS);
-const spaceOf = view => (ADMIN_SET.has(view) ? 'admin' : REGISTRY_SET.has(view) ? 'registry' : OBSERVE_VIEWS.has(view) ? 'observe' : 'cluster');
+const spaceOf = view => (ADMIN_SET.has(view) ? 'admin' : REGISTRY_SET.has(view) ? 'registry' : LOGS_SET.has(view) ? 'logs' : OBSERVE_VIEWS.has(view) ? 'observe' : 'cluster');
 // Spaces of no cluster: the top bar has no clusters there.
-const clusterless = view => spaceOf(view) === 'registry' || spaceOf(view) === 'admin';
-const SPACE_HOME = { cluster: 'overview', observe: 'dashboards', registry: 'registry', admin: 'users' };
-const SPACE_NAME = { cluster: 'spaceCluster', observe: 'spaceObserve', registry: 'spaceRegistry', admin: 'spaceAdmin' };
-const SPACE_TITLE = { cluster: 'spaceClusterTitle', observe: 'spaceObserveTitle', registry: 'spaceRegistryTitle', admin: 'spaceAdminTitle' };
-const SPACE_HELP = { cluster: 'spaceClusterHelp', observe: 'spaceObserveHelp', registry: 'spaceRegistryHelp', admin: 'spaceAdminHelp' };
+const clusterless = view => spaceOf(view) === 'registry' || spaceOf(view) === 'admin' || spaceOf(view) === 'logs';
+const SPACE_HOME = { cluster: 'overview', observe: 'dashboards', logs: 'logsearch', registry: 'registry', admin: 'users' };
+const SPACE_NAME = { cluster: 'spaceCluster', observe: 'spaceObserve', logs: 'spaceLogs', registry: 'spaceRegistry', admin: 'spaceAdmin' };
+const SPACE_TITLE = { cluster: 'spaceClusterTitle', observe: 'spaceObserveTitle', logs: 'spaceLogsTitle', registry: 'spaceRegistryTitle', admin: 'spaceAdminTitle' };
+const SPACE_HELP = { cluster: 'spaceClusterHelp', observe: 'spaceObserveHelp', logs: 'spaceLogsHelp', registry: 'spaceRegistryHelp', admin: 'spaceAdminHelp' };
 const LAST_VIEW_KEY = 'kartal.lastView.';
 
 // NAV is the sidebar: groups of views, each with its count from the
@@ -86,6 +89,7 @@ const NAV = [
   { group: 'grpOps', items: ['changes', 'audit', 'updates'] },
   { items: ['resources'] },
   { items: ['dashboards', 'explore', 'appmetrics', 'alerts', 'uptime'] },
+  { items: LOG_VIEWS },
   { items: ['registry', 'regrunning', 'regjobs', 'regreplication', 'regsources', 'regstores'] },
   { items: ADMIN_VIEWS },
 ];
@@ -126,6 +130,35 @@ const STRINGS = {
     navSearch: 'Search the menu…', navFavorites: 'Favorites', navFavAdd: 'Add to favorites', navFavRemove: 'Remove from favorites',
     navCollapse: 'Close this group', navExpand: 'Open this group', navNeedsAttention: '{0} need attention',
     sizing: 'Right-sizing', rollouts: 'Rollouts', probes: 'Probes', netmap: 'Network map',
+    logsearch: 'Search', logpatterns: 'Patterns', logpods: 'By pod', logsources: 'Sources',
+    spaceLogs: 'Logs', spaceLogsTitle: 'Logs', spaceLogsHelp: 'The stored lines of every pod and of servers outside the clusters: search, patterns, by pod.',
+    'lg.stored': 'Stored logs', 'lg.storedHint': 'This pod’s lines of the last day in the log store, older containers’ too',
+    'lg.placeholder': 'Search the lines: words, "a phrase", -not, /regex/, status=500', 'lg.text': 'Search text', 'lg.range': 'Time',
+    'lg.last': 'Last {0}', 'lg.since': 'Since {0}', 'lg.search': 'Search', 'lg.live': 'Live', 'lg.liveHint': 'Show new lines as they come, every two seconds', 'lg.liveRange': 'Live follows a time that ends now: pick one of the last minutes or hours',
+    'lg.level.error': 'error', 'lg.level.warn': 'warning', 'lg.level.info': 'info', 'lg.level.debug': 'debug', 'lg.level.none': 'no level',
+    'lg.f.level': 'Level', 'lg.f.source': 'Source', 'lg.f.namespace': 'Namespace', 'lg.f.workload': 'Workload', 'lg.f.pod': 'Pod',
+    'lg.f.container': 'Container', 'lg.f.node': 'Node', 'lg.f.host': 'Host', 'lg.f.file': 'File',
+    'lg.remove': 'Remove', 'lg.clear': 'Clear the search', 'lg.syntax': 'How to search',
+    'lg.syn.words': 'lines with both, the second as a phrase; case aside', 'lg.syn.not': 'lines without the word', 'lg.syn.regex': 'a regular expression',
+    'lg.syn.field': 'a field of a JSON or logfmt line, equal or not', 'lg.syn.number': 'fields compared as numbers (1.5s counts as 1.5)',
+    'lg.syn.match': 'a field matching an expression',
+    'lg.badQuery': 'The search could not be read',
+    'lg.truncated': 'This search read as much as it may: the counts are of the newest part of the time. Narrow the time or the labels.',
+    'lg.total': '{0} lines', 'lg.took': '{0} ms', 'lg.download': 'Download', 'lg.none': 'No lines.', 'lg.older': 'Older lines',
+    'lg.lines': 'lines', 'lg.zoom': 'Click a bar to search its time alone', 'lg.errors': 'error lines', 'lg.more': '{0} more', 'lg.fewer': 'Fewer',
+    'lg.byField': 'Search by this field', 'lg.onlyThis': 'Only these lines', 'lg.copy': 'Copy', 'lg.context': 'Lines around it', 'lg.contextAgain': 'Again',
+    'lg.patternCount': '{0} patterns in {1} lines',
+    'lg.patternsHint': 'Lines that differ only in numbers, IDs, addresses and quoted values, counted together, the most common first. Click one for its newest line.',
+    'lg.count': 'Lines', 'lg.levels': 'Levels', 'lg.pattern': 'Pattern', 'lg.where': 'Where', 'lg.lastSeen': 'Last', 'lg.showLines': 'Show its lines',
+    'lg.streams': '{0} streams, {1} lines', 'lg.byLines': 'Most lines', 'lg.byErrors': 'Most errors', 'lg.byLast': 'Latest',
+    'lg.sources': 'Sources', 'lg.source': 'Source', 'lg.kind': 'Kind', 'lg.perMinute': 'Lines a minute', 'lg.sinceStart': 'Since the store started',
+    'lg.lastPush': 'Last sent', 'lg.dropped': 'Dropped', 'lg.droppedHint': 'Lines older than the retention, which the store does not take',
+    'lg.kindCluster': 'cluster', 'lg.kindServers': 'servers', 'lg.notSince': 'nothing since the store started',
+    'lg.noSources': 'No source has sent lines yet. Deploy kartal-logship (deploy/logship) with a token of KARTAL_LOGS_TOKENS.',
+    'lg.storage': 'Storage', 'lg.used': 'Used', 'lg.streamCount': 'Streams', 'lg.oldest': 'Oldest line', 'lg.retention': 'Kept for', 'lg.days': '{0} days',
+    'lg.waiting': 'In memory, not written yet', 'lg.addServer': 'A server outside the clusters',
+    'lg.addServerHint': 'kartal-logship follows a server’s files and sends them over HTTPS: give it a source of its own in kartal-logs’ KARTAL_LOGS_TOKENS, and run it with these settings (on Windows, as a service with NSSM or as a scheduled task).',
+    'lg.tokenOf': 'the source’s token',
     'nm.colEntry': 'Comes in', 'nm.colRoute': 'Routes', 'nm.colService': 'Services', 'nm.colBackend': 'Behind them',
     'nm.kindEntry': 'entry point', 'nm.kindClass': 'Ingress class', 'nm.kindAddress': 'address',
     'nm.hint': 'How traffic reaches the pods, left to right: where it comes in (Traefik’s entry points, NodePort and LoadBalancer Services), the routes, the Services and what is behind them. Point at a box, or click it, to follow its path. Red is where nothing gets through, amber where not all of it does.',
@@ -564,7 +597,7 @@ const STRINGS = {
     'admin.endOwnConfirm': 'This is your own session: you will be signed out. End it?',
     'admin.sessionEnded': '{0} was signed out.',
     ownPassword: 'Change my password', currentPassword: 'Current password', newPassword: 'New password', ownPasswordSaved: 'Password changed.',
-    spaceCluster: 'Clusters', spaceObserve: 'Observe', spaceClusterTitle: 'Cluster management', spaceObserveTitle: 'Observability',
+    spaceCluster: 'Clusters', spaceObserve: 'Metrics', spaceClusterTitle: 'Cluster management', spaceObserveTitle: 'Metrics',
     spaceClusterHelp: 'Workloads, nodes, logs, YAML, versions and changes, in every cluster.',
     spaceObserveHelp: 'Dashboards, Explore, the metrics your apps expose, alerts and URL checks.',
     chooseSpace: 'What would you like to open?',
@@ -851,6 +884,35 @@ const STRINGS = {
     navSearch: 'Menüde ara…', navFavorites: 'Sık kullanılanlar', navFavAdd: 'Sık kullanılanlara ekle', navFavRemove: 'Sık kullanılanlardan çıkar',
     navCollapse: 'Bu grubu kapat', navExpand: 'Bu grubu aç', navNeedsAttention: '{0} tanesi ilgi bekliyor',
     sizing: 'Kaynak önerisi', rollouts: 'Dağıtımlar', probes: 'Probe’lar', netmap: 'Ağ haritası',
+    logsearch: 'Arama', logpatterns: 'Desenler', logpods: 'Pod’lara göre', logsources: 'Kaynaklar',
+    spaceLogs: 'Loglar', spaceLogsTitle: 'Loglar', spaceLogsHelp: 'Her pod’un ve cluster dışındaki sunucuların saklanan satırları: arama, desenler, pod’lara göre.',
+    'lg.stored': 'Kayıtlı loglar', 'lg.storedHint': 'Bu pod’un log deposundaki son bir günlük satırları, önceki container’larınki de',
+    'lg.placeholder': 'Satırlarda ara: kelimeler, "bir ifade", -hariç, /regex/, status=500', 'lg.text': 'Arama metni', 'lg.range': 'Zaman',
+    'lg.last': 'Son {0}', 'lg.since': '{0} sonrası', 'lg.search': 'Ara', 'lg.live': 'Canlı', 'lg.liveHint': 'Yeni satırları geldikçe göster, iki saniyede bir', 'lg.liveRange': 'Canlı akış şimdiye kadar süren bir zamanı izler: son dakikalardan ya da saatlerden birini seçin',
+    'lg.level.error': 'hata', 'lg.level.warn': 'uyarı', 'lg.level.info': 'bilgi', 'lg.level.debug': 'debug', 'lg.level.none': 'seviyesiz',
+    'lg.f.level': 'Seviye', 'lg.f.source': 'Kaynak', 'lg.f.namespace': 'Namespace', 'lg.f.workload': 'İş yükü', 'lg.f.pod': 'Pod',
+    'lg.f.container': 'Container', 'lg.f.node': 'Node', 'lg.f.host': 'Sunucu', 'lg.f.file': 'Dosya',
+    'lg.remove': 'Kaldır', 'lg.clear': 'Aramayı temizle', 'lg.syntax': 'Nasıl aranır',
+    'lg.syn.words': 'ikisinin de geçtiği satırlar, ikincisi ifade olarak; büyük/küçük harf fark etmez', 'lg.syn.not': 'kelimenin geçmediği satırlar',
+    'lg.syn.regex': 'düzenli ifade (regex)', 'lg.syn.field': 'JSON ya da logfmt bir satırın alanı, eşit ya da değil',
+    'lg.syn.number': 'sayı olarak karşılaştırılan alanlar (1.5s, 1.5 sayılır)', 'lg.syn.match': 'bir ifadeye uyan alan',
+    'lg.badQuery': 'Arama okunamadı',
+    'lg.truncated': 'Bu arama okuyabileceği kadarını okudu: sayılar zamanın en yeni kısmına ait. Zamanı ya da etiketleri daraltın.',
+    'lg.total': '{0} satır', 'lg.took': '{0} ms', 'lg.download': 'İndir', 'lg.none': 'Satır yok.', 'lg.older': 'Daha eski satırlar',
+    'lg.lines': 'satır', 'lg.zoom': 'Bir çubuğa tıklayın, yalnızca onun zamanı aransın', 'lg.errors': 'hata satırı', 'lg.more': '{0} tane daha', 'lg.fewer': 'Daha az',
+    'lg.byField': 'Bu alana göre ara', 'lg.onlyThis': 'Yalnızca bu satırlar', 'lg.copy': 'Kopyala', 'lg.context': 'Öncesi ve sonrası', 'lg.contextAgain': 'Yenile',
+    'lg.patternCount': '{1} satırda {0} desen',
+    'lg.patternsHint': 'Yalnızca sayıları, kimlikleri, adresleri ve tırnaklı değerleri farklı olan satırlar birlikte sayılır, en sık olan önce. Birine tıklayın, en yeni satırı görünsün.',
+    'lg.count': 'Satır', 'lg.levels': 'Seviyeler', 'lg.pattern': 'Desen', 'lg.where': 'Nerede', 'lg.lastSeen': 'Son', 'lg.showLines': 'Satırlarını göster',
+    'lg.streams': '{0} akış, {1} satır', 'lg.byLines': 'En çok satır', 'lg.byErrors': 'En çok hata', 'lg.byLast': 'En yeni',
+    'lg.sources': 'Kaynaklar', 'lg.source': 'Kaynak', 'lg.kind': 'Tür', 'lg.perMinute': 'Dakikada satır', 'lg.sinceStart': 'Depo açıldığından beri',
+    'lg.lastPush': 'Son gönderim', 'lg.dropped': 'Atılan', 'lg.droppedHint': 'Saklama süresinden eski satırlar; depo bunları almaz',
+    'lg.kindCluster': 'cluster', 'lg.kindServers': 'sunucular', 'lg.notSince': 'depo açıldığından beri gelmedi',
+    'lg.noSources': 'Henüz hiçbir kaynak satır göndermedi. kartal-logship’i (deploy/logship) KARTAL_LOGS_TOKENS’taki bir token’la kurun.',
+    'lg.storage': 'Depolama', 'lg.used': 'Kullanılan', 'lg.streamCount': 'Akış', 'lg.oldest': 'En eski satır', 'lg.retention': 'Saklama', 'lg.days': '{0} gün',
+    'lg.waiting': 'Bellekte, henüz yazılmamış', 'lg.addServer': 'Cluster dışındaki bir sunucu',
+    'lg.addServerHint': 'kartal-logship bir sunucunun dosyalarını izleyip HTTPS ile gönderir: kartal-logs’un KARTAL_LOGS_TOKENS’ında ona ayrı bir kaynak verin ve bu ayarlarla çalıştırın (Windows’ta NSSM ile servis ya da zamanlanmış görev olarak).',
+    'lg.tokenOf': 'kaynağın token’ı',
     'nm.colEntry': 'Giriş', 'nm.colRoute': 'Yönlendirme', 'nm.colService': 'Servis', 'nm.colBackend': 'Arkasında',
     'nm.kindEntry': 'giriş noktası', 'nm.kindClass': 'Ingress sınıfı', 'nm.kindAddress': 'adres',
     'nm.hint': 'Trafiğin pod’lara nasıl ulaştığı, soldan sağa: nereden girdiği (Traefik’in giriş noktaları, NodePort ve LoadBalancer servisleri), yönlendirmeler, servisler ve arkalarındakiler. Bir kutunun üstüne gelin ya da tıklayın, yolu görünsün. Kırmızı hiçbir şeyin geçmediği, sarı bir kısmının geçmediği yerdir.',
@@ -1292,7 +1354,7 @@ const STRINGS = {
     'admin.endOwnConfirm': 'Bu sizin oturumunuz: çıkış yapacaksınız. Kapatılsın mı?',
     'admin.sessionEnded': '{0} oturumdan çıkarıldı.',
     ownPassword: 'Şifremi değiştir', currentPassword: 'Mevcut şifre', newPassword: 'Yeni şifre', ownPasswordSaved: 'Şifre değiştirildi.',
-    spaceCluster: 'Küme', spaceObserve: 'Gözlem', spaceClusterTitle: 'Küme yönetimi', spaceObserveTitle: 'Gözlem',
+    spaceCluster: 'Küme', spaceObserve: 'Metrikler', spaceClusterTitle: 'Küme yönetimi', spaceObserveTitle: 'Metrikler',
     spaceClusterHelp: 'Her cluster’ın iş yükleri, node’ları, logları, YAML’ı, sürümleri ve değişiklikleri.',
     spaceObserveHelp: 'Panolar, Keşfet, uygulamaların yayınladığı metrikler, uyarılar ve URL kontrolleri.',
     chooseSpace: 'Neyi açmak istersiniz?',
@@ -1911,7 +1973,7 @@ function routeHash({ cluster = state.cluster, view = state.view, ns = state.ns, 
   if (obj) params.set('o', obj);
   if (obj && tab) params.set('t', tab);
   // What Explore or a dashboard shows, to share or reload it.
-  if (x && (view === 'explore' || view === 'dashboards')) params.set('x', x);
+  if (x && (view === 'explore' || view === 'dashboards' || LOGS_SET.has(view))) params.set('x', x);
   const qs = params.toString();
   return '#/c/' + [cluster, view, ...rest].map(enc).join('/') + (qs ? '?' + qs : '');
 }
@@ -1956,6 +2018,11 @@ function onRoute() {
     if ((r.view === 'explore' || r.view === 'dashboards') && r.x !== state.x) {
       state.x = r.x;
       renderContent();
+    }
+    // Another search of the logs: its lines are asked for.
+    if (LOGS_SET.has(r.view) && r.x !== state.x) {
+      state.x = r.x;
+      refresh();
     }
     return;
   }
@@ -2260,6 +2327,8 @@ async function loadView(signal) {
       return await api(c + '/sizing' + nsq, { signal });
     case 'netmap':
       return { map: await api(c + '/network-map' + nsq, { signal }) };
+    case 'logsearch': case 'logpatterns': case 'logpods': case 'logsources':
+      return loadLogs(state.view, state.x, api, signal);
     case 'probes':
       return await api(c + '/workloads' + nsq, { signal });
     case 'rollouts': {
@@ -2478,6 +2547,7 @@ function renderChooser() {
     h('div', { class: 'space-cards' },
       card('cluster', '⎈', ['overview', 'workloads', 'nodes', 'changes']),
       card('observe', '∿', ['dashboards', 'explore', 'appmetrics', 'alerts']),
+      me && me.logs ? card('logs', '☰', ['logsearch', 'logpatterns', 'logpods', 'logsources']) : null,
       me && me.registry ? card('registry', '⬡', ['registry', 'reg.cardRepos', 'reg.cardPull', 'regrunning']) : null,
       me && ADMIN_VIEWS.some(viewAllowed) ? card('admin', '⚿', ADMIN_VIEWS.filter(viewAllowed)) : null));
   fill(root, els.chooser, toasts);
@@ -2540,6 +2610,7 @@ function renderTop() {
 function spaces() {
   const me = state.me;
   const out = !me || me.role !== 'none' ? ['cluster', 'observe'] : [];
+  if (me && me.logs && me.role !== 'none') out.push('logs');
   if (me && me.registry) out.push('registry');
   if (me && ADMIN_VIEWS.some(viewAllowed)) out.push('admin');
   return out;
@@ -2804,6 +2875,7 @@ function viewAllowed(id) {
     return !!me && !!me.registry && !REGISTRY_PAGES.has(id) && (!['regjobs', 'regreplication', 'regsources', 'regstores'].includes(id) || !!me.registryAdmin);
   }
   if (me && me.role === 'none') return false;
+  if (LOGS_SET.has(id)) return !!me && !!me.logs;
   return (id !== 'audit' || roleAtLeast('operator')) && ((id !== 'nodes' && id !== 'placement') || roleIn('') > 0) &&
     (id !== 'netcheck' || canIn('admin', ''));
 }
@@ -3040,6 +3112,10 @@ const NAV_ICONS = {
   rollouts: ['M12 20V7', 'M6.5 12.5L12 7l5.5 5.5', 'M5 4h14'],
   sizing: ['M4 18a8 8 0 1 1 16 0', 'M12 18l4-6', [12, 18, 1.2]],
   probes: ['M3 12h4l2-5 4 10 2-5h6'],
+  logsearch: [[10.5, 10.5, 6.5], 'M15.2 15.2L21 21', 'M7.5 10.5h6'],
+  logpatterns: ['M4 6h16', 'M4 10h10', 'M4 14h16', 'M4 18h10', [19, 16, 2.5]],
+  logpods: ['M12 3l8 4.5v9L12 21l-8-4.5v-9z', 'M8 10h8', 'M8 13h6'],
+  logsources: [[3, 4, 18, 6, 1.5], [3, 14, 18, 6, 1.5], 'M7 7h.01', 'M7 17h.01', 'M12 10v4'],
   netmap: [[4.5, 12, 2.2], [12, 6, 2.2], [12, 18, 2.2], [19.5, 12, 2.2], 'M6.4 10.7l3.7-3.4', 'M6.4 13.3l3.7 3.4', 'M13.9 7.3l3.7 3.4', 'M13.9 16.7l3.7-3.4'],
   nodes: [[3, 4, 18, 7, 2], [3, 13, 18, 7, 2], 'M7 7.5h.01', 'M7 16.5h.01'],
   namespaces: ['M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z'],
@@ -3187,6 +3263,12 @@ const nmUI = {
   words: () => state.q.toLowerCase().split(/\s+/).filter(Boolean),
 };
 
+// The stored logs' helpers (logs.js).
+const logsUI = {
+  h, t, api, routeHash, toast, download, copyText, ago, bytes, redraw: () => renderContent(),
+  view: () => state.view, data: () => state.data, selecting: () => selectionInside(els.content),
+};
+
 const regUI = {
   h, t, button, pill, panel, emptyState, mono, bytes, age, ago, duration, copyText, modal, ask, toast, dialogField, formNote, api, download,
   grantChips, matches, routeHash, go, refresh: () => refresh(), me: () => state.me,
@@ -3223,6 +3305,7 @@ function renderContent() {
     case 'sizing': body = renderSizing(state.data); break;
     case 'probes': body = renderProbes(state.data); break;
     case 'netmap': body = renderNetMap(state.data.map, nmUI); break;
+    case 'logsearch': case 'logpatterns': case 'logpods': case 'logsources': body = renderLogs(state.view, state.data, logsUI); break;
     case 'rollouts': body = renderRollouts(state.data.items); break;
     case 'appmetrics': body = renderAppMetrics(state.data.watches, state.data.store); break;
     case 'explore': body = renderExplore(); break;
@@ -10866,6 +10949,9 @@ function renderLogsTab() {
       opt(t('timestamps'), L.timestamps, v => { L.timestamps = v; drawLogs(); }),
       opt(t('wrap'), L.wrap, v => { L.wrap = v; view.classList.toggle('wrap', v); }),
       h('span', { class: 'toolbar-end' },
+        state.me && state.me.logs ? h('a', { class: 'btn', title: t('lg.storedHint'),
+          href: routeHash({ view: 'logsearch', rest: [], x: encodeX({ text: '', range: '24h', from: '', to: '', levels: [],
+            filters: { source: [state.cluster], namespace: [detail.ref.ns], pod: [detail.ref.name] } }) }) }, t('lg.stored')) : null,
         h('button', { type: 'button', class: 'icon-btn', title: t('refresh'), onclick: fetchLogs }, '↻'),
         button(t('copy'), () => copyText(L.text || '')),
         button(t('download'), () => download(L.text || '', file)))),

@@ -710,22 +710,8 @@ func toCronJob(cj kube.CronJob) protocol.CronJob {
 	}
 }
 
-// ownerOf names the controlling object; a ReplicaSet is reported as the
-// Deployment that owns it, which is what people actually manage.
-func ownerOf(m kube.Meta) string {
-	for _, o := range m.OwnerReferences {
-		if o.Controller == nil || !*o.Controller {
-			continue
-		}
-		if o.Kind == "ReplicaSet" {
-			if h := m.Labels["pod-template-hash"]; h != "" && strings.HasSuffix(o.Name, "-"+h) {
-				return "Deployment/" + strings.TrimSuffix(o.Name, "-"+h)
-			}
-		}
-		return o.Kind + "/" + o.Name
-	}
-	return ""
-}
+// ownerOf names the controlling object (see kube.Owner).
+func ownerOf(m kube.Meta) string { return kube.Owner(m) }
 
 func latest(ts ...time.Time) time.Time {
 	var out time.Time

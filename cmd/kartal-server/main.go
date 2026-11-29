@@ -218,6 +218,16 @@ func run(log *slog.Logger) error {
 		return fmt.Errorf("KARTAL_REGISTRY_URL needs KARTAL_REGISTRY_SECRET (or _FILE) of at least %d characters, the one kartal-registry has", auth.MinTokenLength)
 	}
 
+	// The log store, when kartal-logs runs next to the server.
+	logsURL := config.String("KARTAL_LOGS_URL", "")
+	logsSecret, err := config.Secret("KARTAL_LOGS_SECRET")
+	if err != nil {
+		return err
+	}
+	if logsURL != "" && len(logsSecret) < auth.MinTokenLength {
+		return fmt.Errorf("KARTAL_LOGS_URL needs KARTAL_LOGS_SECRET (or _FILE) of at least %d characters, the one kartal-logs has", auth.MinTokenLength)
+	}
+
 	cfg := api.Config{
 		AgentTokens:    tokens,
 		Users:          users,
@@ -242,6 +252,8 @@ func run(log *slog.Logger) error {
 		RegistryURL:    registryURL,
 		RegistrySecret: registrySecret,
 		RegistryPublic: config.String("KARTAL_REGISTRY_PUBLIC", ""),
+		LogsURL:        logsURL,
+		LogsSecret:     logsSecret,
 	}
 	if len(login) > 0 {
 		cfg.Login = login

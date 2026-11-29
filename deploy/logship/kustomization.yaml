@@ -1,0 +1,15 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+# kartal-logship on every node, next to kartal-logs (deploy/logs). Its
+# Secret holds the token of the cluster's source:
+#   kubectl -n kartal-gozu create secret generic kartal-logship --from-literal=token=<the cluster's token in logs-tokens>
+namespace: kartal-gozu
+
+resources:
+  - daemonset.yaml
+
+images:
+  - name: kartal-gozu
+    newName: kartal-gozu # e.g. registry.example.org/library/kartal-gozu
+    newTag: latest

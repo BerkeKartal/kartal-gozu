@@ -1,0 +1,18 @@
+# Example: publish kartal-logs' push API over HTTPS, for kartal-logship on
+# servers outside the cluster (KARTAL_LOGS_URL=https://logs.example.org).
+# Only /logs/v1/push goes through; the search API stays inside. Apply into
+# the store's namespace and make sure Traefik watches it.
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: kartal-logs
+spec:
+  entryPoints:
+    - websecure
+  routes:
+    - match: Host(`logs.example.org`) && PathPrefix(`/logs/v1/push`)
+      kind: Rule
+      services:
+        - name: kartal-logs
+          port: 8088
+  tls: {}

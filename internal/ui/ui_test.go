@@ -35,7 +35,7 @@ func TestNothingComesFromElsewhere(t *testing.T) {
 			files[name] = string(a.body)
 		}
 	}
-	for _, name := range []string{"app.js", "app.css", "yaml.js", "chart.js", "plot.js", "versions.js", "registry.js", "netmap.js"} {
+	for _, name := range []string{"app.js", "app.css", "yaml.js", "chart.js", "plot.js", "versions.js", "registry.js", "netmap.js", "logs.js"} {
 		if _, ok := files[name]; !ok {
 			t.Fatalf("%s is not embedded", name)
 		}
@@ -65,6 +65,9 @@ func TestNothingComesFromElsewhere(t *testing.T) {
 	files["app.js"] = strings.Replace(files["app.js"], "'http://www.w3.org/2000/svg'", "", 1)
 	files["plot.js"] = strings.Replace(files["plot.js"], "'http://www.w3.org/2000/svg'", "", 1)
 	files["netmap.js"] = strings.Replace(files["netmap.js"], "'http://www.w3.org/2000/svg'", "", 1)
+	files["logs.js"] = strings.Replace(files["logs.js"], "'http://www.w3.org/2000/svg'", "", 1)
+	// The example of the log store's address, for a server's logship.
+	files["logs.js"] = strings.Replace(files["logs.js"], "https://logs.example.org", "", 1)
 	for name, body := range files {
 		for _, bad := range []string{"http://", "https://", "//cdn", "@import"} {
 			if strings.Contains(body, bad) {

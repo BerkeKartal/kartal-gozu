@@ -121,6 +121,12 @@ type Config struct {
 	RegistryPublic string
 	// RegistryHTTP calls the registry; a client with a timeout when nil.
 	RegistryHTTP *http.Client
+	// LogsURL is the log store's admin API (kartal-logs' :8089, inside
+	// the cluster), and LogsSecret the secret both share; without them
+	// there are no stored logs. LogsHTTP calls it.
+	LogsURL    string
+	LogsSecret string
+	LogsHTTP   *http.Client
 }
 
 type Server struct {
@@ -146,6 +152,8 @@ type Server struct {
 	// agentSince is since when each cluster's agent has been of another
 	// version than the server; only Watch uses it.
 	agentSince map[string]time.Time
+	// logSources are the log store's sources, as it last said.
+	logSources logSourceCache
 }
 
 // New returns the server. It answers under any path prefix (see
@@ -253,6 +261,7 @@ func New(cfg Config, st *store.Store, log *slog.Logger) *Server {
 	s.routeVersions(mux)
 	s.routeMCP(mux)
 	s.routeRegistry(mux)
+	s.routeLogs(mux)
 	if cfg.DataSources != nil {
 		cfg.DataSources.Attach(s.ask)
 	}

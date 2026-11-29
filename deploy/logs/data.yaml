@@ -1,0 +1,14 @@
+# The stored lines, compressed: a bit more than the most they may take
+# (KARTAL_LOGS_MAX_GB in deployment.yaml).
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: kartal-logs-data
+  labels:
+    app.kubernetes.io/name: kartal-logs
+spec:
+  accessModes: ["ReadWriteOnce"]
+  # storageClassName: standard
+  resources:
+    requests:
+      storage: 50Gi

@@ -3,6 +3,7 @@ package kube
 import (
 	"encoding/json"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -224,6 +225,23 @@ type Meta struct {
 	Generation      int64             `json:"generation"`
 	Labels          map[string]string `json:"labels"`
 	OwnerReferences []OwnerReference  `json:"ownerReferences"`
+}
+
+// Owner names the object that controls another as Kind/name; a
+// ReplicaSet is the Deployment that owns it, which is what people manage.
+func Owner(m Meta) string {
+	for _, o := range m.OwnerReferences {
+		if o.Controller == nil || !*o.Controller {
+			continue
+		}
+		if o.Kind == "ReplicaSet" {
+			if h := m.Labels["pod-template-hash"]; h != "" && strings.HasSuffix(o.Name, "-"+h) {
+				return "Deployment/" + strings.TrimSuffix(o.Name, "-"+h)
+			}
+		}
+		return o.Kind + "/" + o.Name
+	}
+	return ""
 }
 
 type OwnerReference struct {
