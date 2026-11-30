@@ -1451,7 +1451,7 @@ happen, in the format of what takes them.
 | Format | For |
 |---|---|
 | `harbor` | Harbor's own: ArgoCD Image Updater (`/webhook?type=harbor`, its `HARBOR_WEBHOOK_SECRET` as an `Authorization` header), Keel, Jenkins, and the rest that take Harbor's |
-| `cloudevents` | A CloudEvents 1.0 event, structured (`application/cloudevents+json`): Knative, Argo Events, Image Updater's `?type=cloudevents` |
+| `cloudevents` | A CloudEvents 1.0 event, structured (`application/cloudevents+json`), of types `io.kartal.registry.image.pushed` and the like: ArgoCD Image Updater (`?type=cloudevents`), Knative, Argo Events |
 | `distribution` | The Distribution registry's notifications (pushes, pulls and deletes only) |
 | `kartal` | Plain JSON: event, repository, tag, digest, image, who, and a scan's or a job's result |
 | `slack`, `discord`, `teams` | A message for people: Slack's (Mattermost, Rocket.Chat and Google Chat take it too), Discord's, and an Adaptive Card for a Teams Workflows webhook |
@@ -1482,13 +1482,27 @@ that ended; not a dry run). Patterns of repositories (within the project:
   if the registry stops; **Test** sends a made-up event of its first kind.
 
 For ArgoCD Image Updater, whose webhook server is on (`webhook.enable`
-in `argocd-image-updater-config`): the address
-`http://argocd-image-updater-webhook.argocd.svc:8080/webhook?type=harbor`,
-the format `harbor`, the event `PUSH_ARTIFACT`, and an `Authorization`
-header with its `webhook.harbor-secret`. It matches an event to the images
-named `<the registry's host>/<project>/<repository>` (the host of
-`KARTAL_REGISTRY_PUBLIC_URL`), and checks them at once instead of at its
-next interval.
+in `argocd-image-updater-config`), its preset fills in all but the
+secret: the address
+`http://argocd-image-updater-webhook.argocd.svc:8080/webhook?type=cloudevents`,
+the format `cloudevents`, the event `PUSH_ARTIFACT`, and an
+`X-Webhook-Secret` header with its `webhook.cloudevents-secret` (in
+`argocd-image-updater-secret`, read once it restarts). Without that secret
+Image Updater takes a CloudEvent from anyone, and it takes every event of
+an image (a pull, a deletion, a scan) as a push: give it pushes only. Its
+other preset, Harbor-compatible, sends to `?type=harbor` with an
+`Authorization` header of its `webhook.harbor-secret`. Either way it matches
+an event to the images named `<the registry's host>/<project>/<repository>`
+(the host of `KARTAL_REGISTRY_PUBLIC_URL`), and checks them at once instead
+of at its next interval.
+
+```bash
+kubectl -n argocd patch secret argocd-image-updater-secret --type merge \
+  -p "{\"stringData\":{\"webhook.cloudevents-secret\":\"$(openssl rand -hex 32)\"}}"
+kubectl -n argocd rollout restart deploy argocd-image-updater-controller
+kubectl -n argocd get secret argocd-image-updater-secret \
+  -o jsonpath='{.data.webhook\.cloudevents-secret}' | base64 -d   # for the header
+```
 
 The API: `GET` and `POST /api/v1/registry/projects/{name}/webhooks`,
 `PUT` and `DELETE …/webhooks/{id}`, `POST …/{id}/test`, `GET

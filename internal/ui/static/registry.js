@@ -373,8 +373,12 @@ const hookTakes = (format, event) => format !== 'distribution' || ['PUSH_ARTIFAC
 const PEOPLE_EVENTS = ['PUSH_ARTIFACT', 'SCANNING_COMPLETED', 'SCANNING_FAILED', 'QUOTA_EXCEED', 'REPLICATION'];
 // What a webhook is made for fills in its format, its events, where it
 // usually goes, and the headers it needs.
+// A preset's address is an example, but for Image Updater's: the same
+// wherever it runs in its own namespace, so it is filled in (fill). Image
+// Updater takes every CloudEvent of an image as a push: it gets pushes only.
 const HOOK_PRESETS = {
-  imageupdater: { format: 'harbor', events: ['PUSH_ARTIFACT'], url: 'http://argocd-image-updater-webhook.argocd.svc:8080/webhook?type=harbor', headers: ['Authorization'] },
+  imageupdater: { format: 'cloudevents', events: ['PUSH_ARTIFACT'], url: 'http://argocd-image-updater-webhook.argocd.svc:8080/webhook?type=cloudevents', headers: ['X-Webhook-Secret'], fill: true },
+  imageupdaterHarbor: { format: 'harbor', events: ['PUSH_ARTIFACT'], url: 'http://argocd-image-updater-webhook.argocd.svc:8080/webhook?type=harbor', headers: ['Authorization'], fill: true },
   slack: { format: 'slack', events: PEOPLE_EVENTS, url: 'https://hooks.slack.com/services/…' },
   teams: { format: 'teams', events: PEOPLE_EVENTS, url: 'https://…logic.azure.com/workflows/…' },
   discord: { format: 'discord', events: PEOPLE_EVENTS, url: 'https://discord.com/api/webhooks/…' },
@@ -489,11 +493,17 @@ function webhookDialog(ui, p, cur) {
     help.textContent = t('reg.hooks.help.' + format.value);
   };
   format.addEventListener('change', sync);
+  // The address a preset filled in, which another preset takes away; one
+  // typed stays.
+  let filled = '';
   preset.addEventListener('change', () => {
     const pr = HOOK_PRESETS[preset.value];
     format.value = pr.format;
     boxes.forEach(b => { b.box.checked = pr.events.includes(b.e); });
     url.placeholder = pr.url;
+    if (!url.value || url.value === filled) {
+      url.value = filled = pr.fill ? pr.url : '';
+    }
     if (!name.value || Object.keys(HOOK_PRESETS).some(k => name.value === t('reg.hooks.preset.' + k))) {
       name.value = preset.value === 'custom' ? '' : t('reg.hooks.preset.' + preset.value);
     }
