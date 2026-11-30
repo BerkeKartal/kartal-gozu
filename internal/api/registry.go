@@ -53,6 +53,7 @@ func (s *Server) routeRegistry(mux *http.ServeMux) {
 	mux.HandleFunc("PUT /api/v1/registry/tag", s.signedIn(s.registryPutTag))
 	mux.HandleFunc("DELETE /api/v1/registry/tag", s.signedIn(s.registryDeleteTag))
 	mux.HandleFunc("GET /api/v1/registry/events", s.signedIn(s.registryEventList))
+	mux.HandleFunc("GET /api/v1/registry/access", s.signedIn(s.registryAccessLog))
 	mux.HandleFunc("GET /api/v1/registry/jobs", s.signedIn(s.registryAdminRelay))
 	mux.HandleFunc("POST /api/v1/registry/jobs", s.signedIn(s.registryStartJob))
 	mux.HandleFunc("GET /api/v1/registry/jobs/{id}", s.signedIn(s.registryJob))
@@ -627,6 +628,30 @@ func (s *Server) registryEventList(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.relay(w, r, http.MethodGet, "/admin/v1/events", q, nil)
+}
+
+// registryAccessLog is the registry's access log: who pulled, pushed and
+// deleted what, from where. A project's people see its own; the registry's
+// admins everyone's.
+func (s *Server) registryAccessLog(w http.ResponseWriter, r *http.Request) {
+	q := url.Values{}
+	for _, k := range []string{"repo", "user", "action", "q", "since", "until", "limit"} {
+		if v := r.URL.Query().Get(k); v != "" {
+			q.Set(k, v)
+		}
+	}
+	if project := r.URL.Query().Get("project"); project != "" {
+		if userOf(r).RoleInProject(project) < auth.Viewer {
+			writeError(w, http.StatusForbidden, "this needs a role in the registry project "+project)
+			return
+		}
+		// The registry keeps to the project: a repository of another
+		// finds nothing.
+		q.Set("project", project)
+	} else if !s.registryAdminOnly(w, r) {
+		return
+	}
+	s.relay(w, r, http.MethodGet, "/admin/v1/access", q, nil)
 }
 
 // ---------------------------------------------------------------- jobs

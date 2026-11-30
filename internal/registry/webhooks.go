@@ -158,6 +158,7 @@ func clip(s string, n int) string {
 // HandEvent hears of the metadata's events, for the webhooks. The metadata
 // is locked meanwhile: it only queues them.
 func (s *Server) HandEvent(e meta.Event) {
+	s.accessEvent(e)
 	ev := hookEvent{Time: e.Time, Operator: e.User, Project: e.Project, Repo: e.Repo, Tag: e.Tag, Digest: e.Digest, Detail: e.Detail}
 	switch e.Action {
 	case "push", "tag":

@@ -48,6 +48,7 @@ func (s *Server) Admin(secret string) http.Handler {
 	mux.HandleFunc("PUT /admin/v1/tag", s.putTag)
 	mux.HandleFunc("DELETE /admin/v1/tag", s.deleteTag)
 	mux.HandleFunc("GET /admin/v1/events", s.events)
+	mux.HandleFunc("GET /admin/v1/access", s.accessLogAPI)
 	mux.HandleFunc("GET /admin/v1/jobs", s.listJobs)
 	mux.HandleFunc("POST /admin/v1/jobs", s.startJob)
 	mux.HandleFunc("GET /admin/v1/jobs/{id}", s.getJob)
@@ -380,6 +381,7 @@ func (s *Server) getRepository(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) deleteRepository(w http.ResponseWriter, r *http.Request) {
+	defer s.serverRequest(actor(r), r.URL.Query().Get("name"))()
 	err := s.cfg.DB.DeleteRepository(r.URL.Query().Get("name"), actor(r))
 	if adminDenied(w, err) {
 		return
@@ -458,6 +460,7 @@ func (s *Server) deleteArtifact(w http.ResponseWriter, r *http.Request) {
 		adminError(w, http.StatusBadRequest, "an artifact is deleted by its digest")
 		return
 	}
+	defer s.serverRequest(actor(r), q.Get("repo"))()
 	err := s.cfg.DB.DeleteArtifact(q.Get("repo"), q.Get("digest"), actor(r))
 	if errors.Is(err, meta.ErrNotFound) {
 		adminError(w, http.StatusNotFound, "no such artifact")
@@ -479,6 +482,7 @@ func (s *Server) deleteArtifact(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) putTag(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
+	defer s.serverRequest(actor(r), q.Get("repo"))()
 	var in struct {
 		Digest string `json:"digest"`
 	}
@@ -506,6 +510,7 @@ func (s *Server) putTag(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) deleteTag(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
+	defer s.serverRequest(actor(r), q.Get("repo"))()
 	err := s.cfg.DB.Untag(q.Get("repo"), q.Get("tag"), actor(r))
 	if adminDenied(w, err) {
 		return

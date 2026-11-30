@@ -90,7 +90,7 @@ const NAV = [
   { items: ['resources'] },
   { items: ['dashboards', 'explore', 'appmetrics', 'alerts', 'uptime'] },
   { items: LOG_VIEWS },
-  { items: ['registry', 'regrunning', 'regjobs', 'regreplication', 'regsources', 'regstores'] },
+  { items: ['registry', 'regrunning', 'reglogs', 'regjobs', 'regreplication', 'regsources', 'regstores'] },
   { items: ADMIN_VIEWS },
 ];
 const NAV_COUNT = {
@@ -840,6 +840,15 @@ const STRINGS = {
     'reg.store.saved': 'The blob store is kept.', 'reg.store.ofProject': 'Blob store',
     'reg.store.projectHelp': 'Where the project’s blobs go. The registry’s admins choose it.',
     'reg.store.moveHelp': 'A project with repositories stays where it is; an empty one moves.', 'reg.store.kept': 'Its blobs are kept in the blob store {0}.',
+    reglogs: 'Access log', 'reg.tab.logs': 'Access log', 'reg.col.where': 'From', 'reg.col.client': 'Client',
+    'reg.acc.hint': 'Who pulled, pushed, tagged and deleted which image: when, from where and with what. The scanner’s pulls are not here, nor those of an image’s parts, which come with it.',
+    'reg.acc.allActions': 'All actions', 'reg.acc.period': 'Period', 'reg.acc.search': 'User, image, IP, client… (Enter)',
+    'reg.acc.pull': 'pull', 'reg.acc.push': 'push', 'reg.acc.pull-denied': 'pull refused', 'reg.acc.tag': 'tagged', 'reg.acc.untag': 'untagged',
+    'reg.acc.delete': 'deleted', 'reg.acc.repository-delete': 'repository deleted',
+    'reg.acc.period.1h': 'Last hour', 'reg.acc.period.24h': 'Last 24 hours', 'reg.acc.period.7d': 'Last 7 days', 'reg.acc.period.30d': 'Last 30 days', 'reg.acc.period.90d': 'Last 90 days',
+    'reg.acc.anonymous': 'anonymous', 'reg.acc.viaKartal': 'Kartal Gözü', 'reg.acc.through': 'through {0}',
+    'reg.acc.count': '{0} shown', 'reg.acc.before': 'before {0}', 'reg.acc.older': 'Older', 'reg.acc.newest': 'Back to the newest',
+    'reg.acc.none': 'Nothing in this period.',
     regrunning: 'Vulnerable images that run', 'reg.col.cluster': 'Cluster', 'reg.col.namespace': 'Namespace', 'reg.col.workload': 'Workload',
     'reg.col.pods': 'Pods', 'reg.col.image': 'Image', 'reg.col.unallowed': 'Critical, not allowed',
     'reg.unallowedHelp': 'Its critical vulnerabilities that its project does not allow: each such image that runs is an alert.',
@@ -1677,6 +1686,15 @@ const STRINGS = {
     'reg.store.saved': 'Blob store kaydedildi.', 'reg.store.ofProject': 'Blob store',
     'reg.store.projectHelp': 'Projenin blob’larının gideceği yer. Deponun yöneticileri seçer.',
     'reg.store.moveHelp': 'Deposu olan bir proje olduğu yerde kalır; boş bir proje taşınır.', 'reg.store.kept': 'Blob’ları {0} blob store’unda tutuluyor.',
+    reglogs: 'Erişim logu', 'reg.tab.logs': 'Erişim logu', 'reg.col.where': 'Nereden', 'reg.col.client': 'İstemci',
+    'reg.acc.hint': 'Hangi imajı kim pull, push etti, etiketledi ya da sildi: ne zaman, nereden ve hangi araçla. Tarayıcının pull’ları ve imajla birlikte gelen parçaları burada yok.',
+    'reg.acc.allActions': 'Tüm işlemler', 'reg.acc.period': 'Dönem', 'reg.acc.search': 'Kullanıcı, imaj, IP, istemci… (Enter)',
+    'reg.acc.pull': 'pull', 'reg.acc.push': 'push', 'reg.acc.pull-denied': 'pull reddedildi', 'reg.acc.tag': 'etiketlendi', 'reg.acc.untag': 'etiketi kaldırıldı',
+    'reg.acc.delete': 'silindi', 'reg.acc.repository-delete': 'repo silindi',
+    'reg.acc.period.1h': 'Son 1 saat', 'reg.acc.period.24h': 'Son 24 saat', 'reg.acc.period.7d': 'Son 7 gün', 'reg.acc.period.30d': 'Son 30 gün', 'reg.acc.period.90d': 'Son 90 gün',
+    'reg.acc.anonymous': 'anonim', 'reg.acc.viaKartal': 'Kartal Gözü', 'reg.acc.through': '{0} üzerinden',
+    'reg.acc.count': '{0} kayıt', 'reg.acc.before': '{0} öncesi', 'reg.acc.older': 'Daha eski', 'reg.acc.newest': 'En yeniye dön',
+    'reg.acc.none': 'Bu dönemde kayıt yok.',
     regrunning: 'Çalışan zafiyetli imajlar', 'reg.col.cluster': 'Cluster', 'reg.col.namespace': 'Namespace', 'reg.col.workload': 'Workload',
     'reg.col.pods': 'Pod', 'reg.col.image': 'İmaj', 'reg.col.unallowed': 'Kritik, izinsiz',
     'reg.unallowedHelp': 'Projesinin izin vermediği kritik zafiyetleri: böyle her çalışan imaj bir uyarıdır.',
@@ -3063,8 +3081,9 @@ function viewAllowed(id) {
   if (id === 'robots') return !!me && !!me.registry && !!me.registryAdmin;
   if (ADMIN_SET.has(id)) return !!me && !!me.users && me.everywhere === 'admin';
   if (spaceOf(id) === 'registry') {
-    // The registry's projects; its jobs, replication and stores for its admins.
-    return !!me && !!me.registry && !REGISTRY_PAGES.has(id) && (!['regjobs', 'regreplication', 'regsources', 'regstores'].includes(id) || !!me.registryAdmin);
+    // The registry's projects; its access log, jobs, replication and stores
+    // for its admins (a project's people see its log in it).
+    return !!me && !!me.registry && !REGISTRY_PAGES.has(id) && (!['reglogs', 'regjobs', 'regreplication', 'regsources', 'regstores'].includes(id) || !!me.registryAdmin);
   }
   if (me && me.role === 'none') return false;
   if (LOGS_SET.has(id)) return !!me && !!me.logs;
@@ -3333,6 +3352,7 @@ const NAV_ICONS = {
   regsources: ['M4 12h11', 'M11 8l4 4-4 4', [3, 4, 18, 16, 2]],
   regreplication: ['M4 8h12l-3-3', 'M20 16H8l3 3', [18, 8, 2], [6, 16, 2]],
   regrunning: ['M12 3l7 3v5c0 4.5-3 8-7 10-4-2-7-5.5-7-10V6z', 'M12 8v5', [12, 16, 1]],
+  reglogs: [[4, 3, 16, 18, 2], 'M8 8h8', 'M8 12h8', 'M8 16h5'],
   regstores: [[4, 4, 16, 6, 2], [4, 14, 16, 6, 2], [8, 7, 1], [8, 17, 1]],
 };
 
@@ -3522,7 +3542,7 @@ function renderContent() {
     case 'appmetrics': body = renderAppMetrics(state.data.watches, state.data.store); break;
     case 'explore': body = renderExplore(); break;
     case 'dashboards': body = renderDashboards(state.data); break;
-    case 'registry': case 'regproject': case 'regrepo': case 'regartifact': case 'regrunning': case 'regstores': case 'regjobs': case 'regreplication': case 'regsources': case 'robots':
+    case 'registry': case 'regproject': case 'regrepo': case 'regartifact': case 'regrunning': case 'reglogs': case 'regstores': case 'regjobs': case 'regreplication': case 'regsources': case 'robots':
       body = renderRegistry(state.view, state.data, regUI);
       break;
     case 'certificates':

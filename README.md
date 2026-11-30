@@ -1395,6 +1395,7 @@ limiting a request's size or cutting a long upload. The images go on a
 | `KARTAL_REGISTRY_SCANNER_SECRET` / `_FILE` | — | The secret it shares with the scanner, at least 16 characters |
 | `KARTAL_REGISTRY_SCAN_ADDRESS` | *(`KARTAL_REGISTRY_PUBLIC_URL`)* | Where the scanner pulls images from, such as `http://kartal-registry:5000` inside the cluster |
 | `KARTAL_REGISTRY_SCAN_WORKERS` | `2` | How many images are scanned at once |
+| `KARTAL_REGISTRY_ACCESS_LOG_DAYS` | `90` | How many days the access log (who pulled, pushed and deleted what) is kept |
 | `KARTAL_LOG_LEVEL` | `info` | `debug`, `info`, `warn` or `error` |
 
 S3 stores need no setting of their own: they are added on the *Blob
@@ -1434,7 +1435,7 @@ many images is read once.
 |---|---|---|
 | `KARTAL_SCANNER_SECRET` / `_FILE` | — | The secret the registry calls it with |
 | `KARTAL_SCANNER_LISTEN` | `:8090` | Its API, for the registry only |
-| `KARTAL_SCANNER_CACHE_DIR` | `/var/cache/trivy` | Trivy's databases and layer cache |
+| `KARTAL_SCANNER_CACHE_DIR` | `/var/cache/trivy` | Trivy's databases, and under `scans/` a cache of layers for each of the scans at once (one Trivy at a time may open one), with the databases linked |
 | `KARTAL_SCANNER_WORKERS` | `2` | Scans at once; others wait their turn |
 | `KARTAL_SCANNER_TIMEOUT` | `15m` | The longest a scan may take |
 | `KARTAL_SCANNER_DB_REPOSITORY` | *(Trivy's, on ghcr.io)* | Where the vulnerability DB comes from, such as `registry.example.org/trivy/trivy-db:2` |
@@ -1512,6 +1513,35 @@ The API: `GET` and `POST /api/v1/registry/projects/{name}/webhooks`,
 `PUT` and `DELETE …/webhooks/{id}`, `POST …/{id}/test`, `GET
 …/{id}/deliveries`; a value left out of a change (the address, a header's
 value, the secret) stays as it was.
+
+### Access log
+
+The registry writes down who pulled, pushed, tagged and deleted which
+image, when, from where and with what: the user (or robot, or nobody for
+an anonymous pull), the image's repository, tag and digest, the address
+the request came from and the one the ingress says it forwarded
+(`X-Forwarded-For`), and the client (`containerd/2.0.4`,
+`docker/27.3.1`…). A pull is of a manifest, by its tag or by the digest
+of a tagged image, as containerd pulls after asking the tag's digest; an
+index's parts come with it, and the scanner's pulls are not written. A
+pull the project's policy refuses is written as refused. What the UI or
+the API asks for is written as from Kartal Gözü; what retention and the
+jobs delete, as theirs.
+
+Pulls are many, so the log is kept apart from the metadata: a file of
+JSON lines a day (UTC) under the data directory's `access/`, kept
+`KARTAL_REGISTRY_ACCESS_LOG_DAYS` days. Each project has an **Access
+log** tab, for its people; the registry's admins have the whole of it,
+across projects, under **Access log**. Both narrow it by action, by
+period and by text (a user, an image, an address, a client), newest
+first, 200 at a time.
+
+The API: `GET /api/v1/registry/access` with `project`, `repo`, `user`,
+`action` (a list, of `pull`, `pull-denied`, `push`, `tag`, `untag`,
+`delete`, `repository-delete`), `q`, `since` and `until` (RFC 3339) and
+`limit` (at most 1000); it answers `{"entries": […], "more": true}`, the
+next page being `until` the last entry's time. Without `project` it is
+for the registry's admins.
 
 ## MCP: AI assistants and agents
 

@@ -97,7 +97,14 @@ func run(log *slog.Logger) error {
 		PublicURL: config.String("KARTAL_REGISTRY_PUBLIC_URL", ""),
 		// S3 stores keep the uploads under way on the data volume.
 		StagingDir: filepath.Join(dir, "staging"),
+		// Who pulled, pushed and deleted what: a file a day.
+		AccessDir: filepath.Join(dir, "access"),
 	}
+	accessDays, err := config.Number("KARTAL_REGISTRY_ACCESS_LOG_DAYS", registry.DefaultAccessDays, 1, 3650)
+	if err != nil {
+		return err
+	}
+	cfg.AccessDays = int(accessDays)
 	// The scanner, when there is one.
 	if scannerURL := config.String("KARTAL_REGISTRY_SCANNER_URL", ""); scannerURL != "" {
 		scannerSecret, err := config.Secret("KARTAL_REGISTRY_SCANNER_SECRET")
@@ -120,6 +127,7 @@ func run(log *slog.Logger) error {
 		}
 	}
 	reg := registry.New(cfg)
+	defer reg.CloseAccessLog()
 	// The events go to the server, which writes them in its audit log, and
 	// to the projects' webhooks.
 	db.SetOnEvent(func(e meta.Event) {

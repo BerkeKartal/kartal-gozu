@@ -97,7 +97,12 @@ type Config struct {
 	ScanWorkers int
 	// HookHTTP replaces the webhooks' client, for tests.
 	HookHTTP *http.Client
-	Log      *slog.Logger
+	// AccessDir keeps the access log (who pulled, pushed and deleted what),
+	// a file a day, AccessDays days (DefaultAccessDays when zero); without
+	// it the log keeps its last lines in memory.
+	AccessDir  string
+	AccessDays int
+	Log        *slog.Logger
 }
 
 // Server is a registry.
@@ -153,6 +158,13 @@ type Server struct {
 	hookLog     map[string][]Delivery
 	hookFails   map[string]int
 	hookClients map[bool]*http.Client
+
+	// access is the access log; clients the requests under way that change
+	// repositories, by user and repository, whose events it writes down
+	// with their client.
+	access   *accessLog
+	clientMu sync.Mutex
+	clients  map[[2]string]*pending
 }
 
 // grant is what a token allows.
@@ -185,7 +197,8 @@ func New(cfg Config) *Server {
 		cancels: map[string]context.CancelFunc{}, cancelledBy: map[string]string{}, replicating: make(chan struct{}, maxReplications), jobProgress: map[string]meta.JobProgress{},
 		tickets: map[string]ticket{}, scanPending: map[string]bool{}, scanWake: make(chan struct{}, 1), vulnCache: map[string][]vulnRef{},
 		hookQueue: make(chan hookEvent, 1000), hookSend: make(chan *delivery, 1000), hookLog: map[string][]Delivery{}, hookFails: map[string]int{},
-		hookClients: map[bool]*http.Client{}}
+		hookClients: map[bool]*http.Client{},
+		access:      newAccessLog(cfg.AccessDir, cfg.AccessDays, cfg.Log), clients: map[[2]string]*pending{}}
 }
 
 // maxReplications is how many replications run at once.

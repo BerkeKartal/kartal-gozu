@@ -3,7 +3,7 @@
 // helpers (ui) and the data it loaded with loadRegistry; nothing here keeps
 // state of its own.
 
-export const REGISTRY_VIEWS = ['registry', 'regproject', 'regrepo', 'regartifact', 'regrunning', 'regjobs', 'regreplication', 'regsources', 'regstores', 'robots'];
+export const REGISTRY_VIEWS = ['registry', 'regproject', 'regrepo', 'regartifact', 'regrunning', 'reglogs', 'regjobs', 'regreplication', 'regsources', 'regstores', 'robots'];
 
 const enc = encodeURIComponent;
 
@@ -15,6 +15,15 @@ export async function loadRegistry(view, rest, api, signal) {
       return { info, projects: await api('registry/projects', { signal }) };
     case 'regproject': {
       const name = rest[0] || '';
+      // Its access log, for its people.
+      if (rest[1] === 'logs') {
+        const filter = logFilter(rest[2]);
+        const [project, access] = await Promise.all([
+          api('registry/projects/' + enc(name), { signal }),
+          api('registry/access?' + accessQuery(filter, name), { signal }).catch(e => ({ error: e.message, entries: [] })),
+        ]);
+        return { info, project, tab: 'logs', access, filter };
+      }
       // Its webhooks, for its admins.
       if (rest[1] === 'webhooks') {
         const [project, webhooks] = await Promise.all([
@@ -75,6 +84,11 @@ export async function loadRegistry(view, rest, api, signal) {
       return { info, robots: await api('registry/robots', { signal }) };
     case 'regrunning':
       return { info, running: await api('registry/running-vulnerabilities', { signal }) };
+    case 'reglogs': {
+      const filter = logFilter(rest[0]);
+      const access = await api('registry/access?' + accessQuery(filter, ''), { signal }).catch(e => ({ error: e.message, entries: [] }));
+      return { info, access, filter };
+    }
     case 'regstores':
       return { info, stores: await api('registry/stores', { signal }) };
   }
@@ -147,8 +161,112 @@ export function renderRegistry(view, data, ui) {
     case 'robots': return robotsPage(data, ui);
     case 'regrunning': return runningPage(data, ui);
     case 'regstores': return storesPage(data, ui);
+    case 'reglogs': return [problem(ui, data.info),
+      accessPanel(ui, data, f => ({ view: 'reglogs', rest: logPart(f) ? [logPart(f)] : [], ns: '' }), '')];
   }
   return null;
+}
+
+// ---------------------------------------------------------------- the access log
+
+// LOG_PERIODS are how far back a page of the access log looks.
+const LOG_PERIODS = { '1h': 3600e3, '24h': 86400e3, '7d': 7 * 86400e3, '30d': 30 * 86400e3, '90d': 90 * 86400e3 };
+const LOG_ACTIONS = ['pull', 'push', 'pull-denied', 'tag', 'untag', 'delete', 'repository-delete'];
+const LOG_KIND = { push: 'ok', 'pull-denied': 'bad', delete: 'bad', 'repository-delete': 'bad', tag: 'warn', untag: 'warn' };
+// SERVER_AGENT is the client of what kartal-server asks for (the UI, the
+// API): those requests' address is the server's.
+const SERVER_AGENT = 'kartal-server';
+
+// logFilter reads what a page of the access log shows from one part of its
+// address (action=pull&period=7d&q=ci&until=<time>): the address keeps it
+// for a reload, and a link.
+function logFilter(part) {
+  const p = new URLSearchParams(part || '');
+  const until = p.get('until') || '';
+  return {
+    action: LOG_ACTIONS.includes(p.get('action')) ? p.get('action') : '',
+    period: LOG_PERIODS[p.get('period')] ? p.get('period') : '24h',
+    q: p.get('q') || '',
+    until: Number.isFinite(Date.parse(until)) ? until : '',
+  };
+}
+
+function logPart(f) {
+  const p = new URLSearchParams();
+  if (f.action) p.set('action', f.action);
+  if (f.period !== '24h') p.set('period', f.period);
+  if (f.q) p.set('q', f.q);
+  if (f.until) p.set('until', f.until);
+  return p.toString();
+}
+
+function accessQuery(f, project) {
+  const p = new URLSearchParams({ limit: '200', since: new Date(Date.now() - LOG_PERIODS[f.period]).toISOString() });
+  if (project) p.set('project', project);
+  if (f.action) p.set('action', f.action);
+  if (f.q) p.set('q', f.q);
+  if (f.until) p.set('until', f.until);
+  return p.toString();
+}
+
+// accessPanel is a page of the access log, newest first, with what narrows
+// it; route is where another filter is shown. project, when given, is the
+// project's own log: it needs no column of projects.
+function accessPanel(ui, data, route, project) {
+  const { h, t, age, mono, button, emptyState, routeHash } = ui;
+  const f = data.filter;
+  const page = data.access || { entries: [] };
+  const show = change => ui.go(route(Object.assign({}, f, change)));
+  const action = h('select', { 'aria-label': t('reg.col.action'), onchange: e => show({ action: e.target.value, until: '' }) },
+    h('option', { value: '' }, t('reg.acc.allActions')),
+    LOG_ACTIONS.map(a => h('option', { value: a, selected: a === f.action }, t('reg.acc.' + a))));
+  const period = h('select', { 'aria-label': t('reg.acc.period'), onchange: e => show({ period: e.target.value, until: '' }) },
+    Object.keys(LOG_PERIODS).map(p => h('option', { value: p, selected: p === f.period }, t('reg.acc.period.' + p))));
+  const q = h('input', { type: 'text', value: f.q, placeholder: t('reg.acc.search'), 'aria-label': t('reg.acc.search'),
+    onkeydown: e => { if (e.key === 'Enter') show({ q: q.value.trim(), until: '' }); } });
+  const entries = page.entries || [];
+  const head = ui.panel(null, h('div', { class: 'reg-body' },
+    h('div', { class: 'detail muted' }, t('reg.acc.hint')),
+    h('div', { class: 'reg-filters' }, h('div', { class: 'reg-filter-set' }, action, period, q),
+      h('span', { class: 'muted small-text' }, t('reg.acc.count', entries.length),
+        f.until ? ' · ' + t('reg.acc.before', new Date(f.until).toLocaleString()) : ''))));
+  if (page.error) return [head, ui.panel(null, h('p', { class: 'status-bad' }, page.error))];
+  if (!entries.length) return [head, emptyState(t('reg.acc.none'))];
+  const image = e => {
+    const name = project ? e.repo.slice(project.length + 1) : e.repo;
+    const ref = e.tag ? ':' + e.tag : e.tags && e.tags.length ? ':' + e.tags.join(', :') : e.digest ? '@' + shortDigest(e.digest) : '';
+    const gone = e.action === 'delete' || e.action === 'repository-delete';
+    const href = e.action === 'repository-delete' ? null : e.digest && !gone
+      ? routeHash({ view: 'regartifact', rest: [e.repo, e.digest], ns: '' }) : routeHash({ view: 'regrepo', rest: [e.repo], ns: '' });
+    return [href ? h('a', { href }, h('strong', null, name)) : h('strong', null, name), ref ? mono(ref) : null,
+      e.detail ? h('div', { class: 'muted small-text' }, e.detail) : null];
+  };
+  const from = e => {
+    if (e.agent === SERVER_AGENT) return h('span', { class: 'muted' }, t('reg.acc.viaKartal'));
+    const where = e.forwarded || e.ip;
+    if (!where) return h('span', { class: 'muted' }, '—');
+    return h('span', { class: 'mono', title: e.forwarded && e.ip && e.forwarded !== e.ip ? t('reg.acc.through', e.ip) : null }, where);
+  };
+  const client = e => {
+    if (!e.agent || e.agent === SERVER_AGENT) return h('span', { class: 'muted' }, '—');
+    const short = e.agent.split(/\s+/)[0];
+    return h('span', { class: 'mono small-text', title: e.agent }, short.length > 40 ? short.slice(0, 40) + '…' : short);
+  };
+  const cols = ['time', 'action', 'user', project ? null : 'project', 'image', 'where', 'client'].filter(Boolean);
+  const table = h('div', { class: 'table-wrap reg-access' }, h('table', null,
+    h('thead', null, h('tr', null, cols.map(k => h('th', null, t('reg.col.' + k))))),
+    h('tbody', null, entries.map(e => h('tr', { class: e.action === 'pull-denied' ? 'problem' : null },
+      h('td', null, age(e.time)),
+      h('td', null, ui.pill(t('reg.acc.' + e.action), LOG_KIND[e.action] || 'idle')),
+      h('td', null, e.user ? mono(e.user) : h('span', { class: 'muted' }, t('reg.acc.anonymous'))),
+      project ? null : h('td', null, e.project),
+      h('td', null, image(e)),
+      h('td', null, from(e)),
+      h('td', null, client(e)))))));
+  const more = page.more || f.until ? h('div', { class: 'reg-access-more' },
+    f.until ? button(t('reg.acc.newest'), () => show({ until: '' })) : null,
+    page.more ? button(t('reg.acc.older'), () => show({ until: entries[entries.length - 1].time })) : null) : null;
+  return [head, table, more];
 }
 
 // ---------------------------------------------------------------- shared bits
@@ -348,13 +466,17 @@ function projectPage(data, ui) {
   // Its members are for its people, and for the admins of everything.
   const me = ui.me();
   const tabs = mine >= RANK.viewer || (me && me.everywhere === 'admin') ? h('nav', { class: 'detail-tabs reg-tabs', role: 'tablist' },
-    [['', t('reg.tab.repos')], ['members', t('reg.tab.members')], mine >= RANK.admin ? ['webhooks', t('reg.tab.webhooks')] : null]
+    [['', t('reg.tab.repos')], ['members', t('reg.tab.members')], ['logs', t('reg.tab.logs')], mine >= RANK.admin ? ['webhooks', t('reg.tab.webhooks')] : null]
       .filter(Boolean).map(([id, label]) => h('a', {
       role: 'tab', class: (data.tab || '') === id ? 'dtab active' : 'dtab', 'aria-selected': String((data.tab || '') === id),
       href: routeHash({ view: 'regproject', rest: id ? [p.name, id] : [p.name], ns: '' }),
     }, label))) : null;
   if (data.tab === 'members') return [problem(ui, data.info), head, tabs, membersTab(ui, data)];
   if (data.tab === 'webhooks') return [problem(ui, data.info), head, tabs, webhooksTab(ui, data)];
+  if (data.tab === 'logs') {
+    return [problem(ui, data.info), head, tabs,
+      accessPanel(ui, data, f => ({ view: 'regproject', rest: [p.name, 'logs'].concat(logPart(f) ? [logPart(f)] : []), ns: '' }), p.name)];
+  }
   const table = repos.length ? h('table', null,
     h('thead', null, h('tr', null, ['repository', 'artifacts', 'tags', 'size', 'updated', 'pulls'].map(k => h('th', null, t('reg.col.' + k))))),
     h('tbody', null, repos.map(r => h('tr', null,

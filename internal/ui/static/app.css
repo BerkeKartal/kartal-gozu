@@ -956,6 +956,10 @@ table.sizing td > div + div { margin-top: 2px; }
 .reg-sev-unknown { color: var(--muted, inherit); border-style: dashed; }
 .reg-filters { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; justify-content: space-between; }
 .reg-filters input[type=text] { min-width: 180px; flex: 1; max-width: 320px; }
+.reg-filter-set { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; flex: 1; }
+.reg-access td { vertical-align: top; }
+.reg-access td:nth-child(1) { white-space: nowrap; }
+.reg-access-more { display: flex; gap: 8px; justify-content: center; margin: 12px 0; }
 
 /* ---------------------------------------------------------------- network map */
 

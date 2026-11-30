@@ -74,7 +74,7 @@ func demoRegistry(ctx context.Context, dir, serverURL, secret string, log *slog.
 	// A scanner that makes up what it finds, the same each time.
 	reg := registry.New(registry.Config{Store: store, DB: db, Auth: server, Running: server, SourcesKey: registry.SourcesKey(secret),
 		PublicURL: "http://" + public, Log: log, Scanner: newDemoScanner(), ScanDir: filepath.Join(dir, "scans"),
-		StagingDir: filepath.Join(dir, "staging")})
+		StagingDir: filepath.Join(dir, "staging"), AccessDir: filepath.Join(dir, "access")})
 	// A second blob store, a directory of its own, with a project kept there.
 	if _, ok := db.BlobStoreNamed("archive"); !ok {
 		if _, err := reg.PutStore(registry.StoreInput{Name: "archive", Kind: "file", Path: filepath.Join(dir, "archive"), Quota: 64 << 20}, "", "ayse"); err != nil {

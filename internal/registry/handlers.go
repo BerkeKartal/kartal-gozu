@@ -373,6 +373,7 @@ func (s *Server) manifest(w http.ResponseWriter, r *http.Request, g *grant, t ta
 		// the scanner pulls them all.
 		if r.Method == http.MethodGet && (g == nil || !g.scanner) {
 			if e := s.pullPolicy(t.name, a); e != nil {
+				s.accessDenied(r, g, t.name, t.ref, digest, e.message)
 				writeError(w, e)
 				return
 			}
@@ -400,16 +401,19 @@ func (s *Server) manifest(w http.ResponseWriter, r *http.Request, g *grant, t ta
 		if _, err := io.Copy(w, f); err == nil && (g == nil || !g.scanner) {
 			s.cfg.DB.RecordPull(t.name, digest)
 			s.hookPulled(t.name, t.ref, digest, subject(g))
+			s.accessPulled(r, g, t.name, t.ref, digest)
 		}
 	case http.MethodPut:
 		if !s.may(w, r, g, t.name, "push") {
 			return
 		}
+		defer s.requestBy(r, subject(g), t.name)()
 		s.putManifest(w, r, g, t)
 	case http.MethodDelete:
 		if !s.may(w, r, g, t.name, "delete") {
 			return
 		}
+		defer s.requestBy(r, subject(g), t.name)()
 		var err error
 		if blobstore.ValidDigest(t.ref) {
 			err = s.cfg.DB.DeleteArtifact(t.name, t.ref, subject(g))

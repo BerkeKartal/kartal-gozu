@@ -59,6 +59,7 @@ var scanSchedule = meta.Schedule{Kind: JobScan, Cron: "0 5 * * *", Enabled: true
 // running when the registry stopped is marked as failed.
 func (s *Server) Start(ctx context.Context) {
 	go s.runHooks(ctx)
+	go s.flushAccess(ctx.Done())
 	s.jobMu.Lock()
 	s.jobCtx = ctx
 	s.jobMu.Unlock()
