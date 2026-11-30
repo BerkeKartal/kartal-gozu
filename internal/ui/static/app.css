@@ -139,7 +139,7 @@ a.chip, a.btn, a.shortcut, a.row, a.card, .row a.name, .brand, .ns-link { text-d
 }
 .badge.bad { background: var(--bad); border-color: var(--bad); color: #fff; }
 .badge.warn { background: var(--accent-soft); border-color: var(--warn); color: var(--warn); }
-input[type="text"], input[type="password"], input[type="number"], input[type="datetime-local"], select {
+input[type="text"], input[type="password"], input[type="url"], input[type="number"], input[type="datetime-local"], select {
   font: inherit; color: var(--text); background: var(--panel-2);
   border: 1px solid var(--line); border-radius: 6px; padding: 6px 9px; outline: none;
 }
@@ -494,7 +494,7 @@ pre.yaml div, .diff div { white-space: pre; min-height: 1.5em; }
 .dialog.wide { width: min(560px, 92vw); max-height: 84vh; overflow-y: auto; }
 .dialog .field { display: grid; gap: 4px; align-content: start; }
 .dialog .field > span:first-child { font-size: 13px; color: var(--muted); }
-.dialog input[type="text"], .dialog input[type="password"], .dialog input[type="number"], .dialog input[type="datetime-local"],
+.dialog input[type="text"], .dialog input[type="password"], .dialog input[type="url"], .dialog input[type="number"], .dialog input[type="datetime-local"],
 .dialog select, .dialog textarea { width: 100%; }
 .dialog textarea {
   font: inherit; color: var(--text); background: var(--panel-2); resize: vertical;
@@ -1002,6 +1002,21 @@ table.sizing td > div + div { margin-top: 2px; }
 .lg-level-chip.active.lv-warn { border-color: var(--warn); color: var(--warn); }
 .lg-lcount { margin-left: 6px; color: var(--muted); font-size: 11.5px; font-variant-numeric: tabular-nums; }
 .lg-main { min-width: 0; }
+/* A project's webhooks. */
+.reg-hook-target { max-width: 320px; overflow-wrap: anywhere; }
+.reg-hook-events { display: flex; flex-wrap: wrap; gap: 4px 14px; border: 1px solid var(--line); border-radius: var(--radius); padding: 6px 10px; margin: 0 0 10px; }
+.reg-hook-events legend { font-size: 12.5px; color: var(--muted); padding: 0 4px; }
+.reg-hook-headers { display: grid; gap: 6px; margin: 4px 0; }
+.reg-hook-header { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr) auto; gap: 6px; }
+.reg-hook-delivery { display: grid; grid-template-columns: minmax(110px, auto) minmax(0, 1fr) auto auto; gap: 10px; align-items: center; width: 100%;
+  text-align: left; padding: 7px 8px; border: 0; border-top: 1px solid var(--line); background: none; color: inherit; cursor: pointer; }
+.reg-hook-delivery:hover { background: var(--panel-2); }
+.reg-hook-delivery > * { min-width: 0; overflow-wrap: anywhere; }
+.reg-hook-detail { padding: 4px 8px 10px; min-width: 0; }
+/* A digest is long: what was sent wraps, not the dialog. */
+.reg-hook-detail pre { max-height: 260px; overflow: auto; font-size: 12px; background: var(--bg); border: 1px solid var(--line); border-radius: var(--radius);
+  padding: 8px; white-space: pre-wrap; overflow-wrap: anywhere; }
+@media (max-width: 720px) { .reg-hook-delivery { grid-template-columns: minmax(0, 1fr); gap: 2px; } .reg-hook-header { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; } }
 .side-facets:not(:empty) { margin-top: 10px; padding: 0 2px; border-top: 1px solid var(--line); }
 .side-facets .lg-facet { margin: 0 0 2px; padding: 0 2px; }
 .side-facets .lg-facet.open { margin-bottom: 8px; }

@@ -15,6 +15,14 @@ export async function loadRegistry(view, rest, api, signal) {
       return { info, projects: await api('registry/projects', { signal }) };
     case 'regproject': {
       const name = rest[0] || '';
+      // Its webhooks, for its admins.
+      if (rest[1] === 'webhooks') {
+        const [project, webhooks] = await Promise.all([
+          api('registry/projects/' + enc(name), { signal }),
+          api('registry/projects/' + enc(name) + '/webhooks', { signal }).catch(e => ({ error: e.message })),
+        ]);
+        return { info, project, tab: 'webhooks', webhooks: Array.isArray(webhooks) ? webhooks : [], hooksError: webhooks.error };
+      }
       // Its members: who has a role in it, and why.
       if (rest[1] === 'members') {
         const [project, members] = await Promise.all([
@@ -340,11 +348,13 @@ function projectPage(data, ui) {
   // Its members are for its people, and for the admins of everything.
   const me = ui.me();
   const tabs = mine >= RANK.viewer || (me && me.everywhere === 'admin') ? h('nav', { class: 'detail-tabs reg-tabs', role: 'tablist' },
-    [['', t('reg.tab.repos')], ['members', t('reg.tab.members')]].map(([id, label]) => h('a', {
+    [['', t('reg.tab.repos')], ['members', t('reg.tab.members')], mine >= RANK.admin ? ['webhooks', t('reg.tab.webhooks')] : null]
+      .filter(Boolean).map(([id, label]) => h('a', {
       role: 'tab', class: (data.tab || '') === id ? 'dtab active' : 'dtab', 'aria-selected': String((data.tab || '') === id),
       href: routeHash({ view: 'regproject', rest: id ? [p.name, id] : [p.name], ns: '' }),
     }, label))) : null;
   if (data.tab === 'members') return [problem(ui, data.info), head, tabs, membersTab(ui, data)];
+  if (data.tab === 'webhooks') return [problem(ui, data.info), head, tabs, webhooksTab(ui, data)];
   const table = repos.length ? h('table', null,
     h('thead', null, h('tr', null, ['repository', 'artifacts', 'tags', 'size', 'updated', 'pulls'].map(k => h('th', null, t('reg.col.' + k))))),
     h('tbody', null, repos.map(r => h('tr', null,
@@ -352,6 +362,232 @@ function projectPage(data, ui) {
       h('td', null, r.artifacts), h('td', null, r.tags), h('td', null, bytes(r.size)), h('td', null, age(r.updated)), h('td', null, r.pulls)))))
     : emptyState(t(data.repos && data.repos.length ? 'noMatch' : 'reg.noRepositories'));
   return [problem(ui, data.info), head, tabs, table, retentionPanel(ui, data), data.events ? eventsPanel(ui, data.events) : null];
+}
+
+// ---------------------------------------------------------------- a project's webhooks
+
+const HOOK_EVENTS = ['PUSH_ARTIFACT', 'PULL_ARTIFACT', 'DELETE_ARTIFACT', 'SCANNING_COMPLETED', 'SCANNING_FAILED', 'QUOTA_EXCEED', 'REPLICATION', 'TAG_RETENTION'];
+const HOOK_FORMATS = ['harbor', 'cloudevents', 'distribution', 'kartal', 'slack', 'discord', 'teams'];
+// The Distribution registry's notifications say pushes, pulls and deletes.
+const hookTakes = (format, event) => format !== 'distribution' || ['PUSH_ARTIFACT', 'PULL_ARTIFACT', 'DELETE_ARTIFACT'].includes(event);
+const PEOPLE_EVENTS = ['PUSH_ARTIFACT', 'SCANNING_COMPLETED', 'SCANNING_FAILED', 'QUOTA_EXCEED', 'REPLICATION'];
+// What a webhook is made for fills in its format, its events, where it
+// usually goes, and the headers it needs.
+const HOOK_PRESETS = {
+  imageupdater: { format: 'harbor', events: ['PUSH_ARTIFACT'], url: 'http://argocd-image-updater-webhook.argocd.svc:8080/webhook?type=harbor', headers: ['Authorization'] },
+  slack: { format: 'slack', events: PEOPLE_EVENTS, url: 'https://hooks.slack.com/services/…' },
+  teams: { format: 'teams', events: PEOPLE_EVENTS, url: 'https://…logic.azure.com/workflows/…' },
+  discord: { format: 'discord', events: PEOPLE_EVENTS, url: 'https://discord.com/api/webhooks/…' },
+  jenkins: { format: 'kartal', events: ['PUSH_ARTIFACT'], url: 'https://jenkins.example.org/generic-webhook-trigger/invoke?token=…' },
+  cloudevents: { format: 'cloudevents', events: ['PUSH_ARTIFACT'], url: 'https://…' },
+  distribution: { format: 'distribution', events: ['PUSH_ARTIFACT'], url: 'https://…' },
+  custom: { format: 'harbor', events: ['PUSH_ARTIFACT'], url: 'https://…' },
+};
+
+function hookStatus(ui, d) {
+  const { h, t } = ui;
+  if (!d) return h('span', { class: 'muted' }, t('reg.hooks.never'));
+  const kind = d.status === 'ok' ? 'ok' : d.status === 'failed' ? 'bad' : 'warn';
+  return h('span', null, ui.pill(t('reg.hooks.st.' + d.status), kind), ' ', ui.age(d.time),
+    d.code ? h('span', { class: 'muted' }, ' · HTTP ' + d.code) : null,
+    d.status !== 'ok' && d.error ? h('div', { class: 'muted small-text' }, d.error) : null);
+}
+
+function webhooksTab(ui, data) {
+  const { h, t, button, api, ask } = ui;
+  const p = data.project;
+  if (data.hooksError) return ui.panel(null, h('p', { class: 'status-bad' }, data.hooksError));
+  const hooks = data.webhooks || [];
+  const test = async w => {
+    try {
+      const d = await api('registry/projects/' + enc(p.name) + '/webhooks/' + enc(w.id) + '/test', { method: 'POST' });
+      if (d.status === 'ok') ui.toast(t('reg.hooks.testOK', d.code, d.millis));
+      else ui.toast(t('reg.hooks.testFail', d.error || 'HTTP ' + d.code), true);
+    } catch (e) {
+      ui.toast(e.message, true);
+    }
+    ui.refresh();
+  };
+  const remove = async w => {
+    if (!(await ask({ title: t('reg.hooks.delete'), message: t('reg.hooks.deleteConfirm', w.name), confirm: t('reg.hooks.delete'), danger: true }))) return;
+    try {
+      await api('registry/projects/' + enc(p.name) + '/webhooks/' + enc(w.id), { method: 'DELETE' });
+      ui.toast(t('reg.hooks.deleted'));
+      ui.refresh();
+    } catch (e) {
+      ui.toast(e.message, true);
+    }
+  };
+  const head = ui.panel(null, h('div', { class: 'issue' },
+    h('div', { class: 'what' }, h('div', { class: 'detail' }, t('reg.hooks.hint'))),
+    h('div', { class: 'actions' }, button('+ ' + t('reg.hooks.add'), () => webhookDialog(ui, p, null), 'primary'))));
+  if (!hooks.length) return [head, ui.emptyState(t('reg.hooks.none'))];
+  const table = h('div', { class: 'table-wrap' }, h('table', null,
+    h('thead', null, h('tr', null, [t('reg.col.name'), t('reg.hooks.address'), t('reg.hooks.format'), t('reg.hooks.events'), t('reg.hooks.last'), ''].map(x => h('th', null, x)))),
+    h('tbody', null, hooks.map(w => h('tr', null,
+      h('td', null, h('strong', null, w.name), w.enabled ? null : [' ', ui.pill(t('reg.hooks.off'), 'warn')],
+        w.repositories || w.tags ? h('div', { class: 'muted small-text' }, [w.repositories, w.tags ? ':' + w.tags : ''].filter(Boolean).join(' ')) : null),
+      h('td', { class: 'mono small-text reg-hook-target' }, w.target),
+      h('td', null, t('reg.hooks.fmt.' + w.format)),
+      h('td', null, w.events.map(e => h('span', { class: 'label-chip' }, t('reg.hooks.ev.' + e)))),
+      h('td', null, hookStatus(ui, w.last), w.failures > 1 ? h('div', { class: 'status-bad small-text' }, t('reg.hooks.failing', w.failures)) : null),
+      h('td', null, h('div', { class: 'actions' },
+        button(t('reg.hooks.test'), () => test(w)),
+        button(t('reg.hooks.deliveries'), () => deliveriesDialog(ui, p, w)),
+        button(t('edit'), () => webhookDialog(ui, p, w)),
+        button(t('reg.hooks.delete'), () => remove(w), 'danger'))))))));
+  return [head, ui.panel(null, table)];
+}
+
+// webhookDialog adds a webhook to a project, or changes one. What is kept
+// sealed (the address, the headers' values, the secret) is not shown: left
+// empty, it stays as it was.
+function webhookDialog(ui, p, cur) {
+  const { h, t, button, modal, dialogField, formNote, api } = ui;
+  const editing = !!cur;
+  const preset = h('select', null, Object.keys(HOOK_PRESETS).map(k => h('option', { value: k }, t('reg.hooks.preset.' + k))));
+  const name = h('input', { type: 'text', required: true, value: editing ? cur.name : '' });
+  const url = h('input', { type: 'url', class: 'mono', required: !editing, autocomplete: 'off', placeholder: editing ? cur.target : HOOK_PRESETS.imageupdater.url });
+  const format = h('select', null, HOOK_FORMATS.map(f => h('option', { value: f, selected: editing ? cur.format === f : f === 'harbor' }, t('reg.hooks.fmt.' + f))));
+  const help = h('span', { class: 'muted small-text' });
+  const boxes = HOOK_EVENTS.map(e => {
+    const box = h('input', { type: 'checkbox', value: e, checked: editing ? cur.events.includes(e) : e === 'PUSH_ARTIFACT' });
+    return { e, box, label: h('label', { class: 'check-item' }, box, ' ', t('reg.hooks.ev.' + e)) };
+  });
+  const repos = h('input', { type: 'text', class: 'mono', value: editing ? cur.repositories || '' : '', placeholder: 'web, api-*, team/**' });
+  const tags = h('input', { type: 'text', class: 'mono', value: editing ? cur.tags || '' : '', placeholder: 'v*, release-*' });
+  const rows = h('div', { class: 'reg-hook-headers' });
+  const addHeader = (n, kept) => {
+    const hn = h('input', { type: 'text', class: 'mono', value: n || '', placeholder: 'Authorization', 'aria-label': t('reg.hooks.headerName') });
+    const hv = h('input', { type: 'password', class: 'mono', autocomplete: 'new-password', placeholder: kept ? t('reg.hooks.headerKept') : t('reg.hooks.headerValue'), 'aria-label': t('reg.hooks.headerValue') });
+    const row = h('div', { class: 'reg-hook-header' }, hn, hv, button('✕', () => row.remove()));
+    row.read = () => {
+      const nm = hn.value.trim();
+      if (!nm) return null;
+      const same = kept && nm.toLowerCase() === (n || '').toLowerCase();
+      // A kept value left empty stays; a new header left empty is none:
+      // some refuse an empty Authorization.
+      if (!hv.value) return same ? { name: nm } : null;
+      return { name: nm, value: hv.value };
+    };
+    row.blank = () => !kept && !hv.value;
+    rows.append(row);
+  };
+  (editing ? cur.headers : []).forEach(x => addHeader(x.name, true));
+  const secret = h('input', { type: 'password', autocomplete: 'new-password', placeholder: editing && cur.hasSecret ? t('reg.hooks.secretKeep') : '' });
+  const dropSecret = h('input', { type: 'checkbox' });
+  const insecure = h('input', { type: 'checkbox', checked: editing && cur.insecure });
+  const enabled = h('input', { type: 'checkbox', checked: editing ? cur.enabled : true });
+  // A format says the events it can; what it is made for is told.
+  const sync = () => {
+    boxes.forEach(b => {
+      const ok = hookTakes(format.value, b.e);
+      b.box.disabled = !ok;
+      if (!ok) b.box.checked = false;
+      b.label.classList.toggle('muted', !ok);
+    });
+    help.textContent = t('reg.hooks.help.' + format.value);
+  };
+  format.addEventListener('change', sync);
+  preset.addEventListener('change', () => {
+    const pr = HOOK_PRESETS[preset.value];
+    format.value = pr.format;
+    boxes.forEach(b => { b.box.checked = pr.events.includes(b.e); });
+    url.placeholder = pr.url;
+    if (!name.value || Object.keys(HOOK_PRESETS).some(k => name.value === t('reg.hooks.preset.' + k))) {
+      name.value = preset.value === 'custom' ? '' : t('reg.hooks.preset.' + preset.value);
+    }
+    // The headers another preset added, still empty, go.
+    [...rows.children].filter(r => r.blank()).forEach(r => r.remove());
+    if (pr.headers && !rows.children.length) pr.headers.forEach(x => addHeader(x, false));
+    sync();
+  });
+  // A new one starts as the first preset makes it.
+  if (!editing) preset.dispatchEvent(new Event('change'));
+  sync();
+  const note = formNote();
+  const body = () => {
+    const b = { name: name.value.trim(), format: format.value, enabled: enabled.checked, insecure: insecure.checked,
+      events: boxes.filter(x => x.box.checked).map(x => x.e), repositories: repos.value.trim(), tags: tags.value.trim(),
+      headers: [...rows.children].map(r => r.read()).filter(Boolean) };
+    if (url.value.trim() || !editing) b.url = url.value.trim();
+    if (dropSecret.checked) b.secret = '';
+    else if (secret.value) b.secret = secret.value;
+    return b;
+  };
+  const form = h('form', {
+    class: 'dialog wide',
+    onsubmit: async e => {
+      e.preventDefault();
+      try {
+        await api('registry/projects/' + enc(p.name) + '/webhooks' + (editing ? '/' + enc(cur.id) : ''), { method: editing ? 'PUT' : 'POST', body: body() });
+        close();
+        ui.toast(t('reg.hooks.saved'));
+        ui.refresh();
+      } catch (err) {
+        note.say(err.message, 'bad');
+      }
+    },
+  }, h('h2', null, editing ? cur.name : t('reg.hooks.new')),
+  editing ? null : dialogField(t('reg.hooks.preset'), preset),
+  dialogField(t('reg.col.name'), name),
+  dialogField(t('reg.hooks.address'), url, editing ? t('reg.hooks.urlKeep') : t('reg.hooks.urlHelp')),
+  dialogField(t('reg.hooks.format'), format, help),
+  h('fieldset', { class: 'reg-hook-events' }, h('legend', null, t('reg.hooks.events')), boxes.map(b => b.label)),
+  dialogField(t('reg.hooks.repos'), repos, t('reg.hooks.reposHelp')),
+  dialogField(t('reg.hooks.tags'), tags, t('reg.hooks.tagsHelp')),
+  h('div', { class: 'field' }, h('span', null, t('reg.hooks.headers')), rows,
+    h('div', null, button('+ ' + t('reg.hooks.addHeader'), () => addHeader('', false))),
+    h('span', { class: 'muted small-text' }, t('reg.hooks.headersHelp'))),
+  dialogField(t('reg.hooks.secret'), secret, t('reg.hooks.secretHelp')),
+  editing && cur.hasSecret ? h('label', { class: 'check-item' }, dropSecret, ' ', t('reg.hooks.secretRemove')) : null,
+  h('label', { class: 'check-item' }, insecure, ' ', t('reg.hooks.insecure')),
+  h('label', { class: 'check-item' }, enabled, ' ', t('reg.hooks.enabled')),
+  note,
+  h('div', { class: 'dialog-actions' }, button(t('cancel'), () => close()), h('button', { type: 'submit', class: 'btn primary' }, t('save'))));
+  const close = modal(form);
+  (editing ? name : preset).focus();
+}
+
+// deliveriesDialog shows a webhook's last deliveries; each opens on what
+// was sent and what came back.
+async function deliveriesDialog(ui, p, w) {
+  const { h, t, button, modal, api } = ui;
+  const list = h('div', null, h('p', { class: 'muted' }, t('loading')));
+  const box = h('div', { class: 'dialog wide' }, h('h2', null, t('reg.hooks.deliveriesOf', w.name)),
+    h('p', { class: 'muted small-text' }, t('reg.hooks.deliveriesHelp')), list,
+    h('div', { class: 'dialog-actions' }, button(t('done'), () => close())));
+  const close = modal(box);
+  let ds;
+  try {
+    ds = await api('registry/projects/' + enc(p.name) + '/webhooks/' + enc(w.id) + '/deliveries');
+  } catch (e) {
+    list.replaceChildren(h('p', { class: 'status-bad' }, e.message));
+    return;
+  }
+  if (!ds.length) {
+    list.replaceChildren(h('p', { class: 'muted' }, t('reg.hooks.noDeliveries')));
+    return;
+  }
+  list.replaceChildren(...ds.map(d => {
+    const detail = h('div', { class: 'reg-hook-detail', hidden: true },
+      h('div', { class: 'muted small-text' }, t('reg.hooks.request')), h('pre', { class: 'mono' }, pretty(d.request)),
+      d.response ? [h('div', { class: 'muted small-text' }, t('reg.hooks.response')), h('pre', { class: 'mono' }, d.response)] : null);
+    const row = h('button', { type: 'button', class: 'reg-hook-delivery', onclick: () => { detail.hidden = !detail.hidden; } },
+      h('span', null, t('reg.hooks.ev.' + d.event), d.test ? [' ', ui.pill(t('reg.hooks.testTag'), 'warn')] : null),
+      h('span', { class: 'mono small-text' }, d.repository ? d.repository + (d.tag ? ':' + d.tag : '') : ''),
+      hookStatus(ui, d),
+      h('span', { class: 'muted small-text' }, t('reg.hooks.attempts', d.attempts) + ' · ' + d.millis + ' ms'));
+    return h('div', null, row, detail);
+  }));
+}
+
+function pretty(text) {
+  try {
+    return JSON.stringify(JSON.parse(text), null, 2);
+  } catch {
+    return text || '';
+  }
 }
 
 // ---------------------------------------------------------------- a project's members

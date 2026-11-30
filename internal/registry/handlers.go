@@ -395,9 +395,11 @@ func (s *Server) manifest(w http.ResponseWriter, r *http.Request, g *grant, t ta
 		if r.Method == http.MethodHead {
 			return
 		}
-		// The scanner's pulls are not people's: retention goes by those.
+		// The scanner's pulls are not people's: retention goes by those, and
+		// the webhooks tell of those.
 		if _, err := io.Copy(w, f); err == nil && (g == nil || !g.scanner) {
 			s.cfg.DB.RecordPull(t.name, digest)
+			s.hookPulled(t.name, t.ref, digest, subject(g))
 		}
 	case http.MethodPut:
 		if !s.may(w, r, g, t.name, "push") {
@@ -536,6 +538,9 @@ func (s *Server) storeManifest(repo, ref, contentType string, body []byte, user 
 	if err := s.cfg.DB.PutArtifact(repo, a, tag, user); errors.Is(err, meta.ErrNoProject) {
 		return "", nil, noProject(repo)
 	} else if e := deniedError(err); e != nil {
+		if errors.Is(err, meta.ErrQuota) {
+			s.hookQuota(repo, tag, digest, user, err.Error())
+		}
 		return "", nil, e
 	} else if err != nil {
 		s.cfg.Log.Error("registry: recording a manifest", "err", err)

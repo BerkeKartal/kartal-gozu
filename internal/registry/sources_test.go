@@ -26,8 +26,12 @@ func TestSources(t *testing.T) {
 	if strings.Contains(string(a.body), `"pw"`) || strings.Contains(string(a.body), "secret") {
 		t.Errorf("the password came back: %s", a.body)
 	}
-	if src, _ := e.db.Source(v.ID); src.Secret == "" || strings.Contains(src.Secret, "pw") {
+	// Sealed: not the password, which it opens to. (Its base64 may hold
+	// "pw" by chance, one time in a hundred.)
+	if src, _ := e.db.Source(v.ID); src.Secret == "" || src.Secret == "pw" {
 		t.Errorf("the password is kept as: %q", src.Secret)
+	} else if plain, err := e.reg.unseal(src.Secret); err != nil || plain != "pw" {
+		t.Errorf("the sealed password opens to %q, %v", plain, err)
 	}
 	// Tried with the password kept, and with a wrong one.
 	var test SourceTest

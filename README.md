@@ -1248,6 +1248,9 @@ users, passwords, directory and roles the rest has.
   Their secret is shown once, when made or rotated, with the `docker login`
   and the `imagePullSecret` to use it; only its digest is kept. They can
   expire and be disabled.
+- **Webhooks.** A project's events (pushes, pulls, deletes, scans, its
+  quota, replications) go to ArgoCD Image Updater, a CI or a chat, in
+  Harbor's format or another; see [Webhooks](#webhooks).
 - **A project's rules.** Its *immutable tags*, patterns such as `v*` or
   `release-*`: such a tag, once pushed, is not moved to another artifact
   or taken off, and its artifact is not deleted; the project's admins set
@@ -1438,6 +1441,59 @@ many images is read once.
 | `KARTAL_SCANNER_JAVA_DB_REPOSITORY` | *(Trivy's, on ghcr.io)* | Where the Java DB comes from, such as `registry.example.org/trivy/trivy-java-db:1` |
 | `KARTAL_SCANNER_OFFLINE` | `false` | Asks the internet nothing while scanning (such as Maven Central about unknown jars) |
 | `KARTAL_SCANNER_TRIVY` | `trivy` | The trivy binary |
+
+### Webhooks
+
+A project's admins (and the registry's) give it webhooks, on its
+**Webhooks** tab: each sends the project's events to an address as they
+happen, in the format of what takes them.
+
+| Format | For |
+|---|---|
+| `harbor` | Harbor's own: ArgoCD Image Updater (`/webhook?type=harbor`, its `HARBOR_WEBHOOK_SECRET` as an `Authorization` header), Keel, Jenkins, and the rest that take Harbor's |
+| `cloudevents` | A CloudEvents 1.0 event, structured (`application/cloudevents+json`): Knative, Argo Events, Image Updater's `?type=cloudevents` |
+| `distribution` | The Distribution registry's notifications (pushes, pulls and deletes only) |
+| `kartal` | Plain JSON: event, repository, tag, digest, image, who, and a scan's or a job's result |
+| `slack`, `discord`, `teams` | A message for people: Slack's (Mattermost, Rocket.Chat and Google Chat take it too), Discord's, and an Adaptive Card for a Teams Workflows webhook |
+
+The events are Harbor's: `PUSH_ARTIFACT` (a tag pushed or added),
+`PULL_ARTIFACT` (by tag, or by the digest of a tagged image; not the
+scanner's), `DELETE_ARTIFACT`, `SCANNING_COMPLETED` and `SCANNING_FAILED`
+(of a scan on a push, or asked for: the nightly scan of every image sends
+none, and its job's alarm tells of what failed), `QUOTA_EXCEED` (a push
+refused), `REPLICATION` and `TAG_RETENTION` (a run
+that ended; not a dry run). Patterns of repositories (within the project:
+`web, api-*, team/**`) and of tags (`v*`) narrow them.
+
+- **Headers** go with each event (`Authorization`, `X-Webhook-Secret`...),
+  and a **signing secret** signs each body as GitHub does:
+  `X-Kartal-Signature-256: sha256=<HMAC-SHA256>`. Each request also says
+  `X-Kartal-Event`, `X-Kartal-Delivery` and `X-Kartal-Webhook`.
+- The address, the headers' values and the secret are kept sealed, with
+  the key of the sources' passwords; the UI shows the address without its
+  secrets (`https://hooks.slack.com/services/…`), and an error names only
+  its host. A webhook reaches whatever the registry reaches, the cluster's
+  services too, which is why only admins set them.
+- **Deliveries** are retried while the address is down or answers 5xx, 408
+  or 429: 4 tries, over about 6 minutes; an address that refuses one (4xx)
+  is not tried again, and no redirect is followed. A webhook's last 50
+  deliveries, with what was sent and the start of the answer, are kept
+  while the registry runs, and an event waiting for its next try is lost
+  if the registry stops; **Test** sends a made-up event of its first kind.
+
+For ArgoCD Image Updater, whose webhook server is on (`webhook.enable`
+in `argocd-image-updater-config`): the address
+`http://argocd-image-updater-webhook.argocd.svc:8080/webhook?type=harbor`,
+the format `harbor`, the event `PUSH_ARTIFACT`, and an `Authorization`
+header with its `webhook.harbor-secret`. It matches an event to the images
+named `<the registry's host>/<project>/<repository>` (the host of
+`KARTAL_REGISTRY_PUBLIC_URL`), and checks them at once instead of at its
+next interval.
+
+The API: `GET` and `POST /api/v1/registry/projects/{name}/webhooks`,
+`PUT` and `DELETE …/webhooks/{id}`, `POST …/{id}/test`, `GET
+…/{id}/deliveries`; a value left out of a change (the address, a header's
+value, the secret) stays as it was.
 
 ## MCP: AI assistants and agents
 

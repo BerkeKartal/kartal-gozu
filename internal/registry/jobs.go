@@ -58,6 +58,7 @@ var scanSchedule = meta.Schedule{Kind: JobScan, Cron: "0 5 * * *", Enabled: true
 // Start lets jobs run until ctx ends, and runs the schedules. A job that was
 // running when the registry stopped is marked as failed.
 func (s *Server) Start(ctx context.Context) {
+	go s.runHooks(ctx)
 	s.jobMu.Lock()
 	s.jobCtx = ctx
 	s.jobMu.Unlock()
@@ -393,4 +394,5 @@ func (s *Server) runJob(ctx context.Context, j meta.Job) {
 	if err := s.cfg.DB.PutJob(j); err != nil {
 		s.cfg.Log.Warn("registry: recording a job", "job", j.ID, "err", err)
 	}
+	s.hookJob(j)
 }

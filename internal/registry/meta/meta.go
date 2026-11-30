@@ -198,6 +198,44 @@ type Source struct {
 	By       string    `json:"by,omitempty"`
 }
 
+// Webhook sends a project's events to an address: as Harbor does, so that
+// what takes Harbor's takes them, or in another format.
+type Webhook struct {
+	ID      string `json:"id"`
+	Project string `json:"project"`
+	Name    string `json:"name"`
+	Enabled bool   `json:"enabled"`
+	// URL is where they go, sealed: an address may carry a secret, as
+	// Slack's and Teams' do. Target is it as it may be shown.
+	URL    string `json:"url"`
+	Target string `json:"target"`
+	// Format is how an event is written: harbor, cloudevents,
+	// distribution, kartal, slack, discord or teams.
+	Format string   `json:"format"`
+	Events []string `json:"events"`
+	// Repositories and Tags narrow the events to some repositories (named
+	// within the project) and tags: patterns separated by commas; none is
+	// all of them.
+	Repositories string `json:"repositories,omitempty"`
+	Tags         string `json:"tags,omitempty"`
+	// Headers go with each event, their values sealed; Secret, sealed,
+	// signs each body.
+	Headers []WebhookHeader `json:"headers,omitempty"`
+	Secret  string          `json:"secret,omitempty"`
+	// Insecure trusts any certificate of the address.
+	Insecure  bool       `json:"insecure,omitempty"`
+	Created   time.Time  `json:"created"`
+	By        string     `json:"by,omitempty"`
+	Changed   *time.Time `json:"changed,omitempty"`
+	ChangedBy string     `json:"changedBy,omitempty"`
+}
+
+// WebhookHeader is a header a webhook sends; its value is sealed.
+type WebhookHeader struct {
+	Name  string `json:"name"`
+	Value string `json:"value"`
+}
+
 // ReplicationRule copies images from a source into a project.
 type ReplicationRule struct {
 	ID     string `json:"id"`
@@ -500,6 +538,7 @@ type entry struct {
 	Rule     *ReplicationRule `json:"rule,omitempty"`
 	Scan     *Scan            `json:"scan,omitempty"`
 	Store    *BlobStore       `json:"store,omitempty"`
+	Webhook  *Webhook         `json:"webhook,omitempty"`
 }
 
 type state struct {
@@ -513,6 +552,7 @@ type state struct {
 	Rules     []ReplicationRule        `json:"rules,omitempty"`
 	Scans     []Scan                   `json:"scans,omitempty"`
 	Stores    []BlobStore              `json:"stores,omitempty"`
+	Webhooks  []Webhook                `json:"webhooks,omitempty"`
 }
 
 // DB is the registry's metadata.
@@ -541,6 +581,8 @@ type DB struct {
 	scans map[string]Scan
 	// stores are the blob stores besides the default one, by name.
 	stores map[string]BlobStore
+	// webhooks are by ID.
+	webhooks map[string]Webhook
 	// pulled are the artifacts pulled since their counts were last written.
 	pulled map[[2]string]bool
 	// onEvent hears of each event as it is written.
@@ -563,7 +605,7 @@ func Open(dir string) (*DB, error) {
 	}
 	d := &DB{dir: dir, now: time.Now, projects: map[string]*Project{}, repos: map[string]*Repository{}, pulled: map[[2]string]bool{},
 		schedules: map[string]Schedule{}, running: map[string]RunningImages{}, sources: map[string]Source{},
-		rules: map[string]ReplicationRule{}, scans: map[string]Scan{}, stores: map[string]BlobStore{}}
+		rules: map[string]ReplicationRule{}, scans: map[string]Scan{}, stores: map[string]BlobStore{}, webhooks: map[string]Webhook{}}
 	if b, err := os.ReadFile(d.path("snapshot.json")); err == nil {
 		var s state
 		if err := json.Unmarshal(b, &s); err != nil {
@@ -595,6 +637,9 @@ func Open(dir string) (*DB, error) {
 		}
 		for _, bs := range s.Stores {
 			d.stores[bs.Name] = bs
+		}
+		for _, w := range s.Webhooks {
+			d.webhooks[w.ID] = w
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return nil, err
@@ -678,6 +723,16 @@ func (d *DB) apply(e entry) {
 		d.projects[p.Name] = &p
 	case "project-del":
 		delete(d.projects, e.Name)
+		// A project's webhooks go with it.
+		for id, w := range d.webhooks {
+			if w.Project == e.Name {
+				delete(d.webhooks, id)
+			}
+		}
+	case "webhook":
+		d.webhooks[e.Webhook.ID] = *e.Webhook
+	case "webhook-del":
+		delete(d.webhooks, e.Name)
 	case "repo":
 		if d.repos[e.Name] == nil {
 			r := &Repository{Name: e.Name}
@@ -858,6 +913,10 @@ func (d *DB) snapshot() error {
 	for _, bs := range d.stores {
 		s.Stores = append(s.Stores, bs)
 	}
+	for _, w := range d.webhooks {
+		s.Webhooks = append(s.Webhooks, w)
+	}
+	sort.Slice(s.Webhooks, func(i, j int) bool { return s.Webhooks[i].ID < s.Webhooks[j].ID })
 	sort.Slice(s.Stores, func(i, j int) bool { return s.Stores[i].Name < s.Stores[j].Name })
 	for _, p := range d.projects {
 		s.Projects = append(s.Projects, p)
@@ -1504,6 +1563,68 @@ func (d *DB) DeleteSource(id, user string) error {
 		}
 	}
 	return d.commit(entry{Op: "source-del", Name: id}, d.event(user, "source-delete", "", "", "", "", src.Name))
+}
+
+// ---------------------------------------------------------------- webhooks
+
+// Webhooks are a project's webhooks by name, or every project's for "".
+func (d *DB) Webhooks(project string) []Webhook {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	out := []Webhook{}
+	for _, w := range d.webhooks {
+		if project == "" || w.Project == project {
+			out = append(out, w)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Project != out[j].Project {
+			return out[i].Project < out[j].Project
+		}
+		return strings.ToLower(out[i].Name) < strings.ToLower(out[j].Name)
+	})
+	return out
+}
+
+// Webhook is one webhook.
+func (d *DB) Webhook(id string) (Webhook, bool) {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	w, ok := d.webhooks[id]
+	return w, ok
+}
+
+// PutWebhook adds a webhook or changes one; a project's are named apart.
+func (d *DB) PutWebhook(w Webhook, user string) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.projects[w.Project] == nil {
+		return ErrNoProject
+	}
+	if cur, ok := d.webhooks[w.ID]; ok && cur.Project != w.Project {
+		return fmt.Errorf("%w: the webhook is another project's", ErrNotFound)
+	}
+	for id, other := range d.webhooks {
+		if id != w.ID && other.Project == w.Project && strings.EqualFold(other.Name, w.Name) {
+			return fmt.Errorf("%w: a webhook named %s", ErrExists, other.Name)
+		}
+	}
+	action := "webhook-add"
+	if _, ok := d.webhooks[w.ID]; ok {
+		action = "webhook-change"
+	}
+	return d.commit(entry{Op: "webhook", Webhook: &w}, d.event(user, action, w.Project, "", "", "", w.Name+" → "+w.Target))
+}
+
+// DeleteWebhook removes a webhook.
+func (d *DB) DeleteWebhook(id, user string) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	w, ok := d.webhooks[id]
+	if !ok {
+		return ErrNotFound
+	}
+	return d.commit(entry{Op: "webhook-del", Name: id}, d.event(user, "webhook-delete", w.Project, "", "", "", w.Name))
 }
 
 // Rules are the replication rules, by name.
@@ -2180,6 +2301,35 @@ func (d *DB) DeleteScan(digest string) error {
 		return nil
 	}
 	return d.commit(entry{Op: "scan-del", Name: digest})
+}
+
+// TagsOf are the tags on an artifact of a repository, sorted.
+func (d *DB) TagsOf(repo, digest string) []string {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	r := d.repos[repo]
+	if r == nil {
+		return nil
+	}
+	var out []string
+	for t, dg := range r.Tags {
+		if dg == digest {
+			out = append(out, t)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// RepositoryCreated is when a repository was made.
+func (d *DB) RepositoryCreated(repo string) (time.Time, bool) {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	r := d.repos[repo]
+	if r == nil {
+		return time.Time{}, false
+	}
+	return r.Created, true
 }
 
 // Holders are the repositories that have an artifact, by name.

@@ -80,7 +80,6 @@ func run(log *slog.Logger) error {
 		return fmt.Errorf("KARTAL_REGISTRY_TIMEZONE: %w", err)
 	}
 	events := registry.NewForwarder(serverURL, secret, log)
-	db.SetOnEvent(events.Hand)
 	go events.Run(ctx)
 	// The server says who signs in, and what runs in the clusters.
 	// The sources' passwords are sealed with a key of their own, or else
@@ -121,6 +120,12 @@ func run(log *slog.Logger) error {
 		}
 	}
 	reg := registry.New(cfg)
+	// The events go to the server, which writes them in its audit log, and
+	// to the projects' webhooks.
+	db.SetOnEvent(func(e meta.Event) {
+		events.Hand(e)
+		reg.HandEvent(e)
+	})
 	// Garbage collection and the blobs' checks, on their schedules.
 	reg.Start(ctx)
 	// Pull counts are written every half minute.

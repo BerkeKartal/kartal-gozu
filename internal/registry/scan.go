@@ -311,6 +311,7 @@ func (s *Server) scanOne(ctx context.Context, digest string) {
 		if err := s.cfg.DB.PutScan(sc); err != nil {
 			s.cfg.Log.Warn("registry: recording a scan", "digest", digest, "err", err)
 		}
+		s.hookScanned(sc)
 	}
 	host, insecure, err := s.scanTarget()
 	if err != nil {
@@ -359,6 +360,7 @@ func (s *Server) scanOne(ctx context.Context, digest string) {
 	if err := s.cfg.DB.PutScan(sc); err != nil {
 		s.cfg.Log.Warn("registry: recording a scan", "digest", digest, "err", err)
 	}
+	s.hookScanned(sc)
 }
 
 // dropScan forgets an image's scan and its report.

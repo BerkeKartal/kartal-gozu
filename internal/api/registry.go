@@ -40,6 +40,12 @@ func (s *Server) routeRegistry(mux *http.ServeMux) {
 	mux.HandleFunc("PUT /api/v1/registry/projects/{name}", s.signedIn(s.registryUpdateProject))
 	mux.HandleFunc("DELETE /api/v1/registry/projects/{name}", s.signedIn(s.registryDeleteProject))
 	mux.HandleFunc("GET /api/v1/registry/projects/{name}/repositories", s.signedIn(s.registryRepositories))
+	mux.HandleFunc("GET /api/v1/registry/projects/{name}/webhooks", s.signedIn(s.registryWebhooks))
+	mux.HandleFunc("POST /api/v1/registry/projects/{name}/webhooks", s.signedIn(s.registryWebhooks))
+	mux.HandleFunc("PUT /api/v1/registry/projects/{name}/webhooks/{id}", s.signedIn(s.registryWebhooks))
+	mux.HandleFunc("DELETE /api/v1/registry/projects/{name}/webhooks/{id}", s.signedIn(s.registryWebhooks))
+	mux.HandleFunc("POST /api/v1/registry/projects/{name}/webhooks/{id}/test", s.signedIn(s.registryWebhooks))
+	mux.HandleFunc("GET /api/v1/registry/projects/{name}/webhooks/{id}/deliveries", s.signedIn(s.registryWebhooks))
 	mux.HandleFunc("GET /api/v1/registry/repository", s.signedIn(s.registryRepository))
 	mux.HandleFunc("DELETE /api/v1/registry/repository", s.signedIn(s.registryDeleteRepository))
 	mux.HandleFunc("GET /api/v1/registry/artifact", s.signedIn(s.registryArtifact))
@@ -774,6 +780,33 @@ func (s *Server) registryRules(w http.ResponseWriter, r *http.Request) {
 	path := "/admin/v1/rules"
 	if id := r.PathValue("id"); id != "" {
 		path += "/" + url.PathEscape(id)
+	}
+	s.relay(w, r, r.Method, path, nil, body)
+}
+
+// registryWebhooks are a project's webhooks: what they send where, a test
+// of one, and its last deliveries. They are the project's admins' (and the
+// registry's): an address and its headers reach into the network.
+func (s *Server) registryWebhooks(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	if !s.mayIn(w, r, name, auth.Admin) {
+		return
+	}
+	var body any
+	if r.Method == http.MethodPut || (r.Method == http.MethodPost && !strings.HasSuffix(r.URL.Path, "/test")) {
+		var raw json.RawMessage
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&raw); err != nil {
+			writeError(w, http.StatusBadRequest, "the body must be a webhook, as JSON")
+			return
+		}
+		body = raw
+	}
+	path := "/admin/v1/projects/" + url.PathEscape(name) + "/webhooks"
+	if id := r.PathValue("id"); id != "" {
+		path += "/" + url.PathEscape(id)
+		if last := r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:]; last == "test" || last == "deliveries" {
+			path += "/" + last
+		}
 	}
 	s.relay(w, r, r.Method, path, nil, body)
 }

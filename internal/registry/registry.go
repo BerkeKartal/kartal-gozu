@@ -95,7 +95,9 @@ type Config struct {
 	ScanDir     string
 	ScanAddress string
 	ScanWorkers int
-	Log         *slog.Logger
+	// HookHTTP replaces the webhooks' client, for tests.
+	HookHTTP *http.Client
+	Log      *slog.Logger
 }
 
 // Server is a registry.
@@ -141,6 +143,16 @@ type Server struct {
 	// replicating holds a place for each replication running.
 	replicating chan struct{}
 	jobProgress map[string]meta.JobProgress
+
+	// The webhooks: hookQueue holds the events not yet looked at, hookSend
+	// the deliveries to make; hookLog are each webhook's last deliveries,
+	// hookFails how many failed since the last that did not.
+	hookQueue   chan hookEvent
+	hookSend    chan *delivery
+	hookMu      sync.Mutex
+	hookLog     map[string][]Delivery
+	hookFails   map[string]int
+	hookClients map[bool]*http.Client
 }
 
 // grant is what a token allows.
@@ -171,7 +183,9 @@ func New(cfg Config) *Server {
 	return &Server{cfg: cfg, now: time.Now, tokens: map[string]*grant{}, uploads: map[string]uploadRef{}, running: map[string]string{},
 		opened: map[string]blobstore.Store{}, health: map[string]storeHealth{},
 		cancels: map[string]context.CancelFunc{}, cancelledBy: map[string]string{}, replicating: make(chan struct{}, maxReplications), jobProgress: map[string]meta.JobProgress{},
-		tickets: map[string]ticket{}, scanPending: map[string]bool{}, scanWake: make(chan struct{}, 1), vulnCache: map[string][]vulnRef{}}
+		tickets: map[string]ticket{}, scanPending: map[string]bool{}, scanWake: make(chan struct{}, 1), vulnCache: map[string][]vulnRef{},
+		hookQueue: make(chan hookEvent, 1000), hookSend: make(chan *delivery, 1000), hookLog: map[string][]Delivery{}, hookFails: map[string]int{},
+		hookClients: map[bool]*http.Client{}}
 }
 
 // maxReplications is how many replications run at once.

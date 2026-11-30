@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"hash/fnv"
+	"io"
 	"log/slog"
 	mrand "math/rand"
 	"net"
@@ -16,6 +17,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/BerkeKartal/kartal-gozu/internal/auth"
@@ -81,9 +83,13 @@ func demoRegistry(ctx context.Context, dir, serverURL, secret string, log *slog.
 			log.Warn("demo registry: the releases project", "err", err)
 		}
 	}
-	// What happens in it goes to the server's audit log.
+	// What happens in it goes to the server's audit log, and to the
+	// projects' webhooks.
 	events := registry.NewForwarder(serverURL, secret, log)
-	db.SetOnEvent(events.Hand)
+	db.SetOnEvent(func(e meta.Event) {
+		events.Hand(e)
+		reg.HandEvent(e)
+	})
 	go events.Run(ctx)
 	servers := []*http.Server{
 		{Handler: reg.Public(), ReadHeaderTimeout: 10 * time.Second},
@@ -104,6 +110,9 @@ func demoRegistry(ctx context.Context, dir, serverURL, secret string, log *slog.
 	}
 	if err := upstreamSourceFor(reg, db, upstream); err != nil {
 		log.Warn("demo registry: the old registry as a source", "err", err)
+	}
+	if err := demoWebhooks(ctx, reg, db, log); err != nil {
+		log.Warn("demo registry: the webhooks", "err", err)
 	}
 	// Something in the jobs' history from the start.
 	for _, job := range []struct {
@@ -462,4 +471,59 @@ func seedRegistry(store blobstore.Store, db *meta.DB, log *slog.Logger) error {
 	pulls("team-0/web", v141, 96, 11.9, 0.01)
 	check(db.Flush())
 	return errors.Join(errs...)
+}
+
+// demoWebhooks gives team-0 webhooks, to an address of the demo's own that
+// takes what Image Updater and a chat would, and refuses what an old
+// Jenkins was sent: their deliveries show both.
+func demoWebhooks(ctx context.Context, reg *registry.Server, db *meta.DB, log *slog.Logger) error {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return err
+	}
+	sink := &http.Server{ReadHeaderTimeout: 10 * time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.Copy(io.Discard, io.LimitReader(r.Body, 1<<20))
+		if strings.HasPrefix(r.URL.Path, "/jenkins") {
+			http.Error(w, "no such job", http.StatusNotFound)
+			return
+		}
+		io.WriteString(w, "Webhook received and processing")
+	})}
+	go sink.Serve(l)
+	go func() {
+		<-ctx.Done()
+		sink.Close()
+	}()
+	base := "http://" + l.Addr().String()
+	secret := "demo-webhook-secret"
+	hooks := []registry.WebhookInput{
+		{Name: "ArgoCD Image Updater", URL: base + "/webhook?type=harbor", Format: registry.FormatHarbor, Events: []string{registry.HookPush},
+			Headers: []registry.HeaderInput{{Name: "Authorization", Value: &secret}}},
+		{Name: "Team chat", URL: base + "/services/T000/B000/demo", Format: registry.FormatSlack,
+			Events: []string{registry.HookPush, registry.HookScanned, registry.HookScanFailed, registry.HookQuota}},
+		{Name: "Old Jenkins", URL: base + "/jenkins/generic-webhook-trigger/invoke?token=demo", Format: registry.FormatKartal,
+			Events: []string{registry.HookPush, registry.HookDelete}, Repositories: "web, api-*", Secret: &secret},
+	}
+	// A demo kept in a directory has them already, to an address it had
+	// before: they go to this one.
+	have := map[string]string{}
+	for _, w := range db.Webhooks("team-0") {
+		have[w.Name] = w.ID
+	}
+	for _, in := range hooks {
+		var w meta.Webhook
+		var err error
+		if id, ok := have[in.Name]; ok {
+			w, err = reg.ChangeWebhook("team-0", id, in, "ayse")
+		} else {
+			w, err = reg.AddWebhook("team-0", in, "ayse")
+		}
+		if err != nil {
+			return err
+		}
+		if _, err := reg.TestWebhook(ctx, "team-0", w.ID, "ayse"); err != nil {
+			log.Warn("demo registry: testing a webhook", "webhook", w.Name, "err", err)
+		}
+	}
+	return nil
 }
