@@ -8,12 +8,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -48,7 +50,11 @@ type Config struct {
 // Service runs Trivy for the registry.
 type Service struct {
 	cfg Config
-	sem chan struct{}
+	// slots are the scans' turns, as many as the workers: a scan holds one,
+	// and its cache with it (scanCache).
+	slots chan int
+	// caches are the slots' caches, made as they are first used.
+	caches []string
 
 	// db is held to read the databases (by scans) and to replace them (by
 	// updates), which nothing may read meanwhile.
@@ -78,7 +84,77 @@ func New(cfg Config) *Service {
 	if cfg.Log == nil {
 		cfg.Log = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
-	return &Service{cfg: cfg, sem: make(chan struct{}, cfg.Workers)}
+	s := &Service{cfg: cfg, slots: make(chan int, cfg.Workers), caches: make([]string, cfg.Workers)}
+	for i := range cfg.Workers {
+		s.slots <- i
+	}
+	return s
+}
+
+// scanCache is the cache a scan in a slot gives Trivy. What Trivy learns of
+// the layers it keeps in fanal/fanal.db, which one Trivy at a time may open:
+// two scans at once on one cache, the second gave up ("cache may be in use
+// by another process"). So each slot has a directory of its own, with the
+// databases, which many may read, linked from the shared cache, where the
+// updates write them. Where the links cannot be made, the scans share the
+// cache, as before.
+func (s *Service) scanCache(slot int) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if dir := s.caches[slot]; dir != "" {
+		return dir
+	}
+	dir, err := s.makeScanCache(slot)
+	if err != nil {
+		s.cfg.Log.Warn("a scan's own cache could not be made; scans at once may refuse each other", "err", err)
+		dir = s.cfg.CacheDir
+	}
+	s.caches[slot] = dir
+	return dir
+}
+
+func (s *Service) makeScanCache(slot int) (string, error) {
+	if s.cfg.CacheDir == "" {
+		return "", errors.New("there is no cache directory (KARTAL_SCANNER_CACHE_DIR)")
+	}
+	shared, err := filepath.Abs(s.cfg.CacheDir)
+	if err != nil {
+		return "", err
+	}
+	dir := filepath.Join(shared, "scans", strconv.Itoa(slot))
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", err
+	}
+	for _, db := range []string{"db", "java-db"} {
+		link, target := filepath.Join(dir, db), filepath.Join(shared, db)
+		if fi, err := os.Lstat(link); err == nil {
+			if fi.Mode()&os.ModeSymlink == 0 {
+				return "", fmt.Errorf("%s is there, and not a link to %s", link, target)
+			}
+			if cur, _ := os.Readlink(link); cur == target {
+				continue
+			}
+			if err := os.Remove(link); err != nil {
+				return "", err
+			}
+		}
+		if err := os.Symlink(target, link); err != nil {
+			return "", err
+		}
+	}
+	// What the scans learned of layers before, in the shared cache, the
+	// first slot keeps.
+	if slot == 0 {
+		old, mine := filepath.Join(shared, "fanal"), filepath.Join(dir, "fanal")
+		if _, err := os.Stat(mine); errors.Is(err, fs.ErrNotExist) {
+			if _, err := os.Stat(old); err == nil {
+				if err := os.Rename(old, mine); err != nil {
+					s.cfg.Log.Warn("the scans' cache of layers stays where it was; the first scans learn them again", "err", err)
+				}
+			}
+		}
+	}
+	return dir, nil
 }
 
 // compromised are Trivy's versions that were made by those who broke into
@@ -318,8 +394,9 @@ func (s *Service) Scan(ctx context.Context, req Request) (Result, error) {
 	s.mu.Lock()
 	s.waiting++
 	s.mu.Unlock()
+	var slot int
 	select {
-	case s.sem <- struct{}{}:
+	case slot = <-s.slots:
 	case <-ctx.Done():
 		s.mu.Lock()
 		s.waiting--
@@ -331,7 +408,7 @@ func (s *Service) Scan(ctx context.Context, req Request) (Result, error) {
 	s.scanning++
 	s.mu.Unlock()
 	defer func() {
-		<-s.sem
+		s.slots <- slot
 		s.mu.Lock()
 		s.scanning--
 		s.mu.Unlock()
@@ -369,7 +446,7 @@ func (s *Service) Scan(ctx context.Context, req Request) (Result, error) {
 	defer os.RemoveAll(dir)
 	report := filepath.Join(dir, "report.json")
 	args := []string{"image", "--format", "json", "--list-all-pkgs", "--scanners", "vuln",
-		"--skip-db-update", "--skip-java-db-update", "--cache-dir", s.cfg.CacheDir,
+		"--skip-db-update", "--skip-java-db-update", "--cache-dir", s.scanCache(slot),
 		"--timeout", s.cfg.Timeout.String(), "--output", report}
 	if req.Insecure {
 		args = append(args, "--insecure")

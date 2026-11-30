@@ -9,6 +9,8 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -98,6 +100,20 @@ func fakeTrivy(args []string) int {
 		if args[len(args)-2] != "--" {
 			return fatal("the image is not after --")
 		}
+		// As Trivy: it reads the databases from its cache, and opens the
+		// cache of what it learned of layers (fanal/fanal.db) alone, giving
+		// up on one another Trivy holds.
+		if _, err := os.Stat(filepath.Join(cache, "db", "metadata.json")); err != nil {
+			return fatal("init error: DB error: the vulnerability DB is not in " + cache)
+		}
+		lock := filepath.Join(cache, "fanal", "fanal.db.lock")
+		os.MkdirAll(filepath.Dir(lock), 0o700)
+		held, err := os.OpenFile(lock, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+		if err != nil {
+			return fatal("image scan error: scan error: unable to initialize a scan service: unable to initialize cache: unable to initialize fs cache: cache may be in use by another process: timeout")
+		}
+		held.Close()
+		defer os.Remove(lock)
 		if d := os.Getenv("FAKE_TRIVY_SLEEP"); d != "" {
 			n, _ := time.ParseDuration(d)
 			time.Sleep(n)
@@ -397,6 +413,63 @@ func TestScansWaitTheirTurn(t *testing.T) {
 			t.Fatal("the scan kept running")
 		}
 		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// Scans at once each give Trivy a cache of its own: one Trivy at a time may
+// open the cache of what it learned of layers, so on a shared one the second
+// failed ("cache may be in use by another process"). The databases they
+// share; what the scans learned before goes to the first's.
+func TestScansAtOnceEachHaveACache(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the scans' caches link the databases, which Windows lets only some make")
+	}
+	svc, c, logPath := fake(t, Config{Workers: 2}, "FAKE_TRIVY_SLEEP=400ms")
+	ctx := context.Background()
+	if _, err := c.UpdateDB(ctx); err != nil {
+		t.Fatal(err)
+	}
+	learned := filepath.Join(svc.cfg.CacheDir, "fanal", "fanal.db")
+	os.MkdirAll(filepath.Dir(learned), 0o700)
+	os.WriteFile(learned, []byte("layers seen before"), 0o600)
+	var wg sync.WaitGroup
+	errs := make([]error, 2)
+	for i := range errs {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			_, errs[i] = c.Scan(ctx, Request{Image: image})
+		}(i)
+	}
+	wg.Wait()
+	for _, err := range errs {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	dirs := map[string]bool{}
+	for _, cl := range calls(t, logPath) {
+		if cl.Args[0] != "image" || slices.Contains(cl.Args, "--download-db-only") || slices.Contains(cl.Args, "--download-java-db-only") {
+			continue
+		}
+		dir := cl.Args[slices.Index(cl.Args, "--cache-dir")+1]
+		if filepath.Dir(dir) != filepath.Join(svc.cfg.CacheDir, "scans") {
+			t.Errorf("a scan's cache: %s", dir)
+		}
+		dirs[dir] = true
+	}
+	if len(dirs) != 2 {
+		t.Errorf("the scans' caches: %v", dirs)
+	}
+	if b, err := os.ReadFile(filepath.Join(svc.cfg.CacheDir, "scans", "0", "fanal", "fanal.db")); err != nil || string(b) != "layers seen before" {
+		t.Errorf("what was learned before: %q %v", b, err)
+	}
+	// An update reaches the scans' caches through their links.
+	if _, err := c.UpdateDB(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Scan(ctx, Request{Image: image}); err != nil {
+		t.Fatal(err)
 	}
 }
 
