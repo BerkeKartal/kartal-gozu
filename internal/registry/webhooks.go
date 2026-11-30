@@ -1253,7 +1253,9 @@ func (s *Server) TestWebhook(ctx context.Context, project, id, by string) (Deliv
 		return Delivery{}, err
 	}
 	d.attempt = 1
-	rec := s.post(ctx, d)
+	// Its own timeout ends it, not the asker's going: a client that gives
+	// up first would leave "context canceled" instead of what happened.
+	rec := s.post(context.WithoutCancel(ctx), d)
 	if rec.Status == "retrying" {
 		// A test is tried once.
 		rec.Status = "failed"

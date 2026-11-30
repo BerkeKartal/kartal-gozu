@@ -740,3 +740,17 @@ func TestWebhookPatterns(t *testing.T) {
 		t.Errorf("clip cut a character: %q", got)
 	}
 }
+
+// A test goes on when its asker stops waiting: what came of it is kept, not
+// "context canceled".
+func TestWebhookTestOutlivesItsAsker(t *testing.T) {
+	e := hookEnv(t)
+	k := newSink(t, nil)
+	w := e.hook("shop", WebhookInput{Name: "slow", URL: k.srv.URL, Format: FormatCloudEvents, Events: []string{HookPush}})
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	d, err := e.reg.TestWebhook(ctx, "shop", w.ID, "root")
+	if err != nil || d.Status != "ok" || d.Code != 200 {
+		t.Errorf("asked with a canceled context: %+v %v", d, err)
+	}
+}

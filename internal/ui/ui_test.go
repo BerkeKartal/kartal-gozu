@@ -68,8 +68,8 @@ func TestNothingComesFromElsewhere(t *testing.T) {
 	files["logs.js"] = strings.Replace(files["logs.js"], "'http://www.w3.org/2000/svg'", "", 1)
 	// The examples of webhooks' addresses, the longest first: shown in the
 	// address's field, never reached.
-	for _, example := range []string{"http://argocd-image-updater-webhook.argocd.svc:8080/webhook?type=cloudevents",
-		"http://argocd-image-updater-webhook.argocd.svc:8080/webhook?type=harbor", "https://hooks.slack.com/services/…",
+	for _, example := range []string{"https://argocd-image-updater-webhook.argocd.svc:8080/webhook?type=cloudevents",
+		"https://argocd-image-updater-webhook.argocd.svc:8080/webhook?type=harbor", "https://hooks.slack.com/services/…",
 		"https://…logic.azure.com/workflows/…", "https://discord.com/api/webhooks/…", "https://jenkins.example.org/generic-webhook-trigger/invoke?token=…",
 		"https://…"} {
 		files["registry.js"] = strings.ReplaceAll(files["registry.js"], "'"+example+"'", "")

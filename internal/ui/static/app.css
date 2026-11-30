@@ -1008,7 +1008,7 @@ table.sizing td > div + div { margin-top: 2px; }
 .reg-hook-events legend { font-size: 12.5px; color: var(--muted); padding: 0 4px; }
 .reg-hook-headers { display: grid; gap: 6px; margin: 4px 0; }
 .reg-hook-header { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr) auto; gap: 6px; }
-.reg-hook-delivery { display: grid; grid-template-columns: minmax(110px, auto) minmax(0, 1fr) auto auto; gap: 10px; align-items: center; width: 100%;
+.reg-hook-delivery { display: grid; grid-template-columns: minmax(110px, auto) minmax(150px, 1fr) minmax(0, 1.3fr) auto; gap: 10px; align-items: center; width: 100%;
   text-align: left; padding: 7px 8px; border: 0; border-top: 1px solid var(--line); background: none; color: inherit; cursor: pointer; }
 .reg-hook-delivery:hover { background: var(--panel-2); }
 .reg-hook-delivery > * { min-width: 0; overflow-wrap: anywhere; }

@@ -1484,7 +1484,9 @@ that ended; not a dry run). Patterns of repositories (within the project:
 For ArgoCD Image Updater, whose webhook server is on (`webhook.enable`
 in `argocd-image-updater-config`), its preset fills in all but the
 secret: the address
-`http://argocd-image-updater-webhook.argocd.svc:8080/webhook?type=cloudevents`,
+`https://argocd-image-updater-webhook.argocd.svc:8080/webhook?type=cloudevents`
+(its webhook server speaks TLS, with a certificate it makes itself, so
+every certificate is trusted; plain `http://` only with its `DISABLE_TLS`),
 the format `cloudevents`, the event `PUSH_ARTIFACT`, and an
 `X-Webhook-Secret` header with its `webhook.cloudevents-secret` (in
 `argocd-image-updater-secret`, read once it restarts). Without that secret
@@ -1494,7 +1496,9 @@ other preset, Harbor-compatible, sends to `?type=harbor` with an
 `Authorization` header of its `webhook.harbor-secret`. Either way it matches
 an event to the images named `<the registry's host>/<project>/<repository>`
 (the host of `KARTAL_REGISTRY_PUBLIC_URL`), and checks them at once instead
-of at its next interval.
+of at its next interval. A NetworkPolicy on Image Updater's pods (one that
+lets only the ingress controller in, say) must let `kartal-registry` reach
+its port 8080 too; without, a delivery waits until it times out.
 
 ```bash
 kubectl -n argocd patch secret argocd-image-updater-secret --type merge \
