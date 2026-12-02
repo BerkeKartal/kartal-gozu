@@ -464,6 +464,7 @@ const STRINGS = {
     explore: 'Explore', exStoreOff: 'There is nothing to query yet: the metric store is off on this server (KARTAL_DATA_DIR), and no data source is set up.',
     exHelp: 'Shift+Enter runs the queries. Drag across the chart to zoom in. Click a series in the legend to show only it, Ctrl+click to hide it. $__rate_interval is a window that always holds a few samples.',
     'unitShort.m': 'm', 'unitShort.h': 'h', 'unitShort.d': 'd', exApply: 'Apply', exStep: 'Step', exAuto: 'auto',
+    'span.s': '{0}s', 'span.m': '{0}m', 'span.h': '{0}h', 'span.d': '{0}d', 'span.y': '{0}y',
     exRefresh: 'Run again every', exOff: 'off', exCustom: 'Custom', exZoomOut: 'Zoom out', exBack: 'Back',
     exBrowse: 'Browse metrics', exRunning: 'Running…', exRun: 'Run', exAddQuery: 'Add query', exQuery: 'Query',
     exPlaceholder: 'A query, such as sum by (pod) (rate(http_requests_total[$__rate_interval]))', exLegend: 'Legend, such as {{pod}}',
@@ -1314,6 +1315,7 @@ const STRINGS = {
     explore: 'Keşfet', exStoreOff: 'Henüz sorgulanacak bir şey yok: bu sunucuda metrik deposu kapalı (KARTAL_DATA_DIR) ve veri kaynağı tanımlı değil.',
     exHelp: 'Shift+Enter sorguları çalıştırır. Yakınlaştırmak için grafikte sürükleyin. Lejantta bir seriye tıklamak yalnızca onu gösterir, Ctrl+tıklama gizler. $__rate_interval her zaman birkaç örnek içeren bir penceredir.',
     'unitShort.m': 'dk', 'unitShort.h': 'sa', 'unitShort.d': 'g', exApply: 'Uygula', exStep: 'Adım', exAuto: 'otomatik',
+    'span.s': '{0} sn', 'span.m': '{0} dk', 'span.h': '{0} sa', 'span.d': '{0} gün', 'span.y': '{0} yıl',
     exRefresh: 'Şu aralıkla yeniden çalıştır', exOff: 'kapalı', exCustom: 'Özel', exZoomOut: 'Uzaklaş', exBack: 'Geri',
     exBrowse: 'Metriklere göz at', exRunning: 'Çalışıyor…', exRun: 'Çalıştır', exAddQuery: 'Sorgu ekle', exQuery: 'Sorgu',
     exPlaceholder: 'Bir sorgu, örneğin sum by (pod) (rate(http_requests_total[$__rate_interval]))', exLegend: 'Lejant, örneğin {{pod}}',
@@ -1881,15 +1883,17 @@ function when(v) {
   if (!v || v.startsWith('0001-')) return NaN;
   return Date.parse(v);
 }
+// span writes a length of time the short way, in the page's language: 45s,
+// 3h 20m, 2d in English; 45 sn, 3 sa 20 dk, 2 gün in Turkish.
 function span(ms) {
   const s = Math.max(0, Math.round(ms / 1000));
-  if (s < 60) return s + 's';
+  if (s < 60) return t('span.s', s);
   const m = Math.floor(s / 60);
-  if (m < 60) return m + 'm';
+  if (m < 60) return t('span.m', m);
   const hr = Math.floor(m / 60);
-  if (hr < 24) return hr + 'h' + (hr < 10 && m % 60 ? ' ' + (m % 60) + 'm' : '');
+  if (hr < 24) return t('span.h', hr) + (hr < 10 && m % 60 ? ' ' + t('span.m', m % 60) : '');
   const d = Math.floor(hr / 24);
-  return d < 365 ? d + 'd' : Math.floor(d / 365) + 'y';
+  return d < 365 ? t('span.d', d) : t('span.y', Math.floor(d / 365));
 }
 function ago(v) {
   const at = when(v);
