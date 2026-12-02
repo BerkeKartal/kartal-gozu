@@ -302,6 +302,7 @@ const STRINGS = {
     secretNoEdit: 'Secrets cannot be edited here: their values are never shown.', noChanges: 'No changes.',
     saved: 'Saved.', diffTooBig: 'Too many changes to show line by line.', unchanged: '{0} unchanged lines',
     previewFirst: 'Preview the changes first.', resize: 'Drag to resize', gone: 'Could not reload: {0}',
+    colResize: 'Drag to make the column wider or narrower; a double click gives it back its own width',
     discardTitle: 'Discard your changes?', discardConfirm: 'The YAML you edited has not been saved.', discard: 'Discard',
     'tab.summary': 'Summary', 'tab.yaml': 'YAML', 'tab.events': 'Events', 'tab.pods': 'Pods', 'tab.logs': 'Logs',
     'tab.history': 'History', 'tab.metrics': 'Metrics', 'tab.console': 'Console', 'tab.jobs': 'Jobs', 'tab.compare': 'Compare',
@@ -1149,6 +1150,7 @@ const STRINGS = {
     secretNoEdit: 'Secret’lar burada düzenlenemez: değerleri hiç gösterilmez.', noChanges: 'Değişiklik yok.',
     saved: 'Kaydedildi.', diffTooBig: 'Satır satır gösterilemeyecek kadar çok değişiklik var.', unchanged: '{0} satır değişmedi',
     previewFirst: 'Önce değişiklikleri önizle.', resize: 'Boyutlandırmak için sürükle', gone: 'Yenilenemedi: {0}',
+    colResize: 'Sütunu genişletmek ya da daraltmak için sürükle; çift tık eski genişliğine döndürür',
     discardTitle: 'Değişiklikler atılsın mı?', discardConfirm: 'Düzenlediğin YAML kaydedilmedi.', discard: 'At',
     'tab.summary': 'Özet', 'tab.yaml': 'YAML', 'tab.events': 'Olaylar', 'tab.pods': 'Podlar', 'tab.logs': 'Loglar',
     'tab.history': 'Geçmiş', 'tab.metrics': 'Grafik', 'tab.console': 'Konsol', 'tab.jobs': 'Job’lar', 'tab.compare': 'Karşılaştır',
@@ -2420,9 +2422,7 @@ async function refresh({ auto = false } = {}) {
     }
     refreshSide(sideChanged);
     if (changed) {
-      // Redrawing would throw away text being selected (a pod name to copy,
-      // say); wait until the selection is gone.
-      if (auto && selectionInside(els.content)) state.dirty = true;
+      if (auto && redrawHeld()) state.dirty = true;
       else renderContent();
     }
     updateStamp();
@@ -2453,7 +2453,7 @@ async function refreshRegistry(my, signal, auto) {
   state.error = null;
   refreshSide(false);
   if (changed) {
-    if (auto && selectionInside(els.content)) state.dirty = true;
+    if (auto && redrawHeld()) state.dirty = true;
     else renderContent();
   }
   updateStamp();
@@ -2480,6 +2480,19 @@ function sameData(a, b) {
 function selectionInside(el) {
   const s = window.getSelection();
   return !!(el && s && !s.isCollapsed && s.rangeCount && el.contains(s.getRangeAt(0).commonAncestorContainer));
+}
+
+// redrawHeld says a refresh should not redraw the page yet: redrawing would
+// throw away text being selected (a pod name to copy, say), or the column
+// or panel being dragged wider.
+function redrawHeld() {
+  return selectionInside(els.content) || document.body.classList.contains('resizing');
+}
+
+// drawHeld draws what a refresh brought in while the page was held, once it
+// is not.
+function drawHeld() {
+  if (state.dirty && !redrawHeld()) renderContent();
 }
 
 async function loadView(signal) {
@@ -3489,7 +3502,7 @@ const logsUI = {
 
 const regUI = {
   h, t, button, pill, panel, emptyState, mono, bytes, age, ago, duration, copyText, modal, ask, toast, dialogField, formNote, api, download,
-  grantChips, matches, routeHash, go, refresh: () => refresh(), me: () => state.me,
+  grantChips, matches, routeHash, go, resizableTh, refresh: () => refresh(), me: () => state.me,
   words: () => state.q.toLowerCase().split(/\s+/).filter(Boolean),
   // until is how long until a time, or since it passed.
   until: v => {
@@ -10062,10 +10075,81 @@ function startResize(e) {
     document.removeEventListener('mouseup', up);
     document.body.classList.remove('resizing');
     writeStore('localStorage', 'kartal.detailWidth', String(parseInt(els.detail.style.width, 10) || ''));
+    drawHeld();
   };
   document.body.classList.add('resizing');
   document.addEventListener('mousemove', move);
   document.addEventListener('mouseup', up);
+}
+
+// Column widths are dragged at a header's right edge and kept in this
+// browser, per table and column.
+const COL_WIDTHS_KEY = 'kartal.colWidths';
+const MIN_COL = 48;
+let colWidths = null;
+
+function columnWidths() {
+  if (!colWidths) {
+    try { colWidths = JSON.parse(readStore('localStorage', COL_WIDTHS_KEY) || '{}'); } catch { colWidths = {}; }
+    if (!colWidths || typeof colWidths !== 'object' || Array.isArray(colWidths)) colWidths = {};
+  }
+  return colWidths;
+}
+
+function keepColumnWidth(table, col, px) {
+  const all = columnWidths();
+  const cols = Object.assign({}, all[table]);
+  if (px) cols[col] = px;
+  else delete cols[col];
+  if (Object.keys(cols).length) all[table] = cols;
+  else delete all[table];
+  writeStore('localStorage', COL_WIDTHS_KEY, Object.keys(all).length ? JSON.stringify(all) : null);
+}
+
+// resizableTh is the header of a column that is made wider or narrower by
+// dragging the header's right edge; a double click there gives the column
+// back the width the table gives it.
+function resizableTh(table, col, ...children) {
+  const th = h('th', { class: 'resizable col-' + col }, ...children);
+  const set = px => { th.style.width = th.style.minWidth = px ? px + 'px' : ''; };
+  const w = (columnWidths()[table] || {})[col];
+  if (Number.isFinite(w) && w >= MIN_COL) set(w);
+  const grip = h('span', { class: 'col-resize', title: t('colResize') });
+  grip.addEventListener('pointerdown', e => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const start = e.clientX;
+    const from = th.getBoundingClientRect().width;
+    let done = false;
+    const move = ev => set(Math.max(MIN_COL, Math.round(from + ev.clientX - start)));
+    const up = () => {
+      if (done) return;
+      done = true;
+      grip.removeEventListener('pointermove', move);
+      grip.removeEventListener('pointerup', up);
+      grip.removeEventListener('pointercancel', up);
+      grip.removeEventListener('lostpointercapture', up);
+      document.body.classList.remove('resizing');
+      if (th.style.width) keepColumnWidth(table, col, parseInt(th.style.width, 10) || null);
+      drawHeld();
+    };
+    try { grip.setPointerCapture(e.pointerId); } catch { /* followed while the pointer stays on the grip */ }
+    document.body.classList.add('resizing');
+    grip.addEventListener('pointermove', move);
+    grip.addEventListener('pointerup', up);
+    grip.addEventListener('pointercancel', up);
+    grip.addEventListener('lostpointercapture', up);
+  });
+  // A header that sorts on a click does not sort when its edge is let go of.
+  grip.addEventListener('click', e => e.stopPropagation());
+  grip.addEventListener('dblclick', e => {
+    e.stopPropagation();
+    set(0);
+    keepColumnWidth(table, col, null);
+  });
+  th.append(grip);
+  return th;
 }
 
 function renderDetail() {
@@ -11701,9 +11785,7 @@ document.addEventListener('visibilitychange', () => {
   if (els.shell && !document.hidden) refresh({ auto: true });
 });
 // Draw what a refresh brought in while text was selected, once it is not.
-document.addEventListener('selectionchange', () => {
-  if (state.dirty && !selectionInside(els.content)) renderContent();
-});
+document.addEventListener('selectionchange', drawHeld);
 
 document.documentElement.dataset.theme = readStore('localStorage', 'kartal.theme') ||
   (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark');

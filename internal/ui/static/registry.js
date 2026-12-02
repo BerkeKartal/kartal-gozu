@@ -895,9 +895,9 @@ function repositoryPage(data, ui) {
   ]);
   if (!arts.length) return [problem(ui, data.info), head, emptyState(t(all.length ? 'noMatch' : 'reg.noArtifacts'))];
   return [problem(ui, data.info), head,
-    h('table', null,
+    h('table', { class: 'reg-artifacts' },
       h('thead', null, h('tr', null, ['artifact', 'tags', 'kind', 'platform'].concat(scans ? ['vulns'] : [], ['size', 'pushed', 'lastPull', 'pulls'])
-        .map(k => h('th', null, t('reg.col.' + k))), h('th'))),
+        .map(k => ui.resizableTh('regrepo', k, t('reg.col.' + k))), h('th'))),
       h('tbody', null, arts.map(a => h('tr', null,
         h('td', null, h('a', { class: 'mono', href: routeHash({ view: 'regartifact', rest: [repo, a.digest], ns: '' }), title: a.digest }, shortDigest(a.digest)),
           a.referrers ? h('span', { class: 'muted small-text', title: t('reg.referrersHelp') }, ' · ' + t('reg.referrerCount', a.referrers)) : null),

@@ -293,6 +293,13 @@ table { width: 100%; border-collapse: collapse; background: var(--panel); border
 th, td { text-align: left; padding: 6px 10px; border-bottom: 1px solid var(--line); vertical-align: middle; }
 td .btn { padding: 2px 8px; font-size: 12.5px; }
 th { font-size: 12px; color: var(--muted); font-weight: 600; background: var(--panel-2); white-space: nowrap; }
+/* A column made wider or narrower at its header's right edge. */
+th.resizable { position: relative; box-sizing: border-box; }
+.col-resize { position: absolute; top: 0; right: 0; bottom: 0; width: 7px; cursor: col-resize; touch-action: none; z-index: 1; }
+th.resizable:hover .col-resize { box-shadow: inset -2px 0 0 var(--line); }
+.col-resize:hover, body.resizing .col-resize:active { box-shadow: inset -2px 0 0 var(--accent); }
+/* An 8-character tag and its ✕ on one line, until the column is narrowed. */
+table.reg-artifacts th.col-tags { min-width: 130px; }
 tr:last-child td { border-bottom: 0; }
 tbody tr:hover { background: var(--panel-2); }
 td.fav, th.fav { width: 26px; padding-right: 0; }
@@ -929,7 +936,8 @@ table.sizing td > div + div { margin-top: 2px; }
 .reg-command { display: flex; gap: 8px; align-items: center; min-width: 0; }
 .reg-command code { flex: 1; min-width: 0; padding: 6px 10px; background: var(--bg); border: 1px solid var(--line); border-radius: var(--radius); overflow-x: auto; white-space: nowrap; font-size: 12.5px; }
 .reg-body { display: grid; gap: 10px; padding: 12px 14px; }
-.reg-kind { font-size: 12px; }
+/* A kind is a word or two: a narrow column breaks it between them only. */
+.reg-kind { font-size: 12px; overflow-wrap: normal; }
 .reg-kind-index { border-color: var(--accent); color: var(--accent); }
 .reg-kind-signature, .reg-kind-sbom { border-style: dashed; }
 .reg-tag { display: inline-flex; align-items: center; gap: 4px; margin: 0 4px 4px 0; font-family: var(--mono, monospace); font-size: 12px; }
