@@ -111,7 +111,10 @@ type Ingress struct {
 	} `json:"metadata"`
 	Spec struct {
 		IngressClassName *string `json:"ingressClassName"`
-		TLS              []struct {
+		// DefaultBackend takes what no rule does, or everything when there
+		// are no rules.
+		DefaultBackend *IngressBackend `json:"defaultBackend"`
+		TLS            []struct {
 			Hosts      []string `json:"hosts"`
 			SecretName string   `json:"secretName"`
 		} `json:"tls"`
@@ -119,20 +122,24 @@ type Ingress struct {
 			Host string `json:"host"`
 			HTTP *struct {
 				Paths []struct {
-					Path    string `json:"path"`
-					Backend struct {
-						Service *struct {
-							Name string `json:"name"`
-							Port struct {
-								Number int32  `json:"number"`
-								Name   string `json:"name"`
-							} `json:"port"`
-						} `json:"service"`
-					} `json:"backend"`
+					Path    string         `json:"path"`
+					Backend IngressBackend `json:"backend"`
 				} `json:"paths"`
 			} `json:"http"`
 		} `json:"rules"`
 	} `json:"spec"`
+}
+
+// IngressBackend is where an Ingress sends traffic: a Service's port (or a
+// resource, which is left out).
+type IngressBackend struct {
+	Service *struct {
+		Name string `json:"name"`
+		Port struct {
+			Number int32  `json:"number"`
+			Name   string `json:"name"`
+		} `json:"port"`
+	} `json:"service"`
 }
 
 type PersistentVolumeClaim struct {

@@ -643,18 +643,28 @@ func toIngress(in kube.Ingress) protocol.Ingress {
 			continue
 		}
 		for _, p := range r.HTTP.Paths {
-			backend := ""
-			if svc := p.Backend.Service; svc != nil {
-				port := svc.Port.Name
-				if port == "" {
-					port = strconv.Itoa(int(svc.Port.Number))
-				}
-				backend = svc.Name + ":" + port
-			}
-			out.Rules = append(out.Rules, protocol.IngressRule{Host: r.Host, Path: p.Path, Backend: backend})
+			out.Rules = append(out.Rules, protocol.IngressRule{Host: r.Host, Path: p.Path, Backend: ingressBackend(p.Backend)})
 		}
 	}
+	// Last, as it takes what the rules do not.
+	if d := in.Spec.DefaultBackend; d != nil {
+		out.Rules = append(out.Rules, protocol.IngressRule{Backend: ingressBackend(*d), Default: true})
+	}
 	return out
+}
+
+// ingressBackend writes a backend as service:port; one that is no Service
+// is empty.
+func ingressBackend(b kube.IngressBackend) string {
+	svc := b.Service
+	if svc == nil {
+		return ""
+	}
+	port := svc.Port.Name
+	if port == "" {
+		port = strconv.Itoa(int(svc.Port.Number))
+	}
+	return svc.Name + ":" + port
 }
 
 func toVolumeClaim(p kube.PersistentVolumeClaim) protocol.VolumeClaim {

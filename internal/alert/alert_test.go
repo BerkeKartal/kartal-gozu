@@ -731,3 +731,20 @@ func TestRegistryAlertsAreTheirOwn(t *testing.T) {
 		t.Errorf("all well: %d", n)
 	}
 }
+
+// Every kind of alert has a title for the notifications: without one, a
+// line would start with nothing.
+func TestEveryKindHasATitle(t *testing.T) {
+	kinds := []string{"AgentOffline", "NodeNotReady", "NodePressure", "PodFailing", "WorkloadDegraded", "JobFailed",
+		"VolumeClaimUnbound", "VolumeFilling", "NodeDiskFilling", "CertificateExpiring", "URLDown", MetricLimit, LogLimit,
+		RolloutStuck, AgentVersion, RegistryUnreachable, RegistryMetadata, RegistryJobFailed, RegistryDamaged, RegistryQuota,
+		RegistryVulnerableRunning, RegistryStoreFull, RegistryStoreProblem}
+	for _, k := range kinds {
+		if titles[k] == "" {
+			t.Errorf("%s has no title", k)
+		}
+	}
+	if len(titles) != len(kinds) {
+		t.Errorf("%d titles for %d kinds: a kind is missing from this test", len(titles), len(kinds))
+	}
+}

@@ -53,6 +53,11 @@ func TestAccounts(t *testing.T) {
 	if err := m.ChangeOwn(ctx, "ali", "yanlis", "baska-parola-33"); !errors.Is(err, ErrWrongPassword) {
 		t.Errorf("own change with a wrong password: %v", err)
 	}
+	// An empty new password is no change, and must not pass for one.
+	var invalid *settings.InvalidError
+	if err := m.ChangeOwn(ctx, "ali", "yeni-parola-22", ""); !errors.As(err, &invalid) {
+		t.Errorf("own change to an empty password: %v", err)
+	}
 	if err := m.ChangeOwn(ctx, "ali", "yeni-parola-22", "baska-parola-33"); err != nil {
 		t.Fatal(err)
 	}
@@ -60,7 +65,6 @@ func TestAccounts(t *testing.T) {
 		t.Errorf("after the own change: %v", err)
 	}
 	// No one locks themselves out.
-	var invalid *settings.InvalidError
 	if _, err := m.Update(ctx, "ali", UserInput{Disabled: ptr(true)}, "ALI"); !errors.As(err, &invalid) {
 		t.Errorf("disabling oneself: %v", err)
 	}

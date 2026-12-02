@@ -316,3 +316,19 @@ func TestOlderAgents(t *testing.T) {
 		t.Errorf("without endpoints, nothing is wrong: %v", codes(p))
 	}
 }
+
+// An Ingress with only a default backend routes all its traffic there; it
+// is no Ingress without rules.
+func TestIngressDefaultBackend(t *testing.T) {
+	snap := shop()
+	snap.Ingresses = append(snap.Ingresses, protocol.Ingress{Namespace: "shop", Name: "catch-all",
+		Rules: []protocol.IngressRule{{Backend: "web:80", Default: true}}})
+	m := Build(snap, "", true)
+	in := box(t, m, "route:shop/Ingress/catch-all")
+	if len(in.Problems) != 0 || len(in.Rows) != 1 || in.Rows[0].Text != "*" || !slices.Equal(in.Rows[0].Tags, []string{"default:"}) {
+		t.Fatalf("ingress: %+v", in)
+	}
+	if _, ok := link(m, in.Rows[0].ID, "svc:shop/web#0"); !ok {
+		t.Errorf("no link to web: %v", m.Links)
+	}
+}

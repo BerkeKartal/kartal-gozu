@@ -168,6 +168,7 @@ const STRINGS = {
     'nm.broken': '{0} broken', 'nm.toLook': '{0} to look at', 'nm.allFine': 'Every route reaches a ready pod',
     'nm.empty': 'Nothing to draw: there are no routes or Services here.', 'nm.counts': 'routes: {0} · Services: {1}',
     'nm.more': '…and {0} more', 'nm.default': '(default)', 'nm.dbGuess': 'A database, by its port', 'nm.middleware': 'Middleware',
+    'nm.defaultBackend': 'default backend', 'nm.defaultBackendHelp': 'The Ingress’s default backend: it takes what no rule does.',
     'nmf.address': 'port {0}', 'nmf.addressUnknown': 'port not known', 'nmf.allEntryPoints': 'all entry points',
     'nmf.traefik': 'Traefik {0}', 'nmf.hostPort': 'hostPort {0} on {1}', 'nmf.hostNetwork': 'port {0} of {1} itself (hostNetwork)', 'nmf.viaLoadBalancer': 'LoadBalancer {0}: {1}',
     'nmf.viaNodePort': 'NodePort {0}: port {1} of every node', 'nmf.viaService': 'Service {0}:{1}', 'nmf.watches': 'routes of {0} only',
@@ -375,6 +376,8 @@ const STRINGS = {
     'alert.RegistryUnreachable': 'Image registry unreachable', 'alert.RegistryMetadata': 'Image registry cannot save its metadata',
     'alert.RegistryJobFailed': 'Image registry job failed', 'alert.RegistryDamaged': 'Image registry blobs damaged',
     'alert.RegistryQuota': 'Image registry project near its quota',
+    'alert.RegistryVulnerableRunning': 'Vulnerable image running', 'alert.RegistryStoreFull': 'Image registry blob store filling up',
+    'alert.RegistryStoreProblem': 'Image registry blob store not answering',
     updates: 'Updates & security',
     updHint: 'What runs, and what is newer. Your browser asks GitHub and OSV.dev, the open source vulnerability database, itself: the server may have no way out to the internet. Only the repository’s name and the version numbers are sent.',
     updOff: 'Looking up what is newer is turned off on this server (KARTAL_VERSION_LOOKUPS=false): the versions are only compared with each other.',
@@ -1011,6 +1014,7 @@ const STRINGS = {
     'nm.broken': '{0} kopuk', 'nm.toLook': '{0} bakılacak', 'nm.allFine': 'Her yönlendirme hazır bir pod’a ulaşıyor',
     'nm.empty': 'Çizilecek bir şey yok: burada yönlendirme ya da servis yok.', 'nm.counts': '{0} yönlendirme · {1} servis',
     'nm.more': '…ve {0} tane daha', 'nm.default': '(varsayılan)', 'nm.dbGuess': 'Veritabanı, portundan tahmin', 'nm.middleware': 'Middleware',
+    'nm.defaultBackend': 'varsayılan backend', 'nm.defaultBackendHelp': 'Ingress’in varsayılan backend’i: hiçbir kuralın almadığını alır.',
     'nmf.address': 'port {0}', 'nmf.addressUnknown': 'portu bilinmiyor', 'nmf.allEntryPoints': 'tüm giriş noktaları',
     'nmf.traefik': 'Traefik {0}', 'nmf.hostPort': '{1} üzerinde hostPort {0}', 'nmf.hostNetwork': '{1} node’unun kendi {0} portu (hostNetwork)', 'nmf.viaLoadBalancer': 'LoadBalancer {0}: {1}',
     'nmf.viaNodePort': 'NodePort {0}: her node’un {1} portu', 'nmf.viaService': 'Servis {0}:{1}', 'nmf.watches': 'yalnızca {0} yönlendirmeleri',
@@ -1221,6 +1225,8 @@ const STRINGS = {
     'alert.RegistryUnreachable': 'İmaj deposuna ulaşılamıyor', 'alert.RegistryMetadata': 'İmaj deposu metadata’sını kaydedemiyor',
     'alert.RegistryJobFailed': 'İmaj deposu görevi başarısız', 'alert.RegistryDamaged': 'İmaj deposunda bozuk blob’lar',
     'alert.RegistryQuota': 'İmaj deposu projesi kotasına yakın',
+    'alert.RegistryVulnerableRunning': 'Zafiyetli imaj çalışıyor', 'alert.RegistryStoreFull': 'İmaj deposunun blob store’u doluyor',
+    'alert.RegistryStoreProblem': 'İmaj deposunun blob store’u yanıt vermiyor',
     updates: 'Güncellemeler ve güvenlik',
     updHint: 'Çalışan sürümler ve daha yenileri. GitHub’a ve açık kaynak zafiyet veritabanı OSV.dev’e tarayıcınız kendisi sorar, çünkü sunucunun internete çıkışı olmayabilir. Yalnızca deponun adı ve sürüm numaraları gönderilir.',
     updOff: 'Bu sunucuda yeni sürüm sorgusu kapalı (KARTAL_VERSION_LOOKUPS=false): sürümler yalnızca birbiriyle karşılaştırılıyor.',
@@ -3806,7 +3812,8 @@ const TABLES = {
       ['namespace', i => nsLink(i.namespace), i => i.namespace],
       ['class', i => [i.class || '—', i.kind ? h('div', { class: 'muted small-text' }, i.kind + (i.entryPoints && i.entryPoints.length ? ' · ' + i.entryPoints.join(', ') : '')) : null],
         i => i.class],
-      ['rules', i => (i.rules || []).map(r => h('div', null, r.plain ? mono(r.plain) : hostLink(r.host, r.path, i.tls), h('span', { class: 'muted' }, ' → ' + r.backend)))],
+      ['rules', i => (i.rules || []).map(r => h('div', null, r.plain ? mono(r.plain) : r.default ? h('span', { class: 'mono', title: t('nm.defaultBackendHelp') }, t('nm.defaultBackend'))
+        : hostLink(r.host, r.path, i.tls), h('span', { class: 'muted' }, ' → ' + r.backend)))],
       ['tls', i => (i.tls ? '✓' : '—')],
       ['age', i => age(i.createdAt), i => ageOf(i.createdAt)],
     ],
@@ -4295,8 +4302,12 @@ function renderAlerts(st) {
 function alertPlace(a) {
   if (a.kind === 'LogLimit') return t('logRules');
   if (a.kind.startsWith('Registry')) {
-    const quota = a.kind === 'RegistryQuota';
-    return h('a', { href: routeHash({ view: quota ? 'regproject' : 'regjobs', rest: quota ? [a.object] : [], ns: '' }) }, t('spaceRegistryTitle'));
+    // Each leads to the page that shows what it is about.
+    const to = a.kind === 'RegistryQuota' ? { view: 'regproject', rest: [a.object] }
+      : a.kind === 'RegistryVulnerableRunning' ? { view: 'regrunning', rest: [] }
+        : a.kind === 'RegistryStoreFull' || a.kind === 'RegistryStoreProblem' ? { view: 'regstores', rest: [] }
+          : { view: 'regjobs', rest: [] };
+    return h('a', { href: routeHash({ ...to, ns: '' }) }, t('spaceRegistryTitle'));
   }
   return h('a', { href: routeHash({ view: 'uptime' }) }, t('uptime'));
 }
@@ -4305,7 +4316,8 @@ function alertPlace(a) {
 
 const ALERT_KINDS = ['AgentOffline', 'NodeNotReady', 'NodePressure', 'NodeDiskFilling', 'PodFailing', 'WorkloadDegraded', 'JobFailed',
   'VolumeClaimUnbound', 'VolumeFilling', 'CertificateExpiring', 'URLDown', 'MetricLimit', 'LogLimit', 'RolloutStuck', 'AgentVersion',
-  'RegistryUnreachable', 'RegistryMetadata', 'RegistryJobFailed', 'RegistryDamaged', 'RegistryQuota'];
+  'RegistryUnreachable', 'RegistryMetadata', 'RegistryJobFailed', 'RegistryDamaged', 'RegistryQuota', 'RegistryVulnerableRunning',
+  'RegistryStoreFull', 'RegistryStoreProblem'];
 const SIL_FOR = [['1h', 3600e3], ['4h', 4 * 3600e3], ['1d', 86400e3], ['7d', 7 * 86400e3]];
 
 // maySilence tells whether the user may set or end a silence over a
@@ -10267,6 +10279,13 @@ function ownerLinks(md, ns) {
 function nodeLink(name) {
   return name ? h('button', { type: 'button', class: 'link-button', onclick: () => openDetail({ gvr: KIND_API.Node, ns: '', name }) }, name) : '—';
 }
+// ingressBackendText writes an Ingress's backend: a Service's port, or the
+// kind and name of a resource.
+function ingressBackendText(b) {
+  if (b && b.service) return b.service.name + ':' + ((b.service.port && (b.service.port.number || b.service.port.name)) || '');
+  if (b && b.resource) return (b.resource.kind || '') + '/' + (b.resource.name || '');
+  return '—';
+}
 
 function renderSummary() {
   const o = detail.obj;
@@ -10354,7 +10373,10 @@ function renderSummary() {
         h('thead', null, h('tr', null, ['host', 'path', 'backend'].map(k => h('th', null, t('col.' + k))))),
         h('tbody', null, (spec.rules || []).flatMap(r => ((r.http && r.http.paths) || [{}]).map(p => h('tr', null,
           h('td', null, hostLink(r.host, p.path, (spec.tls || []).length > 0)), h('td', null, mono((p.path || '/') + (p.pathType ? ' (' + p.pathType + ')' : ''))),
-          h('td', null, p.backend && p.backend.service ? p.backend.service.name + ':' + (p.backend.service.port.number || p.backend.service.port.name) : '—')))))))];
+          h('td', null, ingressBackendText(p.backend))))),
+        // What no rule takes goes to the default backend.
+        spec.defaultBackend ? h('tr', null, h('td', { colspan: '2', title: t('nm.defaultBackendHelp') }, t('nm.defaultBackend')),
+          h('td', null, ingressBackendText(spec.defaultBackend))) : null)))];
       break;
     case 'ConfigMap': {
       const keys = Object.entries(o.data || {}).map(([k, v]) => [k, new Blob([v]).size]).concat(Object.entries(o.binaryData || {}).map(([k, v]) => [k, Math.floor(v.length * 3 / 4)]));
@@ -10581,15 +10603,19 @@ function renderYAMLEditor() {
   });
   const send = async dryRun => {
     const d = detail;
+    // What is sent: the text may change while the API server answers.
+    const sent = ed.text;
     ed.busy = true;
     ed.error = null;
     gate();
     try {
-      const res = await api(objectPath(d.ref, dryRun ? { dryRun: 'true' } : {}), { method: 'PUT', raw: ed.text, text: true });
+      const res = await api(objectPath(d.ref, dryRun ? { dryRun: 'true' } : {}), { method: 'PUT', raw: sent, text: true });
       const next = JSON.parse(res);
       if (dryRun) {
-        ed.previewed = true;
-        ed.preview = diffLines(editableYAML(d.obj), editableYAML(next));
+        // A preview is of the text it was asked for; one typed since needs
+        // its own before it is saved.
+        ed.previewed = ed.text === sent;
+        ed.preview = ed.previewed ? diffLines(editableYAML(d.obj), editableYAML(next)) : null;
       } else {
         toast(t('saved'));
         d.editing = null;

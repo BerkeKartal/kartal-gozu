@@ -327,6 +327,9 @@ type IngressRule struct {
 	Host    string `json:"host"`
 	Path    string `json:"path"`
 	Backend string `json:"backend"`
+	// Default says it is the Ingress's default backend, which takes what
+	// no rule does.
+	Default bool `json:"default,omitempty"`
 }
 
 type Ingress struct {

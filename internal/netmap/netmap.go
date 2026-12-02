@@ -67,7 +67,8 @@ type Box struct {
 type Row struct {
 	ID   string `json:"id"`
 	Text string `json:"text"`
-	// Tags are "mw:<middleware>", "db:<database>" and "nodePort:<port>".
+	// Tags are "mw:<middleware>", "db:<database>", "nodePort:<port>" and,
+	// on an Ingress's default backend, "default:".
 	Tags     []string  `json:"tags,omitempty"`
 	Problems []Problem `json:"problems,omitempty"`
 }
@@ -396,6 +397,9 @@ func (b *builder) ingress(in *protocol.Ingress) {
 	}
 	for i, rule := range in.Rules {
 		row := Row{ID: bx.ID + "#" + strconv.Itoa(i), Text: cmp.Or(rule.Host, "*") + rule.Path}
+		if rule.Default {
+			row.Tags = append(row.Tags, "default:")
+		}
 		if rule.Backend == "" {
 			row.Problems = append(row.Problems, problem(Warn, "noTarget"))
 		} else {

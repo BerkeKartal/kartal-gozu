@@ -78,7 +78,10 @@ func (s *Store) Advise(cluster string, snap *protocol.Snapshot, keep func(namesp
 	type podInfo struct {
 		pods     int
 		req, lim *protocol.Resources
-		lastOOM  *time.Time
+		// newest is when the pod that req and lim come from started.
+		newest  time.Time
+		seen    bool
+		lastOOM *time.Time
 	}
 	info := map[string]*podInfo{}
 	for _, p := range snap.Pods {
@@ -95,7 +98,8 @@ func (s *Store) Advise(cluster string, snap *protocol.Snapshot, keep func(namesp
 		// The pods of a rollout differ for a while: the latest pod's values
 		// are the template's, near enough. A limit that only some containers
 		// have is no limit of the pod.
-		if pi.req == nil {
+		if !pi.seen || p.StartedAt.After(pi.newest) {
+			pi.seen, pi.newest = true, p.StartedAt
 			pi.req, pi.lim = p.Requests, p.Limits
 			if p.Limits != nil && len(p.Unlimited) > 0 {
 				lim := *p.Limits

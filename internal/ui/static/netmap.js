@@ -333,6 +333,7 @@ function boxEl(b, ui, els) {
         const [k, v] = [tag.slice(0, tag.indexOf(':')), tag.slice(tag.indexOf(':') + 1)];
         if (k === 'db') return h('span', { class: 'nm-tag db', title: t('nm.dbGuess') }, v);
         if (k === 'mw') return h('span', { class: 'nm-tag', title: t('nm.middleware') }, v);
+        if (k === 'default') return h('span', { class: 'nm-tag', title: t('nm.defaultBackendHelp') }, t('nm.defaultBackend'));
         return h('span', { class: 'nm-tag', title: 'nodePort' }, ':' + v);
       }),
       (r.problems || []).map(p => h('div', { class: 'nm-problem status-' + p.severity }, problemText(t, p))));

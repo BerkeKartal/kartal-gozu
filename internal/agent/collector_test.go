@@ -391,3 +391,23 @@ func TestRunningImages(t *testing.T) {
 		t.Errorf("the CronJob's images: %v", got)
 	}
 }
+
+func TestIngressBackends(t *testing.T) {
+	var in kube.Ingress
+	raw := `{"metadata": {"namespace": "shop", "name": "web"}, "spec": {
+		"defaultBackend": {"service": {"name": "fallback", "port": {"name": "http"}}},
+		"rules": [{"host": "shop.example.org", "http": {"paths": [
+			{"path": "/", "backend": {"service": {"name": "web", "port": {"number": 80}}}},
+			{"path": "/static", "backend": {"resource": {"apiGroup": "k8s.example.com", "kind": "StorageBucket", "name": "assets"}}}]}}]}}`
+	if err := json.Unmarshal([]byte(raw), &in); err != nil {
+		t.Fatal(err)
+	}
+	want := []protocol.IngressRule{
+		{Host: "shop.example.org", Path: "/", Backend: "web:80"},
+		{Host: "shop.example.org", Path: "/static"},
+		{Backend: "fallback:http", Default: true},
+	}
+	if got := toIngress(in).Rules; !reflect.DeepEqual(got, want) {
+		t.Errorf("rules = %+v, want %+v", got, want)
+	}
+}

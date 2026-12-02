@@ -727,6 +727,11 @@ func (w withGroups) Login(ctx context.Context, user, password string) (auth.User
 
 // ChangeOwn changes a user's own password, given the current one.
 func (m *Manager) ChangeOwn(ctx context.Context, name, current, next string) error {
+	// An empty password leaves a user's as it is in Update; here it must
+	// not pass for a change.
+	if next == "" {
+		return invalid("a new password is needed")
+	}
 	users := m.keeper.Get().Users
 	i, ok := find(users, name)
 	if !ok {

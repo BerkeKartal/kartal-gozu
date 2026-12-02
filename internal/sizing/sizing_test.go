@@ -214,3 +214,18 @@ func TestPartialLimits(t *testing.T) {
 		t.Errorf("a whole limit of 600Mi against 590Mi used: %+v", full.Issues)
 	}
 }
+
+// Mid-rollout, the newest pod's requests are the template's, whatever the
+// pods' names say.
+func TestNewestPodsRequests(t *testing.T) {
+	at := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
+	old, fresh := pod("web-a", 0, 0), pod("web-b", 0, 0)
+	old.StartedAt, fresh.StartedAt = at.Add(-24*time.Hour), at
+	fresh.Requests = &protocol.Resources{CPUMilli: 250, MemoryBytes: 256 * mib}
+	for _, pods := range [][]protocol.Pod{{old, fresh}, {fresh, old}} {
+		a := New().Advise("prod", snapAt(pods...), nil, at)[0]
+		if a.Pods != 2 || a.Requests == nil || a.Requests.CPUMilli != 250 {
+			t.Errorf("requests of %s first: %+v", pods[0].Name, a.Requests)
+		}
+	}
+}
