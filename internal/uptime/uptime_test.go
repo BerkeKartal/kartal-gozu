@@ -187,3 +187,34 @@ func TestProbeSchemeMismatch(t *testing.T) {
 		t.Errorf("%+v", r)
 	}
 }
+
+// A check whose address changed in the kept settings, as they are read
+// again, starts its history over too: the old address's answers are not
+// counted in the new one's uptime.
+func TestReloadedAddressStartsOver(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	keeper := settings.NewKeeper(ctx, settings.Memory{}, nil)
+	m := New(keeper, nil, nil)
+	fake := &fakeProbe{answers: map[string]Result{
+		"https://old.example.org": {Status: 503, Error: "answered 503 Service Unavailable"},
+		"https://new.example.org": {OK: true, Status: 200},
+	}}
+	m.Probe, m.Jitter = fake.probe, func(time.Duration) time.Duration { return 0 }
+	m.Start(ctx)
+	if _, err := m.Add(ctx, settings.Check{Name: "Web", URL: "https://old.example.org"}); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the old address's result", func() bool { l := m.List(); return len(l) == 1 && l[0].Last != nil })
+	if _, err := keeper.Update(ctx, func(s *settings.Settings) error {
+		s.Checks[0].URL = "https://new.example.org"
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	m.Reload()
+	waitFor(t, "the new address's result", func() bool { l := m.List(); return l[0].Last != nil && l[0].Last.OK })
+	if l := m.List(); l[0].Uptime == nil || *l[0].Uptime != 100 {
+		t.Errorf("the old address's answers are kept: %+v", l[0])
+	}
+}

@@ -88,6 +88,12 @@ func (m *Monitor) reconcile(spread time.Duration) {
 		if c, ok := want[id]; !ok || c != r.check {
 			r.cancel()
 			delete(m.running, id)
+			// Another address starts its history over: here, with the old
+			// runner stopped under the same lock, so that an answer it gets
+			// now is not kept, nor the new runner's first one lost.
+			if ok && c.URL != r.check.URL {
+				delete(m.history, id)
+			}
 		}
 	}
 	for id, c := range want {
@@ -306,7 +312,6 @@ func (m *Monitor) Change(ctx context.Context, id string, c settings.Check) (sett
 	m.edit.Lock()
 	defer m.edit.Unlock()
 	c.ID = id
-	var before settings.Check
 	_, err := m.keeper.Update(ctx, func(s *settings.Settings) error {
 		i := slices.IndexFunc(s.Checks, func(x settings.Check) bool { return x.ID == id })
 		if i < 0 {
@@ -315,16 +320,11 @@ func (m *Monitor) Change(ctx context.Context, id string, c settings.Check) (sett
 		if err := prepare(&c, s.Checks); err != nil {
 			return err
 		}
-		before, s.Checks[i] = s.Checks[i], c
+		s.Checks[i] = c
 		return nil
 	})
 	if err != nil {
 		return settings.Check{}, err
-	}
-	if before.URL != c.URL {
-		m.mu.Lock()
-		delete(m.history, id)
-		m.mu.Unlock()
 	}
 	m.reconcile(2 * time.Second)
 	m.raise()
