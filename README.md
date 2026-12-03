@@ -172,7 +172,10 @@ where it was left. A server with a [log store](#logs) has a space for it,
   status (online, offline or never connected) and a count of its problems.
   It also holds search
   (<kbd>Ctrl</kbd>/<kbd>⌘</kbd>+<kbd>K</kbd>), who you are signed in as, the
-  language switch (English and Turkish) and the light/dark theme switch.
+  language switch (English and Turkish), the switch between comfortable and
+  compact rows, and the light/dark theme switch. Until it is pressed, and
+  whenever it brings the system's theme back, the page follows the system's
+  theme as it changes.
 - **Sidebar**, from top to bottom:
   - **Namespace picker:** sets the scope of every view. Its searchable list
     puts pinned namespaces first. Each namespace has **Pods** and **Events**
@@ -1029,7 +1032,12 @@ query language of Prometheus (PromQL): `sum by (pod)
 - lines, areas or stacks, with units (bytes, seconds, percent, per second,
   or guessed from the metric's name); a legend with each series' mean,
   largest and last value, where a click shows only that series; a table of
-  the values, and a CSV of every point.
+  the values, and a CSV of every point;
+- eight colours that stay apart for colour-blind eyes too, then the same
+  with dashed and with dotted lines; past 24 series the rest are drawn in
+  grey, named in the legend and under the pointer. A series keeps its colour
+  while it is on the chart: hiding a query, running again or another series
+  coming or going recolours none of the others.
 
 `$__rate_interval` is a window that always holds a few samples (four
 readings, or a step and a reading), `$__interval` the step and `$__range` the
@@ -1816,3 +1824,7 @@ end to end.
 Copyright 2026 Ozan Berke Kartal
 
 Licensed under the [Apache License 2.0](LICENSE).
+
+The web UI comes with its typefaces, Barlow, Barlow Condensed and IBM Plex
+Mono, which are under the SIL Open Font License 1.1: see
+[internal/ui/fonts](internal/ui/fonts).

@@ -190,7 +190,7 @@ export function renderNetMap(map, ui) {
         h('span', { class: 'grow' }),
         unique.length ? h('span', { class: bad ? 'status-bad' : 'status-warn' }, counts)
           : parts.length ? h('span', { class: 'status-ok' }, '✓ ' + t('nm.allFine')) : null),
-      h('div', { class: 'issue' }, h('div', { class: 'what' }, h('div', { class: 'detail' }, t('nm.hint')), h('div', { class: 'detail muted' }, t('nm.outbound')))),
+      h('div', { class: 'nm-hint' }, h('p', null, t('nm.hint')), h('p', null, t('nm.outbound'))),
       unique.length ? problemList(unique, ui) : null),
     parts.length ? parts : h('div', { class: 'panel' }, h('div', { class: 'empty-note' }, map.boxes.length ? t('noMatch') : t('nm.empty'))),
   ];
@@ -224,7 +224,8 @@ function focusOn(id, scroll) {
   for (const grid of document.querySelectorAll('.nm-grid')) grid._light(nm.focus);
   if (scroll && nm.focus) {
     const el = document.querySelector('.nm-box[data-id="' + CSS.escape(id) + '"]');
-    if (el) el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    // Smoothly, unless the system was asked for less motion.
+    if (el) el.scrollIntoView({ block: 'center', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
   }
 }
 

@@ -6,7 +6,7 @@
 
 import { toYAML, diffLines } from './yaml.js';
 import { lineChart } from './chart.js';
-import { plot, sparkline } from './plot.js';
+import { plot, sparkline, swatch } from './plot.js';
 import { lookSelf, lookVulns, LookupError } from './versions.js';
 import { REGISTRY_VIEWS, loadRegistry, renderRegistry, membersTable } from './registry.js';
 import { renderNetMap } from './netmap.js';
@@ -245,7 +245,9 @@ const STRINGS = {
     logsOf: 'Logs of {0}', unhealthyPods: '{0} unhealthy pods', noMatch: 'Nothing matches.',
     loading: 'Loading…', menu: 'Menu', navEdit: 'Arrange menu', navEditHint: 'Drag the entries, or move them with the arrows; views can go into and out of the groups.', navReset: 'Default order', moveUp: 'Move up', moveDown: 'Move down',
     search: 'Search', searchTitle: 'Jump to a namespace, view or object',
-    language: 'Türkçe', theme: 'Light / dark theme', logout: 'Sign out',
+    language: 'Türkçe', themeTitle: 'Theme: {0} (next: {1})', 'theme.dark': 'dark', 'theme.light': 'light',
+    'theme.auto': 'as the system', densityTitle: 'Rows: {0} (next: {1})', 'density.comfortable': 'comfortable',
+    'density.compact': 'compact', logout: 'Sign out',
     'status.online': 'Online', 'status.offline': 'Offline', 'status.never-seen': 'Never connected',
     lastSeen: 'last seen {0} ago', clusterWide: 'Cluster-wide', problemsOnly: 'Problems only',
     filterRows: 'Filter  ( / )', refresh: 'Refresh', dataFrom: 'Data from {0}', scopeTo: 'Show only {0}',
@@ -291,7 +293,7 @@ const STRINGS = {
     close: 'Close', noLogs: 'No log lines.', clusterScoped: 'cluster-scoped',
     discoveryErrors: 'Some API groups did not answer', allTypes: 'All types',
     paletteHint: 'Jump to a namespace, view or object…', paletteKeys: '↑ ↓ move · Enter open · Esc close',
-    view: 'View', cluster: 'Cluster', action: 'Action', toggleTheme: 'Switch light / dark theme',
+    view: 'View', cluster: 'Cluster', action: 'Action', toggleTheme: 'Switch light / dark theme', toggleDensity: 'Switch between comfortable and compact rows',
     token: 'Access token', tokenHelp: 'Your token for this server (KARTAL_USERS or KARTAL_ADMIN_TOKEN). It stays in this browser.',
     remember: 'Remember on this device', signIn: 'Sign in', badToken: 'That token was not accepted.',
     userName: 'User name', password: 'Password', passwordHelp: 'The account you sign in to your computer with.',
@@ -480,6 +482,7 @@ const STRINGS = {
     exNoData: 'Nothing in this time range. The store holds the metrics of the workloads collected with Collect always (Metrics page).',
     exAllHidden: 'Every series is hidden; click one in the legend.', exMean: 'Mean', exMax: 'Max', exMin: 'Min', exLast: 'Last',
     exLegendHelp: 'Click: only this series. Ctrl+click: hide or show it.', exMore: '{0} more series are not listed',
+    exGrey: '{0} series past the first {1} are drawn in grey; their names are in the legend and under the pointer.',
     exStore: 'Kartal Gözü store', exSource: 'Source', exSourceGone: 'source not found', exLogs: 'Logs', exIndex: 'Index',
     exLucene: 'Query (Lucene)', exLogLines: 'Lines', exStat: 'Statistic', exField: 'Field', exTop: 'Top',
     'es.count': 'count', 'es.avg': 'average', 'es.sum': 'sum', 'es.min': 'minimum', 'es.max': 'maximum', 'es.cardinality': 'distinct values',
@@ -1093,7 +1096,9 @@ const STRINGS = {
     eventsIn: '{0} içindeki uyarı olayları', logsOf: '{0} logları', unhealthyPods: '{0} sorunlu pod',
     noMatch: 'Eşleşen bir şey yok.', loading: 'Yükleniyor…', menu: 'Menü', navEdit: 'Menüyü düzenle', navEditHint: 'Sürükleyerek ya da oklarla sırala; sayfalar gruplara girip çıkabilir.', navReset: 'Varsayılan sıra', moveUp: 'Yukarı taşı', moveDown: 'Aşağı taşı',
     search: 'Ara',
-    searchTitle: 'Namespace, görünüm ya da nesneye git', language: 'English', theme: 'Açık / koyu tema',
+    searchTitle: 'Namespace, görünüm ya da nesneye git', language: 'English', themeTitle: 'Tema: {0} (sonraki: {1})',
+    'theme.dark': 'koyu', 'theme.light': 'açık', 'theme.auto': 'sistemle aynı', densityTitle: 'Satırlar: {0} (sonraki: {1})',
+    'density.comfortable': 'rahat', 'density.compact': 'sık',
     logout: 'Çıkış yap', 'status.online': 'Bağlı', 'status.offline': 'Bağlantı yok',
     'status.never-seen': 'Hiç bağlanmadı', lastSeen: 'son görülme {0} önce', clusterWide: 'Cluster geneli',
     problemsOnly: 'Sadece sorunlular', filterRows: 'Filtrele  ( / )', refresh: 'Yenile', dataFrom: 'Veri: {0}',
@@ -1140,7 +1145,7 @@ const STRINGS = {
     download: 'İndir', close: 'Kapat', noLogs: 'Log satırı yok.', clusterScoped: 'cluster geneli',
     discoveryErrors: 'Bazı API grupları cevap vermedi', allTypes: 'Tüm türler',
     paletteHint: 'Namespace, görünüm ya da nesneye git…', paletteKeys: '↑ ↓ gez · Enter aç · Esc kapat',
-    view: 'Görünüm', cluster: 'Cluster', action: 'İşlem', toggleTheme: 'Açık / koyu temaya geç',
+    view: 'Görünüm', cluster: 'Cluster', action: 'İşlem', toggleTheme: 'Açık / koyu temaya geç', toggleDensity: 'Rahat ve sık satırlar arasında geç',
     token: 'Erişim anahtarı', tokenHelp: 'Bu sunucu için anahtarın (KARTAL_USERS ya da KARTAL_ADMIN_TOKEN). Yalnızca bu tarayıcıda kalır.',
     remember: 'Bu cihazda hatırla', signIn: 'Giriş yap', badToken: 'Bu anahtar kabul edilmedi.',
     userName: 'Kullanıcı adı', password: 'Şifre', passwordHelp: 'Bilgisayarınıza girdiğiniz kurum hesabı.',
@@ -1331,6 +1336,7 @@ const STRINGS = {
     exNoData: 'Bu zaman aralığında veri yok. Depoda yalnızca Sürekli topla ile toplanan iş yüklerinin metrikleri bulunur (Metrikler sayfası).',
     exAllHidden: 'Tüm seriler gizli; lejanttan birine tıklayın.', exMean: 'Ort.', exMax: 'Maks.', exMin: 'Min.', exLast: 'Son',
     exLegendHelp: 'Tıklama: yalnızca bu seri. Ctrl+tıklama: gizle ya da göster.', exMore: '{0} seri daha listelenmedi',
+    exGrey: 'İlk {1} seriden sonraki {0} seri gri çiziliyor; adları lejantta ve imlecin altında.',
     exStore: 'Kartal Gözü deposu', exSource: 'Kaynak', exSourceGone: 'kaynak bulunamadı', exLogs: 'Loglar', exIndex: 'İndeks',
     exLucene: 'Sorgu (Lucene)', exLogLines: 'Satır', exStat: 'İstatistik', exField: 'Alan', exTop: 'İlk',
     'es.count': 'sayı', 'es.avg': 'ortalama', 'es.sum': 'toplam', 'es.min': 'en az', 'es.max': 'en çok', 'es.cardinality': 'farklı değer sayısı',
@@ -1864,8 +1870,12 @@ function button(label, onclick, cls) {
 function linkButton(label, href) {
   return h('a', { class: 'btn', href }, label);
 }
+// pill shows a state: a dot of its colour before it, and the whole of it
+// coloured only when it is not fine. A state that starts with a mark of its
+// own (✓, ⚠ …) goes without the dot.
 function pill(text, kind) {
-  return h('span', { class: 'status-' + kind }, text);
+  const glyph = typeof text === 'string' && /^[✓✗⚠≠⛔⏳]/.test(text);
+  return h('span', { class: 'state ' + kind + (glyph ? ' glyph' : '') }, text);
 }
 function panel(title, body, cls) {
   return h('section', { class: cls ? 'panel ' + cls : 'panel' }, title == null ? null : h('h2', null, title), body);
@@ -1875,6 +1885,12 @@ function emptyState(text) {
 }
 function mono(text) {
   return h('span', { class: 'mono' }, text);
+}
+// imageNames shows images' names with a place to break after each '/': a
+// long name gives way in a narrow column instead of widening the table.
+function imageNames(list) {
+  return h('span', { class: 'mono' }, (list || []).map((name, i) => [i ? ', ' : null,
+    String(name).split('/').map((part, j, all) => j < all.length - 1 ? [part + '/', h('wbr')] : part)]));
 }
 
 // when turns an API timestamp into milliseconds; Go's zero time means "never".
@@ -1901,7 +1917,8 @@ function ago(v) {
 }
 function age(v) {
   const at = when(v);
-  return h('span', { title: Number.isFinite(at) ? new Date(at).toLocaleString() : null }, ago(at));
+  // "65 gün" on one line, however narrow its column.
+  return h('span', { class: 'nowrap', title: Number.isFinite(at) ? new Date(at).toLocaleString() : null }, ago(at));
 }
 function ageOf(v) {
   const at = when(v);
@@ -1934,7 +1951,8 @@ function bytes(n) {
   const units = ['B', 'Ki', 'Mi', 'Gi', 'Ti', 'Pi'];
   let i = 0;
   while (n >= 1024 && i < units.length - 1) { n /= 1024; i++; }
-  return +n.toFixed(n < 10 && i ? 1 : 0) + ' ' + units[i];
+  // A no-break space: the number and its unit stay on one line.
+  return +n.toFixed(n < 10 && i ? 1 : 0) + ' ' + units[i];
 }
 function pct(used, total) {
   return used != null && total ? Math.round((used / total) * 100) : null;
@@ -1971,7 +1989,7 @@ function podReplaced(p) {
   return p.phase === 'Failed' && REPLACING.has((p.owner || '').split('/')[0]);
 }
 function podStatus(p) {
-  if (podReplaced(p)) return h('span', { class: 'status-idle', title: t('replacedHint') }, podState(p) + ' · ' + t('replaced'));
+  if (podReplaced(p)) return h('span', { class: 'state idle', title: t('replacedHint') }, podState(p) + ' · ' + t('replaced'));
   return pill(podState(p), podHealthy(p) ? 'ok' : 'bad');
 }
 function podState(p) {
@@ -2791,7 +2809,7 @@ function currentCluster() {
 // The top bar is redrawn only when something it shows changed.
 let topSig = '';
 function topSignature() {
-  return JSON.stringify([state.cluster, state.view, lang, theme(), !!getToken(), state.me,
+  return JSON.stringify([state.cluster, state.view, lang, themeChoice(), density(), !!getToken(), state.me,
     (state.clusters || []).map(c => [c.name, c.status, c.counts, c.alerts])]);
 }
 
@@ -2800,7 +2818,8 @@ function renderTop() {
   topSig = topSignature();
   fill(els.top,
     h('button', { type: 'button', class: 'icon-btn menu-btn', title: t('menu'), onclick: () => els.shell.classList.toggle('side-open') }, '☰'),
-    h('a', { class: 'brand', href: '#/' }, h('img', { src: '_ui/eagle.svg', alt: '' }), h('span', { class: 'brand-name' }, 'Kartal Gözü')),
+    // Named for whoever cannot see it, also where the name is hidden for room.
+    h('a', { class: 'brand', href: '#/', 'aria-label': 'Kartal Gözü' }, h('img', { src: '_ui/eagle.svg', alt: '' }), h('span', { class: 'brand-name' }, 'Kartal Gözü')),
     h('nav', { class: 'space-switch', 'aria-label': t('chooseSpace') }, spaces().map(space => {
       const on = spaceOf(state.view) === space;
       return h('a', {
@@ -2819,7 +2838,10 @@ function renderTop() {
       onclick: state.me.ownPassword ? ownPasswordDialog : null,
     }, state.me.name, h('span', { class: 'muted' }, ' · ' + t('role.' + shownRole()))) : null,
     h('button', { type: 'button', class: 'icon-btn', title: t('language'), onclick: toggleLang }, lang === 'tr' ? 'EN' : 'TR'),
-    h('button', { type: 'button', class: 'icon-btn', title: t('theme'), onclick: toggleTheme }, theme() === 'dark' ? '☀' : '☾'),
+    h('button', { type: 'button', class: 'icon-btn density-btn', title: t('densityTitle', t('density.' + density()), t('density.' + (density() === 'compact' ? 'comfortable' : 'compact'))), onclick: toggleDensity },
+      density() === 'compact' ? '≣' : '≡'),
+    h('button', { type: 'button', class: 'icon-btn', title: t('themeTitle', themeName(themeChoice()), themeName(nextTheme())), onclick: toggleTheme },
+      theme() === 'dark' ? '☀' : '☾'),
     getToken() ? h('button', { type: 'button', class: 'icon-btn', title: t('logout'), onclick: logout }, '↪') : null);
 }
 
@@ -3779,7 +3801,7 @@ const TABLES = {
       ['updated', w => w.updated, w => w.updated],
       ['cpu', w => (w.usage ? cpu(w.usage.cpuMilli) : '—'), w => (w.usage ? w.usage.cpuMilli : null)],
       ['memory', w => (w.usage ? bytes(w.usage.memoryBytes) : '—'), w => (w.usage ? w.usage.memoryBytes : null)],
-      ['images', w => h('span', { class: 'mono' }, (w.images || []).join(', '))],
+      ['images', w => imageNames(w.images)],
       ['age', w => age(w.createdAt), w => ageOf(w.createdAt)],
     ],
     actions: workloadActions,
@@ -6871,8 +6893,14 @@ function storeDeleteDialog(stats) {
 // several queries at once, any range of time, zooming by dragging across
 // the chart, a legend to pick series, a table of their values and a CSV.
 
-const PALETTE = ['#5794f2', '#73bf69', '#f2cc0c', '#ff9830', '#f2495c', '#b877d9', '#8ab8ff', '#56a64b', '#e0b400',
-  '#fa6400', '#c4162a', '#8f3bb8', '#3274d9', '#96d98d', '#ffcb7d', '#ff7383', '#ca95e5', '#37872d'];
+// A series is drawn with a mark: one of the theme's eight colours (--series-1
+// … in app.css, told apart side by side, and recoloured with the theme), then
+// the same colours again with dashed lines, then with dotted ones. Past those
+// a series is drawn grey, and told by its name in the legend and under the
+// pointer, not by a colour that would say it is another one.
+const SERIES_COLORS = 8;
+const SERIES_DASHES = ['', 'dashed', 'dotted'];
+const SERIES_MARKS = SERIES_COLORS * SERIES_DASHES.length;
 const EX_RANGES = ['5m', '15m', '1h', '3h', '6h', '12h', '24h', '2d', '7d', '30d'];
 const EX_STEPS = [0, 15, 30, 60, 300, 900, 3600];
 const EX_REFRESH = [0, 10, 30, 60, 300];
@@ -6892,7 +6920,7 @@ const EX_WORDS = ['by', 'without', 'on', 'ignoring', 'group_left', 'group_right'
 const ex = {
   el: null, queries: [], range: '1h', from: 0, to: 0, step: 0, unit: 'auto', mode: 'lines', tab: 'graph',
   hidden: new Set(), auto: 0, timer: 0, interval: 30, seq: 0, ctl: null, zooms: [], last: null, running: false,
-  appliedX: null, cache: new Map(), sources: [],
+  appliedX: null, cache: new Map(), sources: [], ink: new Map(),
 };
 let exQueryID = 0;
 
@@ -7175,8 +7203,56 @@ function drawQueries() {
     canEverywhere('admin') ? button(t('dsButton'), () => dataSourcesDialog()) : null));
 }
 
-function queryColor(i) {
-  return PALETTE[i % PALETTE.length];
+// inkSeries gives each series of a chart its mark, and book remembers whose
+// is which: a series keeps its mark while it is there, so that hiding a
+// query, running again or another series coming or going repaints none of
+// the rest. A new series takes the first mark nobody had, else the mark of
+// one no longer there; a chart whose series are all new (another query,
+// other variables) starts again from the first mark.
+function inkSeries(book, list) {
+  if (list.length && !list.some(s => book.has(s.key))) book.clear();
+  const taken = new Set();
+  // The keys this drawing has given a mark: a second series under one of
+  // them gets a mark for this drawing only, and the book keeps the first's.
+  const owned = new Set();
+  const fresh = [];
+  for (const s of list) {
+    const m = owned.has(s.key) ? null : book.get(s.key);
+    if (m != null && !taken.has(m)) {
+      taken.add(m);
+      owned.add(s.key);
+      s.mark = m;
+    } else {
+      fresh.push(s);
+    }
+  }
+  const held = new Set(book.values());
+  const free = [];
+  for (let m = 0; m < SERIES_MARKS; m++) if (!taken.has(m) && !held.has(m)) free.push(m);
+  for (let m = 0; m < SERIES_MARKS; m++) if (!taken.has(m) && held.has(m)) free.push(m);
+  for (const s of fresh) {
+    const m = free.shift();
+    s.mark = m == null ? null : m;
+    if (m == null) continue;
+    taken.add(m);
+    if (owned.has(s.key)) continue;
+    owned.add(s.key);
+    for (const [k, v] of book) if (v === m) book.delete(k);
+    book.set(s.key, m);
+  }
+  for (const s of list) {
+    // Grey, and faint; the plot draws this rest under the series with marks.
+    s.rest = s.mark == null;
+    s.color = s.rest ? 'color-mix(in srgb, var(--muted) 50%, transparent)' : 'var(--series-' + ((s.mark % SERIES_COLORS) + 1) + ')';
+    s.dash = s.rest ? '' : SERIES_DASHES[Math.floor(s.mark / SERIES_COLORS)];
+  }
+  return list;
+}
+
+// greyNote says how many series are drawn grey, when some are.
+function greyNote(list) {
+  const n = list.filter(s => s.rest).length;
+  return n ? h('div', { class: 'more-note' }, t('exGrey', n, SERIES_MARKS)) : null;
 }
 
 // sourcePicker chooses where a query reads: the metric store or a data
@@ -7870,8 +7946,7 @@ function exploreSeries() {
       out.push({ key: q.id + '|' + JSON.stringify(s.labels), q, qi, labels: s.labels, name: legendName(q, s.labels), values: s.values });
     }
   });
-  out.forEach((s, i) => { s.color = queryColor(i); });
-  return out;
+  return inkSeries(ex.ink, out);
 }
 
 function fmtSeconds(v) {
@@ -8036,12 +8111,11 @@ function exploreLegend(list, format) {
     h('div', { class: 'ex-leg head' }, h('span'), h('span', null, t('col.series')), h('span', null, t('exMean')), h('span', null, t('exMax')), h('span', null, t('exLast'))),
     list.slice(0, 300).map(s => {
       const st = seriesStats(s.values);
-      const dot = h('span', { class: 'plot-dot' });
-      dot.style.background = s.color;
       return h('div', { class: ex.hidden.has(s.key) ? 'ex-leg off' : 'ex-leg', title: t('exLegendHelp'), onclick: e => toggle(s, e) },
-        dot, h('span', { class: 'mono ex-leg-name' }, s.name), h('span', null, val(st.mean)), h('span', null, val(st.max)), h('span', null, val(st.last)));
+        swatch(s), h('span', { class: 'mono ex-leg-name' }, s.name), h('span', null, val(st.mean)), h('span', null, val(st.max)), h('span', null, val(st.last)));
     }),
-    list.length > 300 ? h('div', { class: 'more-note' }, t('exMore', list.length - 300)) : null);
+    list.length > 300 ? h('div', { class: 'more-note' }, t('exMore', list.length - 300)) : null,
+    greyNote(list));
 }
 
 // letters shows which query each series is of.
@@ -8053,9 +8127,7 @@ function exploreTable(list, format, letters = true) {
     h('thead', null, h('tr', null, h('th'), letters ? h('th', null, t('exQuery')) : null, keys.map(k => h('th', null, k === '__name__' ? t('exMetric') : k)),
       ['exLast', 'exMin', 'exMax', 'exMean'].map(k => h('th', { class: 'num' }, t(k))))),
     h('tbody', null, rows.slice(0, 1000).map(({ s, st }) => {
-      const dot = h('span', { class: 'plot-dot' });
-      dot.style.background = s.color;
-      return h('tr', null, h('td', null, dot), letters ? h('td', { title: s.name }, String.fromCharCode(65 + s.qi)) : null, keys.map(k => h('td', { class: 'mono' }, s.labels[k] || '')),
+      return h('tr', null, h('td', null, swatch(s)), letters ? h('td', { title: s.name }, String.fromCharCode(65 + s.qi)) : null, keys.map(k => h('td', { class: 'mono' }, s.labels[k] || '')),
         [st.last, st.min, st.max, st.mean].map(v => h('td', { class: 'num' }, val(v))));
     }))));
 }
@@ -8606,7 +8678,7 @@ function scheduleDashboard() {
 function cellOf(p) {
   let c = db.cells.get(p.id);
   if (!c) {
-    c = { qs: [], range: null, loading: false, hidden: new Set(), el: null, body: null, titleEl: null };
+    c = { qs: [], range: null, loading: false, hidden: new Set(), ink: new Map(), el: null, body: null, titleEl: null };
     db.cells.set(p.id, c);
   }
   return c;
@@ -8792,7 +8864,7 @@ function drawPanel(p) {
   fill(cell.body, panelContent(p, cell, { height: panelHeight(p.h) - DB_HEAD - 12, redraw: () => drawPanel(p), onZoom: setDashAbsolute }));
 }
 
-// panelSeries are the series a panel's queries found, colored in turn.
+// panelSeries are the series a panel's queries found, each with its mark.
 function panelSeries(cell) {
   const out = [];
   cell.qs.forEach((q, qi) => {
@@ -8801,8 +8873,7 @@ function panelSeries(cell) {
       out.push({ key: qi + '|' + JSON.stringify(s.labels), q, qi, labels: s.labels, name: legendName(q, s.labels), values: s.values });
     }
   });
-  out.forEach((s, i) => { s.color = queryColor(i); });
-  return out;
+  return inkSeries(cell.ink, out);
 }
 
 function panelContent(p, cell, opts) {
@@ -8844,11 +8915,9 @@ function graphContent(p, cell, height, { redraw, onZoom }) {
       height: Math.max(40, height - 22 - (legend ? 46 : 0)), format, mode: p.mode || 'lines', onZoom,
       empty: all.length ? t('exAllHidden') : t('dbNoData'),
     }),
-    legend ? h('div', { class: 'db-legend' }, all.map(s => {
-      const dot = h('span', { class: 'plot-dot' });
-      dot.style.background = s.color;
-      return h('span', { class: cell.hidden.has(s.key) ? 'off' : null, title: s.name + '\n' + t('exLegendHelp'), onclick: e => toggle(s, e) }, dot, s.name);
-    })) : null,
+    legend ? h('div', { class: 'db-legend' }, all.map(s =>
+      h('span', { class: cell.hidden.has(s.key) ? 'off' : null, title: s.name + '\n' + t('exLegendHelp'), onclick: e => toggle(s, e) }, swatch(s), s.name)),
+      greyNote(all)) : null,
   ];
 }
 
@@ -10333,7 +10402,7 @@ function containersTable(containers, statuses) {
       const last = s.lastState && s.lastState.terminated;
       return h('tr', { class: withStatus && s.ready === false ? 'problem' : null },
         h('td', null, h('strong', null, c.name)),
-        h('td', null, mono(c.image)),
+        h('td', null, imageNames([c.image])),
         h('td', null, mono((c.ports || []).map(p => p.containerPort + '/' + (p.protocol || 'TCP') + (p.name ? ' (' + p.name + ')' : '')).join(', ') || '—')),
         h('td', null, h('span', { class: 'small-text' }, resourcesText(c.resources))),
         withStatus ? [
@@ -10962,7 +11031,7 @@ function renderHistoryTab() {
       h('thead', null, h('tr', null, ['revision', 'images', 'changeCause', 'replicas', 'age'].map(k => h('th', null, t('col.' + k))), h('th'))),
       h('tbody', null, hist.revisions.map(r => h('tr', { class: r.revision === hist.current ? 'current-row' : null },
         h('td', null, h('strong', null, '#' + r.revision), ' ', r.revision === hist.current ? h('span', { class: 'badge' }, t('current')) : null),
-        h('td', null, mono(r.images.join(', '))),
+        h('td', null, imageNames(r.images)),
         h('td', null, r.changeCause || h('span', { class: 'muted' }, '—')),
         h('td', null, r.ready + '/' + r.replicas),
         h('td', null, age(r.createdAt)),
@@ -11580,6 +11649,7 @@ function paletteItems() {
     }
   }
   add(t('action'), t('toggleTheme'), toggleTheme);
+  add(t('action'), t('toggleDensity'), toggleDensity);
   add(t('action'), t('language'), toggleLang);
   return out;
 }
@@ -11729,13 +11799,56 @@ async function logout() {
   showLogin('');
 }
 
+// The theme is the one picked, or else the system's, followed as it changes.
+const lightSystem = window.matchMedia ? window.matchMedia('(prefers-color-scheme: light)') : null;
+function themeChoice() {
+  const v = readStore('localStorage', 'kartal.theme');
+  return v === 'dark' || v === 'light' ? v : 'auto';
+}
+function applyTheme() {
+  const c = themeChoice();
+  document.documentElement.dataset.theme = c !== 'auto' ? c : systemTheme();
+}
 function theme() {
   return document.documentElement.dataset.theme === 'light' ? 'light' : 'dark';
 }
+function systemTheme() {
+  return lightSystem && lightSystem.matches ? 'light' : 'dark';
+}
+// The button turns light into dark and dark into light, every press; the
+// theme it comes back to that is the system's follows the system again.
+function nextTheme() {
+  const other = theme() === 'dark' ? 'light' : 'dark';
+  return other === systemTheme() ? 'auto' : other;
+}
+// themeName says a choice in words: "dark", or "dark, as the system".
+function themeName(choice) {
+  return choice === 'auto' ? t('theme.' + systemTheme()) + ', ' + t('theme.auto') : t('theme.' + choice);
+}
 function toggleTheme() {
-  const next = theme() === 'dark' ? 'light' : 'dark';
-  document.documentElement.dataset.theme = next;
-  writeStore('localStorage', 'kartal.theme', next);
+  const next = nextTheme();
+  writeStore('localStorage', 'kartal.theme', next === 'auto' ? null : next);
+  applyTheme();
+  renderTop();
+}
+// The system's theme changed: followed if it is the choice, and the
+// button's next step, which depends on it, said anew.
+function followSystem() {
+  applyTheme();
+  renderTop();
+}
+if (lightSystem && lightSystem.addEventListener) lightSystem.addEventListener('change', followSystem);
+else if (lightSystem && lightSystem.addListener) lightSystem.addListener(followSystem);
+// Rows are comfortable, or compact for long lists; the page keeps the choice.
+function density() {
+  return readStore('localStorage', 'kartal.density') === 'compact' ? 'compact' : 'comfortable';
+}
+function applyDensity() {
+  document.documentElement.dataset.density = density();
+}
+function toggleDensity() {
+  writeStore('localStorage', 'kartal.density', density() === 'compact' ? null : 'compact');
+  applyDensity();
   renderTop();
 }
 async function toggleLang() {
@@ -11779,6 +11892,13 @@ window.addEventListener('beforeunload', e => {
   if (detail && detail.editing && detail.editing.text !== detail.editing.original) e.preventDefault();
 });
 window.addEventListener('storage', e => {
+  // The theme or the rows changed in another tab of the page (no key: all
+  // that was kept was cleared).
+  if (e.key == null || e.key === 'kartal.theme' || e.key === 'kartal.density') {
+    applyTheme();
+    applyDensity();
+    renderTop();
+  }
   if (els.shell && e.key === favKey()) {
     favs = readFavs();
     refreshSide(true);
@@ -11791,7 +11911,7 @@ document.addEventListener('visibilitychange', () => {
 // Draw what a refresh brought in while text was selected, once it is not.
 document.addEventListener('selectionchange', drawHeld);
 
-document.documentElement.dataset.theme = readStore('localStorage', 'kartal.theme') ||
-  (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark');
+applyTheme();
+applyDensity();
 document.documentElement.lang = lang;
 startApp();

@@ -37,6 +37,8 @@ var contentTypes = map[string]string{
 	".css":  "text/css; charset=utf-8",
 	".js":   "text/javascript; charset=utf-8",
 	".svg":  "image/svg+xml",
+	// The page's own typefaces, so text looks the same on every machine.
+	".woff2": "font/woff2",
 }
 
 var (
@@ -84,7 +86,7 @@ func newAsset(name string, b []byte) *asset {
 func contentPolicy(page []byte) string {
 	sum := sha256.Sum256([]byte(InlineScript(page)))
 	return "default-src 'none'; script-src 'self' 'sha256-" + base64.StdEncoding.EncodeToString(sum[:]) + "'; " +
-		"style-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+		"style-src 'self'; font-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 }
 
 // InlineScript returns the body of the first attribute-less <script> element.

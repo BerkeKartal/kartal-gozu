@@ -11,6 +11,25 @@ function svg(tag, attrs) {
   return el;
 }
 
+// paint colours a mark through its style, where the colour may be one of
+// the theme's (var(--series-1)) and change with it.
+function paint(el, prop, color) {
+  el.style[prop] = color;
+  return el;
+}
+
+// DASHES draw a series' line: solid, or dashed or dotted for the series that
+// share a colour with one before them.
+const DASHES = { dashed: '7 4', dotted: '0 4.5' };
+
+// swatch is a series' mark in a legend or a readout: its colour, and the
+// dashes of its line when it has them.
+export function swatch(s) {
+  const el = div(s.dash ? 'plot-dot ' + s.dash : 'plot-dot');
+  el.style.color = s.color;
+  return el;
+}
+
 function div(cls, text) {
   const el = document.createElement('div');
   el.className = cls;
@@ -62,7 +81,8 @@ export function timeLabel(t, span) {
 }
 
 // plot draws the series.
-//   series: [{ name, color, values }] with a value (or null) at each step
+//   series: [{ name, color, values }] with a value (or null) at each step;
+//     dash ('dashed', 'dotted') draws its line so, rest draws it under the others
 //   start, step: the first step's time and the time between steps (ms)
 //   format(v): a value for people; mode: 'lines', 'area' or 'stacked'
 //   onZoom(from, to): called with the range dragged across
@@ -124,7 +144,8 @@ export function plot({ series, start, step, count, height = 300, format = String
     label.style.left = fx + '%';
     xAxis.append(label);
   }
-  for (const d of drawn) {
+  // The grey rest goes under the series with colours of their own.
+  for (const d of [...drawn.filter(d => d.s.rest), ...drawn.filter(d => !d.s.rest)]) {
     let path = '';
     let fill = '';
     let run = [];
@@ -148,8 +169,10 @@ export function plot({ series, start, step, count, height = 300, format = String
     };
     d.v.forEach((v, i) => (v == null ? flush() : run.push(i)));
     flush();
-    if (fill) g.append(svg('path', { d: fill, fill: d.s.color, 'fill-opacity': stacked ? '0.45' : '0.12', stroke: 'none' }));
-    g.append(svg('path', { d: path, fill: 'none', stroke: d.s.color, 'stroke-width': '1.5', 'stroke-linejoin': 'round', 'stroke-linecap': 'round', 'vector-effect': 'non-scaling-stroke' }));
+    if (fill) g.append(paint(svg('path', { d: fill, 'fill-opacity': stacked ? '0.45' : '0.12', stroke: 'none' }), 'fill', d.s.color));
+    const line = paint(svg('path', { d: path, fill: 'none', 'stroke-width': '1.5', 'stroke-linejoin': 'round', 'stroke-linecap': 'round', 'vector-effect': 'non-scaling-stroke' }), 'stroke', d.s.color);
+    if (DASHES[d.s.dash]) line.setAttribute('stroke-dasharray', DASHES[d.s.dash]);
+    g.append(line);
   }
 
   const body = div('plot-body');
@@ -189,9 +212,7 @@ export function plot({ series, start, step, count, height = 300, format = String
     tip.replaceChildren(div('plot-tip-time', new Date(start + i * step).toLocaleString()));
     for (const r of rows.slice(0, 12)) {
       const line = div('plot-tip-row');
-      const dot = div('plot-dot');
-      dot.style.background = r.s.color;
-      line.append(dot, div('plot-tip-name', r.s.name), div('plot-tip-value', typeof r.v === 'number' ? format(r.v) : String(r.v)));
+      line.append(swatch(r.s), div('plot-tip-name', r.s.name), div('plot-tip-value', typeof r.v === 'number' ? format(r.v) : String(r.v)));
       tip.append(line);
     }
     if (rows.length > 12) tip.append(div('plot-tip-more', '+' + (rows.length - 12)));
@@ -263,8 +284,8 @@ export function sparkline(values, color, height = 36) {
   v.forEach((x, i) => (x == null ? flush() : run.push(i)));
   flush();
   const g = svg('svg', { viewBox: `0 0 ${W} ${height}`, preserveAspectRatio: 'none', class: 'plot-svg' });
-  g.append(svg('path', { d: area, fill: color || 'currentColor', 'fill-opacity': '0.15', stroke: 'none' }),
-    svg('path', { d: line, fill: 'none', stroke: color || 'currentColor', 'stroke-width': '1.5', 'stroke-linejoin': 'round', 'vector-effect': 'non-scaling-stroke' }));
+  g.append(paint(svg('path', { d: area, 'fill-opacity': '0.15', stroke: 'none' }), 'fill', color || 'currentColor'),
+    paint(svg('path', { d: line, fill: 'none', 'stroke-width': '1.5', 'stroke-linejoin': 'round', 'vector-effect': 'non-scaling-stroke' }), 'stroke', color || 'currentColor'));
   box.append(g);
   return box;
 }
