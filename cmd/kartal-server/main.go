@@ -213,6 +213,15 @@ func run(log *slog.Logger) error {
 			return fmt.Errorf("KARTAL_SECURITY_SCAN_EVERY must be at least 10m, or 0 for never, not %s", securityEvery)
 		}
 	}
+	// The findings of that severity and worse raise alerts; off, none do.
+	securityAlert := strings.ToUpper(config.String("KARTAL_SECURITY_ALERT_SEVERITY", "HIGH"))
+	switch securityAlert {
+	case "CRITICAL", "HIGH", "MEDIUM", "LOW":
+	case "OFF", "NONE":
+		securityAlert = "off"
+	default:
+		return fmt.Errorf("KARTAL_SECURITY_ALERT_SEVERITY must be CRITICAL, HIGH, MEDIUM, LOW or off, not %q", securityAlert)
+	}
 	// The browser asks GitHub and OSV.dev what is newer than what runs;
 	// the server itself asks nothing, as it may not reach the internet.
 	lookups, err := config.Bool("KARTAL_VERSION_LOOKUPS", true)
@@ -261,6 +270,7 @@ func run(log *slog.Logger) error {
 		Silences:          silences,
 		Suppressions:      suppressions,
 		SecurityScanEvery: securityEvery,
+		SecurityAlert:     securityAlert,
 		LogRules:          logRules,
 		SessionTTL:        sessionTTL,
 		Version:           version,

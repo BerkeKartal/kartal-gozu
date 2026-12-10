@@ -283,3 +283,135 @@ func TestSecuritySchedule(t *testing.T) {
 		t.Errorf("alerts of an agent that no longer scans: %q", got)
 	}
 }
+
+// levelsReport has findings of each severity, in the agent's order: the
+// most severe first.
+func levelsReport() string {
+	b, _ := json.Marshal(protocol.SecurityReport{Findings: []protocol.SecurityFinding{
+		{Check: "privileged", Severity: secrets.Critical, Title: "Privileged container", Namespace: "shop", Object: "Deployment/web", Container: "app"},
+		{Check: "privileged", Severity: secrets.Critical, Title: "Privileged container", Namespace: "kube-system", Object: "DaemonSet/kube-proxy",
+			Container: "kube-proxy", System: true},
+		{Check: "secret-in-configmap", Severity: secrets.High, Title: "Password", Namespace: "shop", Object: "ConfigMap/settings",
+			Key: "appsettings.json: Server=db.shop, User Id=shop", Masked: "Dem…(14)", Fingerprint: "0011aabbccdd", Line: 3},
+		{Check: "no-network-policy", Severity: secrets.Medium, Title: "No NetworkPolicy", Namespace: "billing", Object: "Namespace/billing"},
+		{Check: "latest-image", Severity: secrets.Low, Title: "Image without a fixed version", Namespace: "billing", Object: "Deployment/api", Container: "api"},
+	}})
+	return string(b)
+}
+
+func TestSecurityAlertLevels(t *testing.T) {
+	st, s, alerts := newSecurityServer()
+	st.PutSnapshot("demo", scanningAgent, time.Now())
+	answer(st, protocol.Result{OK: true, Output: levelsReport()}, nil)
+	if rec := do(s, "POST", securityPath+"/scan", adminTok, ""); rec.Code != 202 {
+		t.Fatalf("start: %d %s", rec.Code, rec.Body)
+	}
+	waitScan(t, s)
+	// High and worse by default; the cluster's own raise none.
+	web := "warning shop Deployment/web: Privileged container (app)"
+	settings := "warning shop ConfigMap/settings: Secret in a ConfigMap: Password (appsettings.json)"
+	if got := securityAlertsOf(alerts); !slices.Equal(got, []string{settings, web}) {
+		t.Errorf("high: %q", got)
+	}
+	for _, c := range []struct {
+		level string
+		want  []string
+	}{
+		{"CRITICAL", []string{web}},
+		{"MEDIUM", []string{"warning billing Namespace/billing: Namespace without a NetworkPolicy: No NetworkPolicy", settings, web}},
+		{"off", nil},
+		{"", []string{settings, web}},
+	} {
+		s.cfg.SecurityAlert = c.level
+		s.securityAlerts("demo")
+		if got := securityAlertsOf(alerts); !slices.Equal(got, c.want) {
+			t.Errorf("%q: %q", c.level, got)
+		}
+	}
+}
+
+func TestSecurityFilters(t *testing.T) {
+	st, s, _ := newSecurityServer()
+	st.PutSnapshot("demo", scanningAgent, time.Now())
+	answer(st, protocol.Result{OK: true, Output: levelsReport()}, nil)
+	do(s, "POST", securityPath+"/scan", adminTok, "")
+	waitScan(t, s)
+	if rec := do(s, "POST", securityPath+"/suppressions", adminTok, `{"check":"latest-image","namespace":"billing","reason":"pinned by digest"}`); rec.Code != 201 {
+		t.Fatalf("suppress: %d %s", rec.Code, rec.Body)
+	}
+	get := func(query string) (securityView, int) {
+		rec := do(s, "GET", securityPath+query, adminTok, "")
+		var v securityView
+		json.Unmarshal(rec.Body.Bytes(), &v)
+		return v, rec.Code
+	}
+	objects := func(v securityView) string {
+		var out []string
+		for _, f := range v.Findings {
+			out = append(out, f.Object)
+		}
+		return strings.Join(out, " ")
+	}
+	for _, c := range []struct {
+		query, want string
+		omitted     int
+	}{
+		{"", "Deployment/web DaemonSet/kube-proxy ConfigMap/settings Namespace/billing Deployment/api", 0},
+		{"?severity=HIGH", "Deployment/web DaemonSet/kube-proxy ConfigMap/settings", 0},
+		{"?severity=high&system=false", "Deployment/web ConfigMap/settings", 0},
+		{"?namespace=billing", "Namespace/billing Deployment/api", 0},
+		{"?namespace=billing&accepted=false", "Namespace/billing", 0},
+		{"?check=privileged", "Deployment/web DaemonSet/kube-proxy", 0},
+		{"?limit=2", "Deployment/web DaemonSet/kube-proxy", 3},
+		{"?check=nothing-such", "", 0},
+	} {
+		v, code := get(c.query)
+		if code != 200 || objects(v) != c.want || v.Omitted != c.omitted || v.Findings == nil {
+			t.Errorf("%s: %d %q omitted %d", c.query, code, objects(v), v.Omitted)
+		}
+	}
+	for _, q := range []string{"?severity=URGENT", "?limit=0", "?limit=lots", "?limit=5001"} {
+		if _, code := get(q); code != 400 {
+			t.Errorf("%s: %d", q, code)
+		}
+	}
+
+	// An assistant asks the same, by default without the cluster's own and
+	// the accepted; a scan it starts is an admin's too.
+	text, failed := call(t, s, adminTok, "security_findings", map[string]any{"cluster": "demo"})
+	var v securityView
+	if json.Unmarshal([]byte(text), &v); failed || objects(v) != "Deployment/web ConfigMap/settings Namespace/billing" {
+		t.Errorf("tool: %v %s", failed, text)
+	}
+	text, _ = call(t, s, adminTok, "security_findings", map[string]any{"cluster": "demo", "severity": "CRITICAL", "include_system": true, "limit": 1})
+	if json.Unmarshal([]byte(text), &v); objects(v) != "Deployment/web" || v.Omitted != 1 {
+		t.Errorf("tool, critical: %s", text)
+	}
+	if text, failed := call(t, s, adminTok, "security_findings", map[string]any{"cluster": "demo", "check": "nothing-such"}); !failed {
+		t.Errorf("a check that is not one: %s", text)
+	}
+	if text, failed := call(t, s, operatorTok, "security_findings", map[string]any{"cluster": "demo"}); !failed || !strings.Contains(text, "admin") {
+		t.Errorf("an operator saw the findings: %s", text)
+	}
+	answer(st, protocol.Result{OK: true, Output: levelsReport()}, nil)
+	if text, failed := call(t, s, adminTok, "security_scan", map[string]any{"cluster": "demo"}); failed || !strings.Contains(text, `"running":true`) {
+		t.Errorf("scan: %v %s", failed, text)
+	}
+	waitScan(t, s)
+}
+
+// An alert names where a secret is, not the server and user of its
+// connection string, which only the security page shows.
+func TestSecurityWhatTellsNoConnection(t *testing.T) {
+	for key, want := range map[string]string{
+		"AWS_KEY": "Secret in an environment variable: Password (AWS_KEY)",
+		"appsettings.json: Server=db, User Id=shop": "Secret in an environment variable: Password (appsettings.json)",
+		"Server=db, User Id=shop":                   "Secret in an environment variable: Password (app)",
+		"":                                          "Secret in an environment variable: Password (app)",
+	} {
+		f := protocol.SecurityFinding{Check: "secret-in-env", Title: "Password", Container: "app", Key: key}
+		if got := securityWhat(f); got != want {
+			t.Errorf("%q: %q, want %q", key, got, want)
+		}
+	}
+}

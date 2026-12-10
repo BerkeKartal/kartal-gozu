@@ -1,0 +1,230 @@
+package scanner
+
+import (
+	"encoding/json"
+	"regexp"
+	"sort"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/BerkeKartal/kartal-gozu/internal/secrets"
+)
+
+// Trivy looks for secrets in an image's files with rules of its own: keys
+// of clouds and services (AWS, GitHub, Slack and the like), private keys,
+// tokens. What it lacks are the passwords that configuration files hold,
+// those of .NET apps above all: a connection string's Password=, an
+// appsettings.json's "SmtpPassword", a web.config's appSettings and its
+// machineKey. The rules here add them, for any app that keeps such files in
+// its image (Java's application.properties, a .env, YAML too).
+//
+// Trivy reads its secret configuration as YAML, of which JSON is a part, so
+// the rules are written with encoding/json, which quotes their patterns
+// right, rather than by hand.
+
+// secretRule is one of Trivy's custom secret rules. Trivy runs Regex on
+// the files whose path matches Path and that hold one of Keywords (in any
+// case), and masks the SecretGroupName group of each match, or all of it.
+// A match an allow rule's Regex finds in, or in a file its Path matches, is
+// left out.
+type secretRule struct {
+	ID              string      `json:"id"`
+	Category        string      `json:"category"`
+	Title           string      `json:"title"`
+	Severity        string      `json:"severity"`
+	Path            string      `json:"path,omitempty"`
+	Keywords        []string    `json:"keywords"`
+	Regex           string      `json:"regex"`
+	SecretGroupName string      `json:"secret-group-name,omitempty"`
+	AllowRules      []allowRule `json:"allow-rules,omitempty"`
+}
+
+type allowRule struct {
+	ID          string `json:"id"`
+	Description string `json:"description"`
+	Regex       string `json:"regex,omitempty"`
+	Path        string `json:"path,omitempty"`
+}
+
+// secretConfig is the file Trivy is given (--secret-config). Its own rules
+// stay on.
+type secretConfig struct {
+	Rules []secretRule `json:"rules"`
+}
+
+// SecretCategory is the category of the rules Kartal Gözü adds.
+const SecretCategory = "Kartal"
+
+// standIn is how a value that is filled in later starts: ${X}, $(X), $X,
+// #{X}# (Octopus), {{ x }} (templates), __X__ (token replacement), %X%,
+// <your-password>, [X], or what is masked already.
+const standIn = `(?:\$\{|\$\(|\$[A-Za-z_]|#\{|\{\{|__[A-Za-z]|%[A-Za-z_(]|<[A-Za-z]|\[[A-Za-z_]|\*{3,})`
+
+// secretName is what names a secret in a key: DB_PASSWORD, SmtpPwd,
+// ClientSecret, ApiKey, access_key, PrivateKey, SigningKey, AuthToken.
+const secretName = `(?:password|passwd|pwd|secret|api_?key|access_?key|private_?key|signing_?key|token)`
+
+// thirdParty leaves out what packages bring along, their examples and
+// tests most of all, which hold secrets made up on purpose.
+var thirdParty = allowRule{ID: "kartal-third-party", Description: "files of third-party packages",
+	Path: `(?i)(?:^|/)(?:node_modules|bower_components|vendor|site-packages|dist-packages|\.nuget/packages|go/pkg/mod|usr/share/(?:doc|man|locale))/`}
+
+// configFiles are files that configure an app.
+const configFiles = `(?i)(?:\.(?:json|config|xml|ya?ml|ini|env|properties|conf|cfg|toml|txt)|(?:^|/)\.env[^/]*)$`
+
+var secretRules = []secretRule{
+	{
+		ID: "kartal-connection-string-password", Category: SecretCategory, Severity: High,
+		Title: "Password in a connection string",
+		Path:  configFiles, Keywords: []string{"password", "pwd"},
+		// Password=…; or Pwd=…, as ADO.NET, ODBC and JDBC write them.
+		Regex:           `(?i)(?:^|[;"'\s{])(?:password|pwd)\s*=\s*(?P<secret>[^;"'\s<>{}]{3,})`,
+		SecretGroupName: "secret",
+		AllowRules: []allowRule{thirdParty,
+			{ID: "kartal-stand-in", Description: "a value filled in later", Regex: `(?i)(?:password|pwd)\s*=\s*` + standIn}},
+	},
+	{
+		ID: "kartal-json-secret", Category: SecretCategory, Severity: High,
+		Title: "Secret in a JSON configuration",
+		Path:  `(?i)\.json$`, Keywords: []string{"password", "passwd", "pwd", "secret", "key", "token"},
+		// "SmtpPassword": "…", "ClientSecret": "…", "ApiKey": "…", as an
+		// appsettings.json has them.
+		Regex:           `(?i)"(?P<key>[A-Za-z0-9_.:\-]*` + secretName + `[A-Za-z0-9_.:\-]*)"\s*:\s*"(?P<secret>[^"\s]{6,})"`,
+		SecretGroupName: "secret",
+		AllowRules: []allowRule{thirdParty,
+			{ID: "kartal-stand-in", Description: "a value filled in later", Regex: `:\s*"` + standIn},
+			// TokenEndpoint, PasswordHasher, ApiKeyHeader, TokenLifetime:
+			// names of settings about secrets, not secrets.
+			{ID: "kartal-about-a-secret", Description: "a setting about secrets",
+				Regex: `(?i)(?:endpoint|url|uri|path|file|dir|name|type|length|lifetime|expir[a-z]*|timeout|header|format|policy|provider|mode|scheme|` +
+					`issuer|audience|claim|cookie|location|store|validat[a-z]*|requir[a-z]*|enabled|field|param[a-z]*|hash(?:er)?|algorithm|` +
+					`prefix|suffix|regex|pattern|label|placeholder|hint|description|title|text|message|error|id)"\s*:`},
+			// Numbers, durations, booleans, words (as a translation has:
+			// "password": "Parolanız"), addresses without credentials, and
+			// paths.
+			{ID: "kartal-not-a-secret", Description: "a value no secret looks like",
+				Regex: `:\s*"(?:[0-9:.]+|true|false|\p{L}+|(?:https?|wss?)://[^"@]*|/[^"]*|\.\.?/[^"]*|~/[^"]*|[A-Za-z]:\\[^"]*)"`},
+		},
+	},
+	{
+		ID: "kartal-app-setting-secret", Category: SecretCategory, Severity: High,
+		Title: "Secret in an app setting",
+		Path:  `(?i)\.config$`, Keywords: []string{"<add"},
+		// <add key="PaymentApiSecret" value="…" />, as a web.config or an
+		// app.config has them.
+		Regex:           `(?i)<add\s+key\s*=\s*"(?P<key>[^"]*` + secretName + `[^"]*)"\s+value\s*=\s*"(?P<secret>[^"]{4,})"`,
+		SecretGroupName: "secret",
+		AllowRules: []allowRule{thirdParty,
+			{ID: "kartal-stand-in", Description: "a value filled in later", Regex: `(?i)value\s*=\s*"` + standIn}},
+	},
+	{
+		ID: "kartal-machine-key", Category: SecretCategory, Severity: Critical,
+		Title: "ASP.NET machine key",
+		Path:  `(?i)\.config$`, Keywords: []string{"machinekey"},
+		// Who has it can forge the app's sign-in cookies and its view
+		// state, which runs code on the server.
+		Regex:           `(?i)\b(?:validationKey|decryptionKey)\s*=\s*"(?P<secret>[0-9A-F]{32,})"`,
+		SecretGroupName: "secret",
+		AllowRules:      []allowRule{thirdParty},
+	},
+	{
+		ID: "kartal-env-secret", Category: SecretCategory, Severity: High,
+		Title: "Secret in an environment or properties file",
+		Path:  `(?i)(?:(?:^|/)\.env(?:\.[^/]*)?|\.(?:env|properties|ini|conf|cfg|ya?ml|toml))$`,
+		// key always: secretName's words all hold one of these.
+		Keywords: []string{"password", "passwd", "pwd", "secret", "key", "token"},
+		// DB_PASSWORD=…, spring.datasource.password=…, smtp_password: …
+		Regex:           `(?im)^[ \t]*(?:export[ \t]+)?(?P<key>[A-Za-z0-9_.\-]*` + secretName + `[A-Za-z0-9_.\-]*)[ \t]*[=:][ \t]*["']?(?P<secret>[^\s"'#]{4,})`,
+		SecretGroupName: "secret",
+		AllowRules: []allowRule{thirdParty,
+			{ID: "kartal-stand-in", Description: "a value filled in later", Regex: `[=:][ \t]*["']?` + standIn},
+			{ID: "kartal-not-a-secret", Description: "a value no secret looks like",
+				Regex: `[=:][ \t]*["']?(?:[0-9:.]+|true|false|null|none|yes|no)["']?$`}},
+	},
+}
+
+// secretConfigFile is the secret configuration Trivy is given.
+func secretConfigFile() []byte {
+	b, err := json.MarshalIndent(secretConfig{Rules: secretRules}, "", "  ")
+	if err != nil {
+		panic(err) // the rules are fixed
+	}
+	return b
+}
+
+// maxSecrets is how many secrets a report keeps at most.
+const maxSecrets = 1000
+
+// maxMatch is about how long a line a secret was found on is kept.
+const maxMatch = 160
+
+// excerpt cuts a line a secret was found on, which Trivy masked with
+// asterisks, to about limit characters around the first of them.
+func excerpt(line string, limit int) string {
+	line = strings.TrimSpace(line)
+	if utf8.RuneCountInString(line) <= limit {
+		return line
+	}
+	r := []rune(line)
+	at := 0
+	for i, c := range r {
+		if c == '*' {
+			at = i
+			break
+		}
+	}
+	from := max(0, at-limit/3)
+	to := min(len(r), from+limit)
+	from = max(0, to-limit)
+	out := string(r[from:to])
+	if from > 0 {
+		out = "…" + out
+	}
+	if to < len(r) {
+		out += "…"
+	}
+	return out
+}
+
+// shownMatch is the line a secret was found on as a report shows it: cut
+// around the secret, and not at all where anything on it still looks like
+// a secret. Trivy masks every secret its rules find on a line; another one
+// that none of them knows would stay as it is.
+func shownMatch(line string) string {
+	line = excerpt(line, maxMatch)
+	if len(secrets.Find(line, secrets.Options{Context: secrets.Config, Max: 1})) > 0 {
+		return ""
+	}
+	return line
+}
+
+var layerHash = regexp.MustCompile(`\b(?:dir|file):[0-9a-f]{64}`)
+
+// layerStep is the step of an image's build that made a layer, as people
+// wrote it: "COPY … in /app/" rather than Docker's
+// "/bin/sh -c #(nop) COPY dir:f9e0…(64 hex) in /app/ ".
+func layerStep(createdBy string) string {
+	s := strings.TrimSpace(createdBy)
+	switch {
+	case strings.HasPrefix(s, "/bin/sh -c #(nop) "):
+		s = strings.TrimSpace(strings.TrimPrefix(s, "/bin/sh -c #(nop) "))
+	case strings.HasPrefix(s, "/bin/sh -c "):
+		s = "RUN " + strings.TrimPrefix(s, "/bin/sh -c ")
+	}
+	s = strings.TrimSpace(strings.TrimSuffix(layerHash.ReplaceAllString(s, "…"), "# buildkit"))
+	return excerpt(s, 200)
+}
+
+// SortSecrets orders secrets the most severe first, then by file and line.
+func SortSecrets(secrets []Secret) {
+	sort.SliceStable(secrets, func(i, j int) bool {
+		a, b := secrets[i], secrets[j]
+		if ra, rb := Rank(a.Severity), Rank(b.Severity); ra != rb {
+			return ra > rb
+		}
+		if a.Target != b.Target {
+			return a.Target < b.Target
+		}
+		return a.Line < b.Line
+	})
+}

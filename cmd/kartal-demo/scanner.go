@@ -113,6 +113,19 @@ func (d *demoScanner) Scan(ctx context.Context, req scanner.Request) (scanner.Re
 		}
 	}
 	scanner.Sort(rep.Vulnerabilities)
+	// Secrets left in the images' files, as Trivy reports them: masked.
+	rep.SecretsScanned = true
+	if strings.Contains(repo, "billing") || strings.Contains(repo, "storefront") {
+		rep.Secrets = append(rep.Secrets, scanner.Secret{Rule: "kartal-connection-string-password", Category: scanner.SecretCategory, Severity: scanner.High,
+			Title: "Password in a connection string", Target: "/app/appsettings.json", Line: 3,
+			Match: `"Default": "Server=db;Database=shop;User Id=app;Password=****************;"`, Layer: "COPY … in /app/"})
+	}
+	if strings.Contains(repo, "web") && rnd.Intn(2) == 0 {
+		rep.Secrets = append(rep.Secrets, scanner.Secret{Rule: "aws-secret-access-key", Category: "AWS", Severity: scanner.Critical,
+			Title: "AWS Secret Access Key", Target: "/tmp/deploy.env", Line: 1,
+			Match: "AWS_SECRET_ACCESS_KEY=****************************************", Layer: "COPY deploy.env /tmp/deploy.env"})
+	}
+	scanner.SortSecrets(rep.Secrets)
 	sbom, _ := json.Marshal(map[string]any{"bomFormat": "CycloneDX", "specVersion": "1.6", "version": 1,
 		"metadata": map[string]any{"component": map[string]string{"type": "container", "name": repo}}, "components": comps})
 	return scanner.Result{Report: rep, SBOM: sbom}, nil

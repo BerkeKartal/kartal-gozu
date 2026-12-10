@@ -121,6 +121,19 @@ func fakeTrivy(args []string) int {
 		if strings.Contains(image, "broken") {
 			return fatal("image scan error: scan error: unable to inspect the image (" + image + "): GET https://x/v2/: UNAUTHORIZED")
 		}
+		// As Trivy: secret rules it cannot read stop it.
+		if rules := flag("--secret-config"); rules != "" {
+			var cfg struct {
+				Rules []struct {
+					ID    string `json:"id"`
+					Regex string `json:"regex"`
+				} `json:"rules"`
+			}
+			b, err := os.ReadFile(rules)
+			if err != nil || json.Unmarshal(b, &cfg) != nil || len(cfg.Rules) == 0 {
+				return fatal("secret config error: " + rules)
+			}
+		}
 		os.WriteFile(flag("--output"), []byte(sampleReport), 0o644)
 	case args[0] == "convert":
 		if os.Getenv("FAKE_TRIVY_NO_SBOM") != "" {
@@ -133,7 +146,7 @@ func fakeTrivy(args []string) int {
 	return 0
 }
 
-const sampleReport = `{
+var sampleReport = `{
   "SchemaVersion": 2,
   "ArtifactName": "registry.example.org/shop/web@sha256:1111111111111111111111111111111111111111111111111111111111111111",
   "Metadata": {"OS": {"Family": "debian", "Name": "12.5"}},
@@ -153,6 +166,22 @@ const sampleReport = `{
      "Vulnerabilities": [
        {"VulnerabilityID": "CVE-2026-0003", "PkgName": "golang.org/x/net", "InstalledVersion": "v0.20.0", "FixedVersion": "0.23.0", "Severity": "HIGH",
         "CVSS": {"ghsa": {"V3Score": 7.5}}}
+     ]},
+    {"Target": "/app/appsettings.json", "Class": "secret",
+     "Secrets": [
+       {"RuleID": "kartal-json-secret", "Category": "Kartal", "Severity": "HIGH", "Title": "Secret in a JSON configuration", "StartLine": 5, "EndLine": 5,
+        "Code": {"Lines": [{"Number": 5, "Content": "\"Password\": \"***************\""}]},
+        "Match": "il.example.org\", \"Password\": \"***************\", \"TokenLifetime\": ",
+        "Layer": {"Digest": "sha256:aaaa", "DiffID": "sha256:bbbb", "CreatedBy": "COPY dir:f9e021e66d969534416b1f2edff15326799673546a11032277ad37c5ecd23747 in /app/ "}},
+       {"RuleID": "kartal-connection-string-password", "Category": "Kartal", "Severity": "HIGH", "Title": "Password in a connection string", "StartLine": 3,
+        "Match": "Password=*************;Token=ghp_` + strings.Repeat("a1B2", 9) + `",
+        "Layer": {"CreatedBy": "COPY app/ /app/ # buildkit"}}
+     ]},
+    {"Target": "/tmp/deploy.env", "Class": "secret",
+     "Secrets": [
+       {"RuleID": "aws-secret-access-key", "Category": "AWS", "Severity": "CRITICAL", "Title": "AWS Secret Access Key", "StartLine": 1,
+        "Match": "AWS_SECRET_ACCESS_KEY=****************************************",
+        "Layer": {"CreatedBy": "/bin/sh -c #(nop) COPY file:53bfb8d70eb233df2b4342d2dc4473f58d74fc783bc113fe6c64fb4febb4563c in /tmp/deploy.env "}}
      ]}
   ]
 }`
@@ -162,7 +191,7 @@ func TestTrim(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if rep.OS != "debian 12.5" || rep.Packages != 4 {
+	if rep.OS != "debian 12.5" || rep.Packages != 4 || len(rep.Vulnerabilities) != 4 {
 		t.Fatalf("os %q packages %d", rep.OS, rep.Packages)
 	}
 	var ids []string
@@ -185,6 +214,29 @@ func TestTrim(t *testing.T) {
 	}
 	if w := Worst(Summary{Critical: 1, Low: 5}, Summary{High: 2, Low: 1}); w != (Summary{Critical: 1, High: 2, Low: 5}) {
 		t.Fatalf("worst %+v", w)
+	}
+	// Secrets, the worst first, then by file and line; Trim does not know
+	// whether the scan looked for them (Scan does).
+	if len(rep.Secrets) != 3 || rep.SecretsScanned {
+		t.Fatalf("secrets %+v", rep.Secrets)
+	}
+	aws, pw, js := rep.Secrets[0], rep.Secrets[1], rep.Secrets[2]
+	if aws.Rule != "aws-secret-access-key" || aws.Severity != Critical || aws.Target != "/tmp/deploy.env" || aws.Line != 1 ||
+		aws.Layer != "COPY … in /tmp/deploy.env" || !strings.HasPrefix(aws.Match, "AWS_SECRET_ACCESS_KEY=***") {
+		t.Fatalf("aws %+v", aws)
+	}
+	if js.Rule != "kartal-json-secret" || js.Line != 5 || js.Category != SecretCategory || js.Layer != "COPY … in /app/" ||
+		js.Match != `il.example.org", "Password": "***************", "TokenLifetime":` {
+		t.Fatalf("json %+v", js)
+	}
+	// A line with a secret Trivy did not mask is not shown.
+	if pw.Line != 3 || pw.Match != "" || pw.Layer != "COPY app/ /app/" {
+		t.Fatalf("connection string %+v", pw)
+	}
+	for _, s := range rep.Secrets {
+		if strings.Contains(s.Match, "ghp_") {
+			t.Fatalf("a secret is shown: %+v", s)
+		}
 	}
 	if _, err := Trim([]byte("not json")); err == nil {
 		t.Fatal("garbage was read")
@@ -276,10 +328,13 @@ func TestScan(t *testing.T) {
 	if strings.Contains(args, "the-ticket") || scan.Env["TRIVY_PASSWORD"] != "the-ticket" || scan.Env["TRIVY_USERNAME"] != "kartal$scanner" {
 		t.Fatalf("credentials: args %s env %v", args, scan.Env)
 	}
-	for _, want := range []string{"--skip-db-update", "--skip-java-db-update", "--scanners vuln", "--insecure", "--list-all-pkgs"} {
+	for _, want := range []string{"--skip-db-update", "--skip-java-db-update", "--scanners vuln,secret", "--secret-config", "--insecure", "--list-all-pkgs"} {
 		if !strings.Contains(args, want) {
 			t.Fatalf("%s missing from %s", want, args)
 		}
+	}
+	if !res.Report.SecretsScanned || len(res.Report.Secrets) != 3 {
+		t.Fatalf("secrets %v %+v", res.Report.SecretsScanned, res.Report.Secrets)
 	}
 	if scan.Env["TRIVY_OFFLINE_SCAN"] != "true" || scan.Env["TRIVY_SKIP_VERSION_CHECK"] != "true" {
 		t.Fatalf("env %v", scan.Env)

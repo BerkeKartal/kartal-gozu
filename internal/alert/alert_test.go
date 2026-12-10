@@ -730,7 +730,7 @@ func TestSecurityAlerts(t *testing.T) {
 		len(sent[1].Resolved) != 1 || sent[1].Resolved[0].Object != "Deployment/web" {
 		t.Fatalf("sent: %+v", sent)
 	}
-	if s := sent[0].Firing[0].Summary(); s != "Critical security finding shop/Deployment/web: Privileged container (app)" {
+	if s := sent[0].Firing[0].Summary(); s != "Security finding shop/Deployment/web: Privileged container (app)" {
 		t.Errorf("summary %q", s)
 	}
 }

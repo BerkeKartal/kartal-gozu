@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -148,13 +150,26 @@ func (s *Server) suppressedBy(cluster string, f protocol.SecurityFinding, now ti
 	return s.cfg.Suppressions.Covering(cluster, f, now)
 }
 
+// alertRank is the least rank of the findings that raise alerts (as
+// secrets.Rank), or 0 for none.
+func (s *Server) alertRank() int {
+	switch s.cfg.SecurityAlert {
+	case "":
+		return secrets.Rank(secrets.High)
+	case "off":
+		return 0
+	}
+	return secrets.Rank(s.cfg.SecurityAlert)
+}
+
 // securityAlerts raises an alert for each object that the latest scan of a
-// cluster found critically weak, unless the cluster's own (System) or
-// accepted (suppressed).
+// cluster found weak enough (SecurityAlert, high by default), unless the
+// cluster's own (System) or accepted (suppressed).
 func (s *Server) securityAlerts(cluster string) {
 	if s.cfg.Alerts == nil {
 		return
 	}
+	least := s.alertRank()
 	s.security.mu.Lock()
 	var rep *protocol.SecurityReport
 	if st := s.security.of[cluster]; st != nil {
@@ -169,7 +184,7 @@ func (s *Server) securityAlerts(cluster string) {
 	var order []place
 	found := map[place][]string{}
 	for _, f := range rep.Findings {
-		if f.Severity != secrets.Critical || f.System || s.suppressedBy(cluster, f, now) != "" {
+		if least == 0 || secrets.Rank(f.Severity) < least || f.System || s.suppressedBy(cluster, f, now) != "" {
 			continue
 		}
 		p := place{f.Namespace, f.Object}
@@ -196,13 +211,26 @@ func securityWhat(f protocol.SecurityFinding) string {
 	} else if f.Title != "" && f.Title != what {
 		what += ": " + f.Title
 	}
-	switch {
-	case f.Key != "":
-		what += " (" + f.Key + ")"
+	switch key := alertKey(f.Key); {
+	case key != "":
+		what += " (" + key + ")"
 	case f.Container != "":
 		what += " (" + f.Container + ")"
 	}
 	return what
+}
+
+// alertKey is what of a finding's key an alert tells: the name of the
+// variable, or the ConfigMap's key, and not what follows it of a connection
+// string ("appsettings.json: Server=db, User Id=shop"), its server and user:
+// alerts go to everyone who may see the namespace, and to the channels,
+// while the findings are for the admins of the cluster alone.
+func alertKey(k string) string {
+	name, _, _ := strings.Cut(k, ": ")
+	if strings.ContainsAny(name, "=,; ") {
+		return ""
+	}
+	return name
 }
 
 // scheduleSecurity starts the scans that are due: of each cluster whose
@@ -262,12 +290,14 @@ type securityView struct {
 	ScannedBy        string     `json:"scannedBy,omitempty"`
 	ScannedScheduled bool       `json:"scannedScheduled,omitempty"`
 	// Every is how often the server scans by itself, in seconds; 0 never.
-	Every     int64             `json:"every"`
-	Findings  []securityFinding `json:"findings"`
-	Looked    map[string]int    `json:"looked,omitempty"`
-	Skipped   []string          `json:"skipped,omitempty"`
-	Truncated bool              `json:"truncated,omitempty"`
-	Millis    int64             `json:"millis,omitempty"`
+	Every    int64             `json:"every"`
+	Findings []securityFinding `json:"findings"`
+	// Omitted counts the findings a query's limit left out.
+	Omitted   int            `json:"omitted,omitempty"`
+	Looked    map[string]int `json:"looked,omitempty"`
+	Skipped   []string       `json:"skipped,omitempty"`
+	Truncated bool           `json:"truncated,omitempty"`
+	Millis    int64          `json:"millis,omitempty"`
 	// Suppressions are the cluster's in force; Where says where they are
 	// kept (empty: in memory, until a restart).
 	Suppressions []settings.Suppression `json:"suppressions"`
@@ -318,12 +348,61 @@ func (s *Server) securityOf(cluster string, brief bool) (securityView, bool) {
 }
 
 func (s *Server) securityView(w http.ResponseWriter, r *http.Request) {
-	v, ok := s.securityOf(r.PathValue("cluster"), r.URL.Query().Get("brief") == "true")
+	q := r.URL.Query()
+	v, ok := s.securityOf(r.PathValue("cluster"), q.Get("brief") == "true")
 	if !ok {
 		writeError(w, http.StatusNotFound, store.ErrUnknownCluster.Error())
 		return
 	}
+	if err := narrowFindings(&v, q); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	writeJSON(w, http.StatusOK, v)
+}
+
+// maxFindingsLimit is the most findings ?limit= may ask for.
+const maxFindingsLimit = 5000
+
+// narrowFindings keeps the findings a query asks for, for who asks in
+// words (an assistant) rather than on the page, which narrows them itself:
+// ?severity=HIGH those of it and worse, ?check= and ?namespace= those of
+// one, ?system=false not the cluster's own, ?accepted=false not those
+// accepted, and ?limit= the first so many, the most severe, counting the
+// rest in Omitted.
+func narrowFindings(v *securityView, q url.Values) error {
+	least := 0
+	if sev := q.Get("severity"); sev != "" {
+		if least = secrets.Rank(sev); least == 0 {
+			return fmt.Errorf("severity must be CRITICAL, HIGH, MEDIUM or LOW, not %q", sev)
+		}
+	}
+	limit := 0
+	if l := q.Get("limit"); l != "" {
+		n, err := strconv.Atoi(l)
+		if err != nil || n < 1 || n > maxFindingsLimit {
+			return fmt.Errorf("limit must be a number from 1 to %d, not %q", maxFindingsLimit, l)
+		}
+		limit = n
+	}
+	check, ns := q.Get("check"), q.Get("namespace")
+	noSystem, noAccepted := q.Get("system") == "false", q.Get("accepted") == "false"
+	if least == 0 && check == "" && ns == "" && !noSystem && !noAccepted && limit == 0 {
+		return nil
+	}
+	kept := v.Findings[:0:0]
+	for _, f := range v.Findings {
+		if secrets.Rank(f.Severity) < least || (check != "" && f.Check != check) || (ns != "" && f.Namespace != ns) ||
+			(noSystem && f.System) || (noAccepted && f.Suppressed != "") {
+			continue
+		}
+		kept = append(kept, f)
+	}
+	if limit > 0 && len(kept) > limit {
+		v.Omitted, kept = len(kept)-limit, kept[:limit]
+	}
+	v.Findings = kept
+	return nil
 }
 
 func (s *Server) securityStart(w http.ResponseWriter, r *http.Request) {

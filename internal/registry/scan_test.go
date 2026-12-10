@@ -75,10 +75,21 @@ func (f *fakeScanner) Scan(ctx context.Context, req scanner.Request) (scanner.Re
 		{ID: "CVE-2026-0001", Package: "openssl", Installed: "3.0.11", Fixed: "3.0.13", Severity: scanner.Critical, Score: 9.8},
 		{ID: "CVE-2026-0002", Package: "zlib", Installed: "1.2.13", Severity: scanner.Low},
 	}
-	if strings.HasSuffix(repo, "clean") {
-		vulns = []scanner.Vulnerability{}
+	// Secrets in its files, which the scanner of infra's images does not
+	// look for (as one of before).
+	found := []scanner.Secret{
+		{Rule: "aws-secret-access-key", Severity: scanner.Critical, Title: "AWS Secret Access Key", Target: "/app/.env", Line: 2, Match: "AWS_SECRET_ACCESS_KEY=****"},
+		{Rule: "kartal-connection-string-password", Severity: scanner.High, Title: "Password in a connection string", Target: "/app/appsettings.json", Line: 3},
 	}
-	return scanner.Result{Report: scanner.Report{Scanner: "Fake 1.0", DB: &fakeDB, OS: "debian 12.5", Packages: 3, Vulnerabilities: vulns},
+	if strings.HasSuffix(repo, "clean") {
+		vulns, found = []scanner.Vulnerability{}, nil
+	}
+	looked := !strings.HasPrefix(repo, "infra/")
+	if !looked {
+		found = nil
+	}
+	return scanner.Result{Report: scanner.Report{Scanner: "Fake 1.0", DB: &fakeDB, OS: "debian 12.5", Packages: 3, Vulnerabilities: vulns,
+		SecretsScanned: looked, Secrets: found},
 		SBOM: json.RawMessage(`{"bomFormat":"CycloneDX","specVersion":"1.6","components":[]}`)}, nil
 }
 
@@ -151,7 +162,8 @@ func TestScanOnPush(t *testing.T) {
 	d, _ := e.pushImage("shop/web", "1.0", ci, "amd64")
 	sc := e.scanned(d)
 	if sc.Status != meta.ScanDone || sc.Summary == nil || sc.Summary.Critical != 1 || sc.Summary.Low != 1 || sc.Summary.Fixable != 1 ||
-		sc.Scanner != "Fake 1.0" || sc.DB == nil || sc.OS != "debian 12.5" || sc.Packages != 3 || sc.By != "ci" || sc.Scanned == nil {
+		sc.Scanner != "Fake 1.0" || sc.DB == nil || sc.OS != "debian 12.5" || sc.Packages != 3 || sc.By != "ci" || sc.Scanned == nil ||
+		sc.Secrets == nil || *sc.Secrets != 2 {
 		t.Fatalf("scan %+v", sc)
 	}
 	reqs := f.requests()
@@ -178,8 +190,16 @@ func TestScanOnPush(t *testing.T) {
 	}
 	var vv VulnerabilityView
 	if a := e.do("GET", "/admin/v1/vulnerabilities?repo=shop/web&digest="+d, "admin-secret", nil); a.code != 200 || json.Unmarshal(a.body, &vv) != nil ||
-		vv.Report == nil || len(vv.Report.Vulnerabilities) != 2 || !vv.SBOM || vv.Scan.Status != meta.ScanDone {
+		vv.Report == nil || len(vv.Report.Vulnerabilities) != 2 || !vv.SBOM || vv.Scan.Status != meta.ScanDone || len(vv.Report.Secrets) != 2 ||
+		vv.Scan.Secrets == nil || *vv.Scan.Secrets != 2 {
 		t.Fatalf("vulnerabilities: %d %s", a.code, a.body)
+	}
+	// Who asks for the worst gets the worst secrets too.
+	vv = VulnerabilityView{}
+	if a := e.do("GET", "/admin/v1/vulnerabilities?repo=shop/web&digest="+d+"&severity=CRITICAL", "admin-secret", nil); a.code != 200 ||
+		json.Unmarshal(a.body, &vv) != nil || len(vv.Report.Vulnerabilities) != 1 || len(vv.Report.Secrets) != 1 ||
+		vv.Report.Secrets[0].Rule != "aws-secret-access-key" {
+		t.Fatalf("critical: %d %s", a.code, a.body)
 	}
 	if a := e.do("GET", "/admin/v1/sbom?repo=shop/web&digest="+d, "admin-secret", nil); a.code != 200 || !strings.Contains(string(a.body), "CycloneDX") ||
 		a.h.Get("Content-Type") != "application/vnd.cyclonedx+json" {
@@ -212,7 +232,7 @@ func TestScanOnPush(t *testing.T) {
 		!strings.Contains(string(a.body), other) {
 		t.Fatalf("scan: %d %s", a.code, a.body)
 	}
-	if sc := e.scanned(other); sc.Status != meta.ScanDone || sc.Repo != "infra/db" {
+	if sc := e.scanned(other); sc.Status != meta.ScanDone || sc.Repo != "infra/db" || sc.Secrets != nil {
 		t.Errorf("asked for: %+v", sc)
 	}
 	// What is not there is said so.
@@ -342,7 +362,8 @@ func TestScanIndex(t *testing.T) {
 	e.scanned(arm)
 	var d ArtifactDetail
 	if a := e.do("GET", "/admin/v1/artifact?repo=shop/web&ref=1.0", "admin-secret", nil); json.Unmarshal(a.body, &d) != nil || d.Scan == nil ||
-		d.Scan.Status != meta.ScanDone || d.Scan.Images != 2 || d.Scan.Done != 2 || d.Scan.Summary.Critical != 1 || len(d.Children) != 2 ||
+		d.Scan.Status != meta.ScanDone || d.Scan.Images != 2 || d.Scan.Done != 2 || d.Scan.Summary.Critical != 1 ||
+		d.Scan.Secrets == nil || *d.Scan.Secrets != 2 || len(d.Children) != 2 ||
 		d.Children[0].Scan == nil || d.Children[0].Scan.Status != meta.ScanDone {
 		t.Fatalf("index view: %s", a.body)
 	}
@@ -391,6 +412,7 @@ func TestScanAll(t *testing.T) {
 	var rep ScanReport
 	json.Unmarshal(j.Report, &rep)
 	if j.Status != meta.JobDone || rep.Images != 3 || rep.Scanned != 2 || rep.Failed != 1 || rep.Critical != 1 || rep.High != 0 ||
+		rep.Secrets != 1 || !strings.HasSuffix(rep.String(), ", 1 with secrets") ||
 		rep.Scanner != "Fake 1.0" || len(rep.Failures) != 1 || rep.Failures[0].Digest != broken || !strings.Contains(j.Alarm, "1 of 3 images") {
 		t.Fatalf("job %+v report %+v", j, rep)
 	}

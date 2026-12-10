@@ -1,12 +1,14 @@
 // Command kartal-scanner scans the registry's images for known
-// vulnerabilities with Trivy, which runs next to it in the same container
-// (see Dockerfile.scanner). The registry calls its API (KARTAL_SCANNER_LISTEN,
-// :8090) with a secret both share (KARTAL_SCANNER_SECRET or _FILE), and gives
-// it short-lived credentials to pull each image with.
+// vulnerabilities, and for secrets left in their files, with Trivy, which
+// runs next to it in the same container (see Dockerfile.scanner). The
+// registry calls its API (KARTAL_SCANNER_LISTEN, :8090) with a secret both
+// share (KARTAL_SCANNER_SECRET or _FILE), and gives it short-lived
+// credentials to pull each image with.
 //
 // Trivy's vulnerability databases come from Trivy's own repositories, or
 // from a mirror (KARTAL_SCANNER_DB_REPOSITORY, KARTAL_SCANNER_JAVA_DB_REPOSITORY)
 // such as one the registry keeps where the internet is out of reach.
+// KARTAL_SCANNER_SECRETS=false has it look for vulnerabilities alone.
 package main
 
 import (
@@ -57,6 +59,10 @@ func run(log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
+	secrets, err := config.Bool("KARTAL_SCANNER_SECRETS", true)
+	if err != nil {
+		return err
+	}
 	svc := scanner.New(scanner.Config{
 		Trivy:            config.String("KARTAL_SCANNER_TRIVY", "trivy"),
 		CacheDir:         config.String("KARTAL_SCANNER_CACHE_DIR", "/var/cache/trivy"),
@@ -66,6 +72,7 @@ func run(log *slog.Logger) error {
 		DBRepository:     config.String("KARTAL_SCANNER_DB_REPOSITORY", ""),
 		JavaDBRepository: config.String("KARTAL_SCANNER_JAVA_DB_REPOSITORY", ""),
 		Offline:          offline,
+		NoSecrets:        !secrets,
 		Log:              log,
 	})
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -100,7 +107,7 @@ func run(log *slog.Logger) error {
 	}
 	errc := make(chan error, 1)
 	go func() { errc <- srv.ListenAndServe() }()
-	log.Info("kartal-scanner started", "version", version, "trivy", st.Scanner, "listen", srv.Addr, "workers", int(workers))
+	log.Info("kartal-scanner started", "version", version, "trivy", st.Scanner, "listen", srv.Addr, "workers", int(workers), "secrets", secrets)
 	select {
 	case err := <-errc:
 		if !errors.Is(err, http.ErrServerClosed) {

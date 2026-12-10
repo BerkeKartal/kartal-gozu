@@ -151,6 +151,9 @@ type Scan struct {
 	OS       string           `json:"os,omitempty"`
 	Packages int              `json:"packages,omitempty"`
 	Error    string           `json:"error,omitempty"`
+	// Secrets is how many secrets the scan found in the image's files,
+	// nil when it did not look for them.
+	Secrets *int `json:"secrets,omitempty"`
 }
 
 // A scan's states: waiting its turn, under way, and ended.

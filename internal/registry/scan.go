@@ -357,6 +357,11 @@ func (s *Server) scanOne(ctx context.Context, digest string) {
 	sum := scanner.Summarize(res.Report.Vulnerabilities)
 	sc.Status, sc.Error, sc.Scanned, sc.Summary = meta.ScanDone, "", &end, &sum
 	sc.Scanner, sc.DB, sc.OS, sc.Packages = res.Report.Scanner, res.Report.DB, res.Report.OS, res.Report.Packages
+	sc.Secrets = nil
+	if res.Report.SecretsScanned {
+		n := len(res.Report.Secrets) + res.Report.SecretsOmitted
+		sc.Secrets = &n
+	}
 	if err := s.cfg.DB.PutScan(sc); err != nil {
 		s.cfg.Log.Warn("registry: recording a scan", "digest", digest, "err", err)
 	}
@@ -541,6 +546,9 @@ type ScanView struct {
 	Done   int `json:"done,omitempty"`
 	// Blocked counts the vulnerabilities its project refuses pulls for.
 	Blocked int `json:"blocked,omitempty"`
+	// Secrets is how many secrets were found in its files (the most of an
+	// index's images), nil when no scan looked for them.
+	Secrets *int `json:"secrets,omitempty"`
 }
 
 func viewOf(sc meta.Scan, ok bool) ScanView {
@@ -548,7 +556,7 @@ func viewOf(sc meta.Scan, ok bool) ScanView {
 		return ScanView{Status: "none"}
 	}
 	return ScanView{Status: sc.Status, Summary: sc.Summary, Scanned: sc.Scanned, Scanner: sc.Scanner, DB: sc.DB, OS: sc.OS,
-		Packages: sc.Packages, Error: sc.Error}
+		Packages: sc.Packages, Error: sc.Error, Secrets: sc.Secrets}
 }
 
 // scanView is an artifact's ScanView: nil for what is not scanned, or for
@@ -588,6 +596,10 @@ func (s *Server) scanView(a meta.Artifact, byDigest map[string]meta.Artifact) *S
 			if v.Error != "" {
 				out.Error = v.Error
 			}
+			if v.Secrets != nil && (out.Secrets == nil || *v.Secrets > *out.Secrets) {
+				n := *v.Secrets
+				out.Secrets = &n
+			}
 		}
 		if len(sums) > 0 {
 			w := scanner.Worst(sums...)
@@ -625,12 +637,14 @@ type ScanReport struct {
 	DB      *time.Time `json:"db,omitempty"`
 	DBError string     `json:"dbError,omitempty"`
 	// Images were scanned, of which Failed failed; Critical and High are
-	// how many have such a vulnerability.
+	// how many have such a vulnerability, Secrets how many have secrets in
+	// their files.
 	Images   int        `json:"images"`
 	Scanned  int        `json:"scanned"`
 	Failed   int        `json:"failed"`
 	Critical int        `json:"critical"`
 	High     int        `json:"high"`
+	Secrets  int        `json:"secrets,omitempty"`
 	Failures []ScanItem `json:"failures,omitempty"`
 }
 
@@ -646,6 +660,9 @@ const maxFailures = 50
 
 func (r ScanReport) String() string {
 	s := fmt.Sprintf("%d images scanned, %d failed; %d with critical and %d with high vulnerabilities", r.Scanned, r.Failed, r.Critical, r.High)
+	if r.Secrets > 0 {
+		s += fmt.Sprintf(", %d with secrets", r.Secrets)
+	}
 	if r.DBError != "" {
 		s += "; the vulnerability DB was not updated"
 	}
@@ -726,6 +743,9 @@ func (s *Server) ScanAll(ctx context.Context, by string, progress func(meta.JobP
 			}
 			if sc.Summary != nil && sc.Summary.High > 0 {
 				rep.High++
+			}
+			if sc.Secrets != nil && *sc.Secrets > 0 {
+				rep.Secrets++
 			}
 		case meta.ScanFailed:
 			rep.Failed++

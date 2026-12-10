@@ -450,7 +450,7 @@ const STRINGS = {
     'alert.RegistryJobFailed': 'Image registry job failed', 'alert.RegistryDamaged': 'Image registry blobs damaged',
     'alert.RegistryQuota': 'Image registry project near its quota',
     'alert.RegistryVulnerableRunning': 'Vulnerable image running', 'alert.RegistryStoreFull': 'Image registry blob store filling up',
-    'alert.RegistryStoreProblem': 'Image registry blob store not answering', 'alert.SecurityFinding': 'Critical security finding',
+    'alert.RegistryStoreProblem': 'Image registry blob store not answering', 'alert.SecurityFinding': 'Security finding',
     updates: 'Updates & security',
     updHint: 'What runs, and what is newer. Your browser asks GitHub and OSV.dev, the open source vulnerability database, itself: the server may have no way out to the internet. Only the repository’s name and the version numbers are sent.',
     updOff: 'Looking up what is newer is turned off on this server (KARTAL_VERSION_LOOKUPS=false): the versions are only compared with each other.',
@@ -874,6 +874,18 @@ const STRINGS = {
     'reg.vulnCount': '{0} of {1}', 'reg.noFix': 'no fix yet', 'reg.vulnMore': '{0} more; narrow the list to see them',
     'reg.packages': '{0} packages', 'reg.dbOf': 'vulnerability DB from {0} ago', 'reg.scannedAgo': 'scanned {0} ago',
     'reg.fixableOnly': 'only those with a fix', 'reg.noVulns': 'The scan found no known vulnerabilities.',
+    'reg.secrets': 'Secrets in its files', 'reg.noSecrets': 'The scan found no secrets in the image’s files.',
+    'reg.secretsNotScanned': 'This scan did not look for secrets in the image’s files; a scan with a newer scanner does.',
+    'reg.secretsHint': 'Found: {0}. Whoever may pull the image can read them, even those a later step of the build deleted: change them, and give them to the app from a Secret or a vault instead. The values are masked.',
+    'reg.secretsChipHelp': '{0} secrets in the image’s files', 'reg.scanSecrets': '{0} with secrets',
+    'reg.matchHidden': 'not shown: something else on the line looks like a secret',
+    'reg.secretsOmitted': 'The {0} most severe are listed; {1} more were left out of the report.',
+    'reg.col.secret': 'Secret', 'reg.col.file': 'File', 'reg.col.found': 'Found',
+    'reg.secretRule.kartal-connection-string-password': 'Password in a connection string',
+    'reg.secretRule.kartal-json-secret': 'Secret in a JSON configuration (appsettings.json)',
+    'reg.secretRule.kartal-app-setting-secret': 'Secret in an app setting (web.config)',
+    'reg.secretRule.kartal-machine-key': 'ASP.NET machine key',
+    'reg.secretRule.kartal-env-secret': 'Secret in an environment or properties file',
     'reg.scanner': 'Vulnerability scanner', 'reg.dbBuilt': 'built {0} ago', 'reg.dbFetched': 'fetched {0} ago', 'reg.noDB': 'not fetched yet',
     'reg.scannerProblem': 'The scanner could not be asked: {0}', 'reg.dbUpdating': 'The databases are being updated; scans wait meanwhile.',
     'reg.dbUpdateFailed': 'The last update of the databases failed: {0}', 'reg.scannerVersion': 'Scanner',
@@ -885,7 +897,7 @@ const STRINGS = {
     'reg.dbNotUpdated': 'the vulnerability DB was not updated', 'reg.dbNotUpdatedWhy': 'The vulnerability DB was not updated, so the old one was used: {0}',
     'reg.scanAll': 'Scan every image', 'reg.scanAllConfirm': 'Update the scanner’s databases and scan every image of the registry again? It runs in the background, a few images at a time.',
     'reg.scanAlarm': '{0} of {1} images could not be scanned', 'reg.job.scan': 'Vulnerability scan',
-    'reg.scanOnPushHelp': 'Scan each image pushed or copied here for known vulnerabilities',
+    'reg.scanOnPushHelp': 'Scan each image pushed or copied here for known vulnerabilities, and for secrets in its files',
     'reg.scansOnPush': '🔍 Images pushed here are scanned for vulnerabilities.',
     'reg.action.scanner-db': 'scanner databases updated',
     'reg.trivyTemplate': 'Mirror Trivy’s databases',
@@ -932,7 +944,7 @@ const STRINGS = {
     'reg.unallowedHelp': 'Its critical vulnerabilities that its project does not allow: each such image that runs is an alert.',
     'reg.runningHint': 'The registry’s images that pods run, where you may look, with what their last scan found, the worst first.',
     'reg.noScannerRunning': 'The registry has no vulnerability scanner, so no image here was scanned.',
-    'reg.noRunning': 'No pod you may see runs an image of the registry.', 'reg.onlyVulnerable': 'only those with critical or high vulnerabilities',
+    'reg.noRunning': 'No pod you may see runs an image of the registry.', 'reg.onlyVulnerable': 'only those with critical or high vulnerabilities, or secrets',
     'reg.runningNote': 'A pod’s image is matched by the digest it was pulled by; by its tag only on this registry’s host, before it has one.',
     'reg.blockSeverity': 'Refuse pulls of images with vulnerabilities of', 'reg.blockNone': 'no severity: let every image be pulled',
     'reg.blockHelp': 'An image with a vulnerability of this severity or worse that the allowlist does not name cannot be pulled (images not scanned yet can). Careful: this stops the clusters pulling it too.',
@@ -1373,7 +1385,7 @@ const STRINGS = {
     'alert.RegistryJobFailed': 'İmaj deposu görevi başarısız', 'alert.RegistryDamaged': 'İmaj deposunda bozuk blob’lar',
     'alert.RegistryQuota': 'İmaj deposu projesi kotasına yakın',
     'alert.RegistryVulnerableRunning': 'Zafiyetli imaj çalışıyor', 'alert.RegistryStoreFull': 'İmaj deposunun blob store’u doluyor',
-    'alert.RegistryStoreProblem': 'İmaj deposunun blob store’u yanıt vermiyor', 'alert.SecurityFinding': 'Kritik güvenlik bulgusu',
+    'alert.RegistryStoreProblem': 'İmaj deposunun blob store’u yanıt vermiyor', 'alert.SecurityFinding': 'Güvenlik bulgusu',
     updates: 'Güncellemeler ve güvenlik',
     updHint: 'Çalışan sürümler ve daha yenileri. GitHub’a ve açık kaynak zafiyet veritabanı OSV.dev’e tarayıcınız kendisi sorar, çünkü sunucunun internete çıkışı olmayabilir. Yalnızca deponun adı ve sürüm numaraları gönderilir.',
     updOff: 'Bu sunucuda yeni sürüm sorgusu kapalı (KARTAL_VERSION_LOOKUPS=false): sürümler yalnızca birbiriyle karşılaştırılıyor.',
@@ -1797,6 +1809,18 @@ const STRINGS = {
     'reg.vulnCount': '{1} içinden {0}', 'reg.noFix': 'henüz düzeltme yok', 'reg.vulnMore': '{0} tane daha; görmek için listeyi daraltın',
     'reg.packages': '{0} paket', 'reg.dbOf': '{0} önceki zafiyet DB’si', 'reg.scannedAgo': '{0} önce tarandı',
     'reg.fixableOnly': 'yalnızca düzeltmesi olanlar', 'reg.noVulns': 'Tarama bilinen bir zafiyet bulmadı.',
+    'reg.secrets': 'Dosyalarındaki gizli bilgiler', 'reg.noSecrets': 'Tarama imajın dosyalarında gizli bilgi bulmadı.',
+    'reg.secretsNotScanned': 'Bu tarama imajın dosyalarında gizli bilgi aramadı; daha yeni bir tarayıcıyla yapılan tarama arar.',
+    'reg.secretsHint': '{0} gizli bilgi bulundu. İmajı çekebilen herkes bunları okuyabilir, derlemenin sonraki bir adımında silinmiş olsalar bile: değiştirin ve uygulamaya bunun yerine bir Secret ya da kasadan verin. Değerler maskelidir.',
+    'reg.secretsChipHelp': 'İmajın dosyalarında {0} gizli bilgi', 'reg.scanSecrets': '{0} tanesinde gizli bilgi',
+    'reg.matchHidden': 'gösterilmiyor: satırda başka bir gizli bilgi de var gibi',
+    'reg.secretsOmitted': 'En önemli {0} tanesi listeleniyor; {1} tanesi daha rapora alınmadı.',
+    'reg.col.secret': 'Gizli bilgi', 'reg.col.file': 'Dosya', 'reg.col.found': 'Bulunan',
+    'reg.secretRule.kartal-connection-string-password': 'Bağlantı cümlesinde şifre',
+    'reg.secretRule.kartal-json-secret': 'JSON yapılandırmasında gizli bilgi (appsettings.json)',
+    'reg.secretRule.kartal-app-setting-secret': 'Uygulama ayarında gizli bilgi (web.config)',
+    'reg.secretRule.kartal-machine-key': 'ASP.NET machine key',
+    'reg.secretRule.kartal-env-secret': 'Ortam ya da properties dosyasında gizli bilgi',
     'reg.scanner': 'Zafiyet tarayıcısı', 'reg.dbBuilt': '{0} önce oluşturuldu', 'reg.dbFetched': '{0} önce indirildi', 'reg.noDB': 'henüz indirilmedi',
     'reg.scannerProblem': 'Tarayıcıya ulaşılamadı: {0}', 'reg.dbUpdating': 'Veritabanları güncelleniyor; taramalar bu sırada bekliyor.',
     'reg.dbUpdateFailed': 'Veritabanlarının son güncellemesi başarısız oldu: {0}', 'reg.scannerVersion': 'Tarayıcı',
@@ -1808,7 +1832,7 @@ const STRINGS = {
     'reg.dbNotUpdated': 'zafiyet DB’si güncellenemedi', 'reg.dbNotUpdatedWhy': 'Zafiyet DB’si güncellenemedi, eskisi kullanıldı: {0}',
     'reg.scanAll': 'Tüm imajları tara', 'reg.scanAllConfirm': 'Tarayıcının veritabanları güncellensin ve deponun tüm imajları yeniden taransın mı? Arka planda, birkaç imaj birden taranır.',
     'reg.scanAlarm': '{1} imajdan {0} tanesi taranamadı', 'reg.job.scan': 'Zafiyet taraması',
-    'reg.scanOnPushHelp': 'Buraya push edilen ya da kopyalanan her imaj bilinen zafiyetler için taransın',
+    'reg.scanOnPushHelp': 'Buraya push edilen ya da kopyalanan her imaj bilinen zafiyetler ve dosyalarındaki gizli bilgiler için taransın',
     'reg.scansOnPush': '🔍 Buraya push edilen imajlar zafiyetler için taranıyor.',
     'reg.action.scanner-db': 'tarayıcı veritabanları güncellendi',
     'reg.trivyTemplate': 'Trivy veritabanlarını aynala',
@@ -1855,7 +1879,7 @@ const STRINGS = {
     'reg.unallowedHelp': 'Projesinin izin vermediği kritik zafiyetleri: böyle her çalışan imaj bir uyarıdır.',
     'reg.runningHint': 'Pod’ların çalıştırdığı, deponun imajları (görebildiğiniz yerlerde) ve son taramalarının bulduğu, en kötüsü önce.',
     'reg.noScannerRunning': 'Deponun zafiyet tarayıcısı yok; buradaki imajların hiçbiri taranmadı.',
-    'reg.noRunning': 'Görebildiğiniz hiçbir pod deponun bir imajını çalıştırmıyor.', 'reg.onlyVulnerable': 'yalnızca kritik ya da yüksek zafiyeti olanlar',
+    'reg.noRunning': 'Görebildiğiniz hiçbir pod deponun bir imajını çalıştırmıyor.', 'reg.onlyVulnerable': 'yalnızca kritik ya da yüksek zafiyeti, ya da gizli bilgisi olanlar',
     'reg.runningNote': 'Bir pod’un imajı çekildiği digest’le eşleşir; etiketiyle yalnızca bu deponun adresindeyse ve henüz digest’i yoksa.',
     'reg.blockSeverity': 'Şu zafiyeti olan imajların pull’u reddedilsin', 'reg.blockNone': 'hiçbiri: her imaj pull edilebilsin',
     'reg.blockHelp': 'Bu önemde ya da daha ağır, izin listesinde olmayan bir zafiyeti olan imaj pull edilemez (henüz taranmamış imajlar edilebilir). Dikkat: cluster’lar da onu çekemez.',
@@ -6024,6 +6048,27 @@ async function secUnaccept(x) {
   if (state.view === 'security') refresh();
 }
 
+// secCSV downloads the findings the filters leave, all of them, as a table
+// to hand on: secrets only masked, as on the page. A cell that starts as a
+// formula would in a spreadsheet starts with an apostrophe instead.
+function secCSV(data, rows, accepted) {
+  const cell = v => {
+    let s = v == null ? '' : String(v);
+    if (/^[=+\-@\t\r]/.test(s)) s = "'" + s;
+    return /[",\n\r;]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+  };
+  const cols = ['severity', 'check', 'finding', 'namespace', 'object', 'container', 'key', 'masked', 'fingerprint', 'line', 'excerpt', 'detail',
+    'system', 'windows', 'accepted', 'acceptedBy'];
+  const lines = [cols.join(',')];
+  for (const f of rows) {
+    const x = f.suppressed ? accepted.get(f.suppressed) : null;
+    lines.push([f.severity, f.check, secTitle(f), f.namespace, f.object, f.container, f.key, f.masked, f.fingerprint, f.line || '', f.excerpt,
+      f.detail, f.system ? 'yes' : '', f.windows ? 'yes' : '', x ? x.reason : f.suppressed ? 'yes' : '', x ? x.by : ''].map(cell).join(','));
+  }
+  const day = new Date().toISOString().slice(0, 10);
+  download('﻿' + lines.join('\r\n') + '\r\n', 'kartal-security-' + data.cluster + '-' + day + '.csv');
+}
+
 function renderSecurity(data) {
   secWatch(data);
   if (secUI.cluster !== data.cluster) Object.assign(secUI, { cluster: data.cluster, check: '' });
@@ -6056,7 +6101,8 @@ function renderSecurity(data) {
           [h('span', { class: 'dot ' + secKind(s) }), t('sev.' + s) + ' ' + (counts[s] || 0)], secUI.sev === s, () => { secUI.sev = secUI.sev === s ? '' : s; })),
         h('span', { class: 'grow' }),
         toggle(t('secShowSystem'), secUI.system, () => { secUI.system = !secUI.system; }, t('secShowSystemHelp')),
-        toggle(t('secShowAccepted'), secUI.accepted, () => { secUI.accepted = !secUI.accepted; })),
+        toggle(t('secShowAccepted'), secUI.accepted, () => { secUI.accepted = !secUI.accepted; }),
+        rows.length ? button(t('exCSV'), () => secCSV(data, rows, accepted)) : null),
       shown.length ? h('div', { class: 'table-wrap' }, h('table', { class: 'flat' },
         h('thead', null, h('tr', null, ['severity', 'where', 'finding'].map(k => h('th', null, t('sec.col.' + k))), h('th'))),
         h('tbody', null, shown.map(f => secFindingRow(f, accepted)))))

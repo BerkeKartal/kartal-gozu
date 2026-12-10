@@ -89,8 +89,11 @@ type Config struct {
 	// Suppressions, when set, are the findings of security scans that
 	// admins accepted; SecurityScanEvery is how often the server scans
 	// each cluster whose agent runs scans (0: only when an admin asks).
+	// SecurityAlert is the least severity of the findings that raise
+	// alerts: CRITICAL, HIGH (when empty), MEDIUM or LOW, or "off".
 	Suppressions      *suppress.Manager
 	SecurityScanEvery time.Duration
+	SecurityAlert     string
 	// LogRules, when set, count the log lines that match admins' queries.
 	LogRules *logwatch.Monitor
 	// Login, when set, lets people sign in with a name and password, for a

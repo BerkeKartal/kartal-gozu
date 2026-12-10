@@ -710,7 +710,7 @@ problem that is still there once more.
 | Log lines past their limit | more lines match a [log rule](#log-rules) than it allows |
 | Rollout stuck | a new version is not out after 10 minutes: not every replica runs it and is ready |
 | Agent version differs | a cluster's agent has run another version than the server for 30 minutes, which may not report all the server asks of it; nothing is told while either was built without a version |
-| Critical security finding | the latest [security scan](#security-scans) found something critical in an object (a privileged container, a workload whose token can do everything): one alert per object, a warning, until a scan no longer finds it or it is accepted. The cluster's own namespaces raise none |
+| Security finding | the latest [security scan](#security-scans) found something high or critical in an object (a privileged container, a password in a ConfigMap, a workload whose token can do everything; the level is `KARTAL_SECURITY_ALERT_SEVERITY`): one alert per object, a warning, until a scan no longer finds it or it is accepted. The cluster's own namespaces raise none |
 
 The levels can be changed with `KARTAL_ALERT_VOLUME_WARNING` and
 `KARTAL_ALERT_VOLUME_CRITICAL` (percent), `KARTAL_ALERT_NODE_DISK_WARNING`
@@ -1192,7 +1192,10 @@ the whole cluster can scan at once from the **Security scan** page. The page
 shows the findings by severity and by check, what each check means and what
 to do about it, and what the scan could not check and why. Findings in the
 cluster's own namespaces (`kube-system` and the like, whose components often
-need what apps should not have) are shown only when asked for.
+need what apps should not have) are shown only when asked for. **CSV**
+downloads the findings the filters leave, secrets masked as on the page. An
+assistant asks for them with the `security_findings`
+[MCP tool](#mcp-ai-assistants-and-agents), and scans with `security_scan`.
 
 An admin can **accept** a finding, or every finding of its check on the
 object, in its namespace or in the whole cluster, with a reason, and until
@@ -1201,9 +1204,10 @@ no alert. Acceptances are kept with the UI's settings (`KARTAL_SETTINGS_SECRET`
 or `KARTAL_SETTINGS_FILE`), and in memory without either. Scans, acceptances
 and their removal are written to the audit log.
 
-A critical finding raises a *Critical security finding* alert for its object
-(a warning), unless it is accepted or in the cluster's own namespaces; the
-alert ends when a scan no longer finds it. The latest report of each cluster
+A high or critical finding (`KARTAL_SECURITY_ALERT_SEVERITY`) raises a
+*Security finding* alert for its object (a warning), with all such findings
+of the object in it, unless it is accepted or in the cluster's own
+namespaces; the alert ends when a scan no longer finds it. The latest report of each cluster
 is kept in memory, and the server scans again soon after a restart. With
 `KARTAL_SECURITY_SCAN_EVERY=off`, alerts restored from `alerts.json` stay
 until an admin scans again.
@@ -1256,6 +1260,7 @@ until an admin scans again.
 | `KARTAL_LOGS_URL` | — | The [log store](#logs)'s search API, such as `http://kartal-logs:8089`; without it there are no stored logs |
 | `KARTAL_LOGS_SECRET` / `_FILE` | — | The secret the server and the log store share, at least 16 characters |
 | `KARTAL_SECURITY_SCAN_EVERY` | `24h` | How often each cluster whose agent runs [security scans](#security-scans) is scanned, at least `10m`; `0` or `off` scans only when an admin asks |
+| `KARTAL_SECURITY_ALERT_SEVERITY` | `HIGH` | The findings of security scans of that severity and worse raise alerts: `CRITICAL`, `HIGH`, `MEDIUM`, `LOW`, or `off` for none |
 | `KARTAL_LOG_LEVEL` | `info` | `debug`, `info`, `warn` or `error` |
 
 ### Agent
@@ -1398,6 +1403,19 @@ users, passwords, directory and roles the rest has.
   The scanner pulls each image with a password made for that scan, which
   pulls that one repository and ends with the scan; its pulls are not
   counted as people's, which retention goes by.
+- **Secrets in images.** The same scans look for secrets left in the
+  images' files, with Trivy's rules (cloud and service keys, private keys,
+  tokens) and rules of Kartal Gözü for configuration files, of .NET apps
+  above all: a connection string's `Password=`, an `appsettings.json`'s
+  `"SmtpPassword"` or `"ClientSecret"`, a `web.config`'s `appSettings` and
+  `machineKey`, a `.env`, an `application.properties` or a YAML file's
+  `password:`. Values filled in later (`${X}`, `#{X}#`, `__X__`,
+  `%X%`) and the files of third-party packages are left alone. An image's
+  page lists what it found: the file and line, the line with the value
+  masked (none leaves the scanner whole), and the build step that put the
+  file there, since a secret a later step deleted is in the image all the
+  same; lists show a 🔑 with how many, and *What runs* shows the images
+  that run with secrets too.
 - **Refusing vulnerable images.** A project's admins may have pulls
   refused of images with a vulnerability of some severity or worse
   (critical, high, medium or low), but for those its allowlist names, as
@@ -1516,6 +1534,7 @@ many images is read once.
 | `KARTAL_SCANNER_DB_REPOSITORY` | *(Trivy's, on ghcr.io)* | Where the vulnerability DB comes from, such as `registry.example.org/trivy/trivy-db:2` |
 | `KARTAL_SCANNER_JAVA_DB_REPOSITORY` | *(Trivy's, on ghcr.io)* | Where the Java DB comes from, such as `registry.example.org/trivy/trivy-java-db:1` |
 | `KARTAL_SCANNER_OFFLINE` | `false` | Asks the internet nothing while scanning (such as Maven Central about unknown jars) |
+| `KARTAL_SCANNER_SECRETS` | `true` | Also looks for secrets in the images' files; `false` looks for vulnerabilities alone, which is quicker for big images |
 | `KARTAL_SCANNER_TRIVY` | `trivy` | The trivy binary |
 
 ### Webhooks
@@ -1675,6 +1694,8 @@ Clients set up with JSON take the same address and header:
 | `query_metrics` | viewer | PromQL over the metric store, now or over the last minutes |
 | `url_checks` | viewer | The URL checks and their last day |
 | `versions` | viewer | The versions that run (see [Updates & security](#the-web-ui)); vulnerabilities are not looked up by the server |
+| `security_findings` | admin | What the latest [security scan](#security-scans) of a cluster found, the most severe first, optionally of a severity and worse, a check or a namespace; without the cluster's own and the accepted unless asked. Needs the admin role of the whole cluster |
+| `security_scan` | admin | Starts a security scan of a cluster, which changes nothing |
 | `audit_log` | operator | The changes people (and assistants) made |
 | `restart_workload`, `scale_workload`, `rollback_deployment`, `delete_pod`, `cordon_node`, `run_cronjob`, `suspend_cronjob` | operator | The actions of the UI, where the token's user is an operator and the cluster's agent allows changes |
 | `exec_in_pod` | admin | Runs a command in a container with `sh -c` and returns its output and exit code, where the agent allows `exec` |
@@ -1688,7 +1709,7 @@ alone gets these only:
 |---|---|---|
 | `list_registry_projects` | viewer | The projects: access, role, size, quota, scanning and the pull policy |
 | `list_artifacts` | viewer | A repository's artifacts with their tags and what their scans found, or a project's repositories |
-| `image_vulnerabilities` | viewer | An image's vulnerabilities, by tag or digest, optionally of a severity and worse, or only those with a fix |
+| `image_vulnerabilities` | viewer | An image's vulnerabilities and the secrets in its files (masked), by tag or digest, optionally of a severity and worse, or only those with a fix |
 | `running_vulnerabilities` | viewer | The registry's images that run where the user may look, the most vulnerable first |
 | `scan_image` | operator | Has an image, or an index's images, scanned again |
 | `registry_jobs` | admin | The registry's jobs and schedules |
@@ -1774,6 +1795,10 @@ is the least role a call needs. In the table, `{c}` is the cluster name.
 | GET | `/api/v1/clusters/{c}/namespaces/{ns}/pods/{pod}/network-policies?port=` | viewer | The NetworkPolicies that select the pod, their rules and what each lets reach the port; a `verdict` (`none`, `open`, `maybe` or `blocked`) and, unless open, a policy that would open the port |
 | POST | `/api/v1/clusters/{c}/net-checks` | admin | Body: `{"targets": ["db.example.org:5432"], "agent": true, "nodes": ["worker1"]}`; returns the agent's own results at once, and the `id` of the nodes' part |
 | GET | `/api/v1/clusters/{c}/net-checks/{id}` | admin | Where the nodes' check pods are, and what the finished ones found; once all are done, the pods are removed |
+| GET | `/api/v1/clusters/{c}/security?severity=&check=&namespace=&system=false&accepted=false&limit=` | admin of the whole cluster | The latest [security scan](#security-scans): whether one runs, when the last ended, its `findings` (the most severe first, each with the acceptance that covers it), what it `looked` at and `skipped`, and the cluster's acceptances. The query narrows the findings: of a severity and worse, of a check or a namespace, without the cluster's own or the accepted, the first so many (`omitted` counts the rest); `brief=true` leaves them out |
+| POST | `/api/v1/clusters/{c}/security/scan` | admin of the whole cluster | Starts a scan; 409 while one runs or when the agent does not scan |
+| POST | `/api/v1/clusters/{c}/security/suppressions` | admin of the whole cluster | Body: `{"check", "namespace", "object", "container", "key", "reason", "until"}`; accepts the findings of the check it matches (an empty field matches all); `check` and `reason` are needed |
+| DELETE | `/api/v1/clusters/{c}/security/suppressions/{id}` | admin of the whole cluster | Takes an acceptance back |
 | GET | `/api/v1/clusters/{c}/watches?namespace=&hours=1..24` | viewer | The watched metrics with their values, averaged down to at most 360 points |
 | POST | `/api/v1/clusters/{c}/namespaces/{ns}/watches` | operator | Body: `{"name", "target", "port", "path", "metric", "labels", "rate", "aggregate", "above", "below"}`; `target` is `Deployment/web` (each of its running pods), a StatefulSet, a DaemonSet or `Pod/web-1`; `aggregate` is `sum`, `avg`, `max` or `min`. A name that another watch of the namespace has gets a number, such as `requests (2)` |
 | PUT | `/api/v1/clusters/{c}/namespaces/{ns}/watches/{id}` | operator | Same body; changes a watch of that namespace |

@@ -982,7 +982,7 @@ function artifactPage(data, ui) {
         h('td', null, bytes(c.total)),
         scans ? h('td', null, sevBar(ui, c.scan) || '—') : null))))));
   }
-  if (data.vulns) parts.push(vulnPanel(ui, data));
+  if (data.vulns) parts.push(secretPanel(ui, data), vulnPanel(ui, data));
   if (labels && Object.keys(labels).length) {
     parts.push(ui.panel(t('reg.labels'), h('div', { class: 'kv reg-body' }, Object.keys(labels).sort().map(k =>
       h('div', { class: 'kv-row' }, h('span', { class: 'kv-key mono' }, k), h('span', { class: 'kv-value mono' }, labels[k]))))));
@@ -1327,7 +1327,8 @@ function jobSummary(ui, j) {
       (r.missing || []).length);
   }
   if (j.kind === 'scan' && r.started) {
-    return t('reg.scanSummary', r.scanned || 0, r.failed || 0, r.critical || 0, r.high || 0) + (r.dbError ? ' · ' + t('reg.dbNotUpdated') : '');
+    return t('reg.scanSummary', r.scanned || 0, r.failed || 0, r.critical || 0, r.high || 0) + (r.secrets ? ' · ' + t('reg.scanSecrets', r.secrets) : '') +
+      (r.dbError ? ' · ' + t('reg.dbNotUpdated') : '');
   }
   return j.summary || '';
 }
@@ -1724,6 +1725,7 @@ export function sevBar(ui, scan) {
   } else if (scan.status === 'none') {
     parts.push(h('span', { class: 'muted small-text' }, t('reg.scan.none')));
   }
+  if (scan.secrets > 0) parts.push(h('span', { title: t('reg.secretsChipHelp', scan.secrets) }, ui.pill('🔑 ' + scan.secrets, 'bad')));
   if (scan.images && scan.done < scan.images) parts.push(h('span', { class: 'muted small-text' }, t('reg.scan.ofImages', scan.done, scan.images)));
   if (scan.blocked) parts.push(h('span', { title: t('reg.blockedHelp', scan.blocked) }, ui.pill('⛔ ' + t('reg.blocked'), 'bad')));
   return h('span', { class: 'reg-sevbar' }, parts);
@@ -1805,6 +1807,40 @@ function vulnPanel(ui, data) {
       : h('p', { class: 'status-ok' }, t('reg.noVulns'))));
 }
 
+// secretPanel lists the secrets left in an image's files, as its last scan
+// found them: the file and line, the line with the value masked, and the
+// step of the build that put the file there.
+function secretPanel(ui, data) {
+  const { h, t, mono } = ui;
+  const rep = data.vulns.report;
+  if (!rep) return null;
+  if (!rep.secretsScanned) return ui.panel(t('reg.secrets'), h('p', { class: 'muted' }, t('reg.secretsNotScanned')));
+  const all = rep.secrets || [];
+  if (!all.length) return ui.panel(t('reg.secrets'), h('p', { class: 'status-ok' }, t('reg.noSecrets')));
+  // The rules Kartal Gözü adds have titles in each language; Trivy's own
+  // keep theirs.
+  const title = x => {
+    const key = 'reg.secretRule.' + x.rule;
+    const said = t(key);
+    return said !== key ? said : x.title || x.rule;
+  };
+  const omitted = rep.secretsOmitted || 0;
+  return ui.panel(t('reg.secrets'), h('div', { class: 'reg-body' },
+    h('p', { class: 'status-bad' }, t('reg.secretsHint', all.length + omitted)),
+    omitted ? h('p', { class: 'muted small-text' }, t('reg.secretsOmitted', all.length, omitted)) : null,
+    h('table', { class: 'flat' },
+      h('thead', null, h('tr', null, ['severity', 'secret', 'file', 'found', 'step'].map(k => h('th', null, t('reg.col.' + k))))),
+      h('tbody', null, all.map(x => {
+        const s = String(x.severity || 'unknown').toLowerCase();
+        return h('tr', null,
+          h('td', null, h('span', { class: 'reg-sev reg-sev-' + s }, t('reg.sev.' + s))),
+          h('td', null, h('strong', null, title(x)), h('div', { class: 'muted small-text mono' }, x.rule)),
+          h('td', null, mono(x.target + (x.line ? ':' + x.line : ''))),
+          h('td', { class: 'reg-step' }, x.match ? mono(x.match) : h('span', { class: 'muted small-text' }, t('reg.matchHidden'))),
+          h('td', { class: 'reg-step' }, x.layer ? mono(x.layer) : '—'));
+      })))));
+}
+
 // scannerPanel tells the registry's admins of its scanner: Trivy's version,
 // how old its databases are, and what waits to be scanned.
 function scannerPanel(ui, data) {
@@ -1838,7 +1874,7 @@ function runningPage(data, ui) {
   const all = (data.running && data.running.images) || [];
   const onlyBad = h('input', { type: 'checkbox', checked: true });
   const words = ui.words();
-  const bad = r => r.scan && r.scan.summary && (r.scan.summary.critical || r.scan.summary.high || r.critical);
+  const bad = r => r.scan && ((r.scan.summary && (r.scan.summary.critical || r.scan.summary.high || r.critical)) || r.scan.secrets > 0);
   const tbody = h('tbody');
   const count = h('span', { class: 'muted small-text' });
   const draw = () => {

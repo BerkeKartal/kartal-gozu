@@ -50,7 +50,8 @@ var registryTools = []tool{
 	},
 	{
 		name: "image_vulnerabilities", title: "An image's vulnerabilities", role: auth.Viewer, registry: true, readOnly: true, repeat: true,
-		doc: "What the last scan of an image found: each vulnerability's ID, severity, package, installed version and the version that fixes it. " +
+		doc: "What the last scan of an image found: each vulnerability's ID, severity, package, installed version and the version that fixes it, " +
+			"and the secrets left in its files (passwords in an appsettings.json or a .env, private keys, cloud keys): the file, the line with the value masked, and the build step that put it there. " +
 			"An image is named by a tag or a digest; a multi-arch tag's images are scanned one by one, so give one of them by its digest (list_artifacts shows them).",
 		args: []toolArg{{name: "repository", typ: "string", doc: "The repository, such as team-a/web.", required: true},
 			{name: "reference", typ: "string", doc: "A tag, such as 1.4.1, or a digest, sha256:....", required: true},

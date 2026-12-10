@@ -722,10 +722,20 @@ func (s *Server) vulnerabilities(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case err == nil:
 		out.Report, out.SBOM = &res.Report, len(res.SBOM) > 0
-		// ?severity= keeps those of it and worse, ?fixable=true those with
-		// a fix: for who asks in words, not on a page.
+		// ?severity= keeps those of it and worse, of the secrets too,
+		// ?fixable=true those with a fix: for who asks in words, not on a
+		// page.
 		q := r.URL.Query()
 		least := scanner.Rank(q.Get("severity"))
+		if least > 0 {
+			var kept []scanner.Secret
+			for _, x := range res.Report.Secrets {
+				if scanner.Rank(x.Severity) >= least {
+					kept = append(kept, x)
+				}
+			}
+			out.Report.Secrets = kept
+		}
 		if least > 0 || q.Get("fixable") == "true" {
 			kept := []scanner.Vulnerability{}
 			for _, v := range res.Report.Vulnerabilities {

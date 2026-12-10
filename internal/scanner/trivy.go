@@ -42,6 +42,9 @@ type Config struct {
 	// Offline keeps the scans from asking the internet anything (such as
 	// Maven Central about jars the Java DB does not know).
 	Offline bool
+	// NoSecrets has the scans look for vulnerabilities alone, not for
+	// secrets in the images' files too, which takes longer for big images.
+	NoSecrets bool
 	// Env is more environment for Trivy, such as for tests.
 	Env []string
 	Log *slog.Logger
@@ -445,9 +448,22 @@ func (s *Service) Scan(ctx context.Context, req Request) (Result, error) {
 	}
 	defer os.RemoveAll(dir)
 	report := filepath.Join(dir, "report.json")
-	args := []string{"image", "--format", "json", "--list-all-pkgs", "--scanners", "vuln",
+	scanners := "vuln"
+	if !s.cfg.NoSecrets {
+		scanners = "vuln,secret"
+	}
+	args := []string{"image", "--format", "json", "--list-all-pkgs", "--scanners", scanners,
 		"--skip-db-update", "--skip-java-db-update", "--cache-dir", s.scanCache(slot),
 		"--timeout", s.cfg.Timeout.String(), "--output", report}
+	if !s.cfg.NoSecrets {
+		// Trivy's own rules for secrets, and those for configuration files
+		// (secretrules.go).
+		rules := filepath.Join(dir, "secret.yaml")
+		if err := os.WriteFile(rules, secretConfigFile(), 0o600); err != nil {
+			return Result{}, err
+		}
+		args = append(args, "--secret-config", rules)
+	}
 	if req.Insecure {
 		args = append(args, "--insecure")
 	}
@@ -471,6 +487,7 @@ func (s *Service) Scan(ctx context.Context, req Request) (Result, error) {
 		return Result{}, err
 	}
 	rep.Scanner = st.Scanner
+	rep.SecretsScanned = !s.cfg.NoSecrets
 	if st.DB != nil {
 		rep.DB = st.DB.UpdatedAt
 	}
@@ -482,7 +499,7 @@ func (s *Service) Scan(ctx context.Context, req Request) (Result, error) {
 	} else if b, err := os.ReadFile(sbom); err == nil && json.Valid(b) {
 		res.SBOM = b
 	}
-	s.cfg.Log.Info("scanned", "image", req.Image, "vulnerabilities", len(rep.Vulnerabilities), "seconds", int(time.Since(started).Seconds()))
+	s.cfg.Log.Info("scanned", "image", req.Image, "vulnerabilities", len(rep.Vulnerabilities), "secrets", len(rep.Secrets), "seconds", int(time.Since(started).Seconds()))
 	return res, nil
 }
 
@@ -513,6 +530,19 @@ type trivyReport struct {
 				V40Score float64 `json:"V40Score"`
 			} `json:"CVSS"`
 		} `json:"Vulnerabilities"`
+		Secrets []struct {
+			RuleID    string `json:"RuleID"`
+			Category  string `json:"Category"`
+			Severity  string `json:"Severity"`
+			Title     string `json:"Title"`
+			StartLine int    `json:"StartLine"`
+			// Match is the line, with the secret masked; Code, the lines
+			// around it, is not read.
+			Match string `json:"Match"`
+			Layer struct {
+				CreatedBy string `json:"CreatedBy"`
+			} `json:"Layer"`
+		} `json:"Secrets"`
 	} `json:"Results"`
 }
 
@@ -549,8 +579,26 @@ func Trim(raw []byte) (Report, error) {
 			}
 			rep.Vulnerabilities = append(rep.Vulnerabilities, out)
 		}
+		for _, x := range r.Secrets {
+			sev := strings.ToUpper(x.Severity)
+			if Rank(sev) < 0 {
+				sev = Unknown
+			}
+			rep.Secrets = append(rep.Secrets, Secret{Rule: x.RuleID, Category: x.Category, Severity: sev, Title: x.Title,
+				Target: r.Target, Line: x.StartLine, Match: x.Match, Layer: x.Layer.CreatedBy})
+		}
 	}
 	Sort(rep.Vulnerabilities)
+	// The most severe are kept, when there are too many; their lines are
+	// cut and looked at once more.
+	SortSecrets(rep.Secrets)
+	if n := len(rep.Secrets); n > maxSecrets {
+		rep.Secrets, rep.SecretsOmitted = rep.Secrets[:maxSecrets:maxSecrets], n-maxSecrets
+	}
+	for i := range rep.Secrets {
+		x := &rep.Secrets[i]
+		x.Match, x.Layer = shownMatch(x.Match), layerStep(x.Layer)
+	}
 	return rep, nil
 }
 

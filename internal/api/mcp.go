@@ -28,6 +28,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/BerkeKartal/kartal-gozu/internal/auth"
+	"github.com/BerkeKartal/kartal-gozu/internal/posture"
 )
 
 const mcpPath = "/api/v1/mcp"
@@ -47,7 +48,8 @@ Start with list_clusters, then list_objects with problems=true to find what need
 Lists come from each agent's latest snapshot, a few seconds old; get_resource, pod_logs, object_events and rollout_history ask the cluster live.
 Actions (restart, scale, rollback, deleting a pod, cordoning a node, running or suspending a CronJob) need the operator role where they act, and the cluster's agent must allow changes ("write" among its capabilities in list_clusters).
 Running a command in a container (exec_in_pod) and saving an object (edit_resource) need the admin role where they act, and the agent's "exec" or "edit" capability. Save with edit_resource only after a dry run the person has seen.
-With an image registry: list_registry_projects, list_artifacts and image_vulnerabilities show what it holds and what its scans found, and running_vulnerabilities which vulnerable images run where.
+An admin of a whole cluster sees with security_findings what its latest security scan found (weak settings, secrets in the open, who may do what), and starts one with security_scan.
+With an image registry: list_registry_projects, list_artifacts and image_vulnerabilities show what it holds and what its scans found (vulnerabilities, and secrets left in images' files, masked), and running_vulnerabilities which vulnerable images run where.
 Every action is written to the audit log with your user's name. Ask the person you work for before you change anything.`
 
 // viaKey marks the requests the MCP endpoint makes for its tools.
@@ -555,6 +557,16 @@ const (
 	namespaceDoc = "The namespace."
 )
 
+// securityChecks are the checks of security scans, in order.
+func securityChecks() []string {
+	out := make([]string, 0, len(posture.Titles))
+	for c := range posture.Titles {
+		out = append(out, c)
+	}
+	slices.Sort(out)
+	return out
+}
+
 func clusterArg() toolArg {
 	return toolArg{name: "cluster", typ: "string", doc: clusterDoc, required: true}
 }
@@ -750,6 +762,43 @@ var mcpTools = []tool{
 			"Known vulnerabilities are not looked up by the server; OSV.dev has them: POST https://api.osv.dev/v1/query with " +
 			`{"package": {"name": "k8s.io/kubernetes", "ecosystem": "Go"}, "version": "<upstream>"}.`,
 		call: func(toolArgs) (string, string, any, error) { return http.MethodGet, "/api/v1/versions", nil, nil },
+	},
+	{
+		name: "security_findings", title: "Security scan findings", role: auth.Admin, readOnly: true, repeat: true,
+		doc: "What the latest security scan of a cluster found, the most severe first: containers that may take over their node (privileged, the node's namespaces or directories), " +
+			"that run as root, passwords, tokens and keys in environment variables, command lines and ConfigMaps (masked: their start and length, never the value), " +
+			"Services and Ingresses open to the outside, namespaces without a NetworkPolicy, and who may do what (cluster-admin, tokens that can read Secrets). " +
+			"Each finding has its check, severity, object and detail, and the acceptance (suppressed) if an admin accepted it. " +
+			"Needs the admin role of the whole cluster, and an agent that runs scans (\"security\" among its capabilities in list_clusters); security_scan scans again.",
+		args: []toolArg{clusterArg(),
+			{name: "severity", typ: "string", doc: "Only those of this severity and worse.", enum: []string{"CRITICAL", "HIGH", "MEDIUM", "LOW"}},
+			{name: "check", typ: "string", doc: "Only those of this check.", enum: securityChecks()},
+			{name: "namespace", typ: "string", doc: "Only those in this namespace."},
+			{name: "include_system", typ: "boolean", doc: "Also those in the cluster's own namespaces (kube-system and the like), whose components often need what apps should not have."},
+			{name: "include_accepted", typ: "boolean", doc: "Also those an admin accepted."},
+			{name: "limit", typ: "integer", doc: "How many at most (200 when left out); omitted counts the rest.", min: 1, max: maxFindingsLimit}},
+		call: func(a toolArgs) (string, string, any, error) {
+			if !a.has("limit") {
+				a["limit"] = 200
+			}
+			q := set(url.Values{}, a, "severity", "check", "namespace", "limit")
+			if !a.flag("include_system") {
+				q.Set("system", "false")
+			}
+			if !a.flag("include_accepted") {
+				q.Set("accepted", "false")
+			}
+			return http.MethodGet, withQuery(clusterURL(a)+"/security", q), nil, nil
+		},
+	},
+	{
+		name: "security_scan", title: "Scan a cluster's security", role: auth.Admin, repeat: true,
+		doc: "Starts a security scan of a cluster, which reads what the Kubernetes API holds and changes nothing. It runs in the background, a minute or so; " +
+			"security_findings shows what it found once it has ended (running is false). Needs the admin role of the whole cluster; the scan is written to the audit log.",
+		args: []toolArg{clusterArg()},
+		call: func(a toolArgs) (string, string, any, error) {
+			return http.MethodPost, clusterURL(a) + "/security/scan", nil, nil
+		},
 	},
 	{
 		name: "audit_log", title: "Audit log", role: auth.Operator, readOnly: true, repeat: true,

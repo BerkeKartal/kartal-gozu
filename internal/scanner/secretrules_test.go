@@ -1,0 +1,214 @@
+package scanner
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"regexp"
+	"sort"
+	"strings"
+	"testing"
+)
+
+// found is what a rule finds in a file, as Trivy runs it: the rule's path
+// and keywords pick the file, its pattern finds, an allow rule (by the
+// whole match, or by the path) lets a find go. It answers the secrets.
+func found(t *testing.T, r secretRule, path, content string) []string {
+	t.Helper()
+	if r.Path != "" && !regexp.MustCompile(r.Path).MatchString(path) {
+		return nil
+	}
+	for _, a := range r.AllowRules {
+		if a.Path != "" && regexp.MustCompile(a.Path).MatchString(path) {
+			return nil
+		}
+	}
+	lower := strings.ToLower(content)
+	hit := false
+	for _, k := range r.Keywords {
+		hit = hit || strings.Contains(lower, strings.ToLower(k))
+	}
+	if !hit {
+		return nil
+	}
+	re := regexp.MustCompile(r.Regex)
+	g := re.SubexpIndex(r.SecretGroupName)
+	var out []string
+next:
+	for _, m := range re.FindAllStringSubmatchIndex(content, -1) {
+		whole := content[m[0]:m[1]]
+		for _, a := range r.AllowRules {
+			if a.Regex != "" && regexp.MustCompile(a.Regex).MatchString(whole) {
+				continue next
+			}
+		}
+		out = append(out, content[m[2*g]:m[2*g+1]])
+	}
+	return out
+}
+
+// findAll is what all the rules find in a file, as rule=secret.
+func findAll(t *testing.T, path, content string) []string {
+	var out []string
+	for _, r := range secretRules {
+		for _, s := range found(t, r, path, content) {
+			out = append(out, strings.TrimPrefix(r.ID, "kartal-")+"="+s)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+func TestSecretRulesAreWellMade(t *testing.T) {
+	var cfg struct {
+		Rules []map[string]any `json:"rules"`
+	}
+	if err := json.Unmarshal(secretConfigFile(), &cfg); err != nil || len(cfg.Rules) != len(secretRules) {
+		t.Fatalf("config %v %d", err, len(cfg.Rules))
+	}
+	ids := map[string]bool{}
+	for _, r := range secretRules {
+		if ids[r.ID] || !strings.HasPrefix(r.ID, "kartal-") || r.Category != SecretCategory || Rank(r.Severity) < 1 || r.Title == "" || len(r.Keywords) == 0 {
+			t.Fatalf("rule %+v", r)
+		}
+		ids[r.ID] = true
+		re := regexp.MustCompile(r.Regex)
+		if re.SubexpIndex(r.SecretGroupName) < 0 {
+			t.Fatalf("%s has no group %q", r.ID, r.SecretGroupName)
+		}
+		regexp.MustCompile(r.Path)
+		for _, a := range r.AllowRules {
+			regexp.MustCompile(a.Regex)
+			regexp.MustCompile(a.Path)
+		}
+		// Each keyword is in what each match holds, or Trivy would skip
+		// files the pattern finds in.
+		for _, k := range r.Keywords {
+			if k != strings.ToLower(k) && k != "<add" {
+				t.Fatalf("%s: keyword %q is not lower case", r.ID, k)
+			}
+		}
+	}
+	// For trying them with Trivy itself.
+	if out := os.Getenv("KARTAL_SECRET_CONFIG_OUT"); out != "" {
+		if err := os.WriteFile(out, secretConfigFile(), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestSecretRules(t *testing.T) {
+	pw, smtp, key := "Sql"+"Pa55w0rd!x", "Smtp"+"S3cretValue", "9F3C1B2A"+"7D4E5F60718293A4B5C6D7E8F9012345"
+	for _, c := range []struct {
+		path, content string
+		want          []string
+	}{
+		{"app/appsettings.json", `{
+  "ConnectionStrings": {"Default": "Server=db,1433;Database=Shop;User Id=shop;Password=` + pw + `;TrustServerCertificate=True",
+    "Other": "Data Source=db;Initial Catalog=x;Integrated Security=true", "Templated": "Server=db;Password=${DB_PASSWORD}", "Octo": "Server=db;Pwd=#{Pwd}#"},
+  "Smtp": {"Host": "mail.example.org", "Password": "` + smtp + `", "TokenLifetime": "00:30:00", "PasswordHasher": "Argon2Hasher"},
+  "Jwt": {"Key": "${JWT_KEY}", "Issuer": "shop", "SigningKey": "#{SigningKey}#"},
+  "ApiKey": "__API_KEY__", "TokenEndpoint": "https://login.example.org/token", "ClientSecret": "abc123def456ghi",
+  "Labels": {"password": "Parolanız", "forgotPassword": "Forgot your password?", "PasswordLength": "12"}
+}`, []string{"connection-string-password=" + pw, "json-secret=" + smtp, "json-secret=abc123def456ghi"}},
+		{"app/web.config", `<configuration><appSettings>
+  <add key="PaymentApiSecret" value="pay_` + smtp + `" />
+  <add key="Theme" value="dark" />
+  <add key="ApiToken" value="#{ApiToken}#" />
+</appSettings>
+<connectionStrings><add name="Db" connectionString="Server=db;Database=x;User ID=sa;Password=` + pw + `" /></connectionStrings>
+<system.web><machineKey validationKey="` + key + key + `" decryptionKey="` + key + `" validation="HMACSHA256" /></system.web>
+</configuration>`, []string{"app-setting-secret=pay_" + smtp, "connection-string-password=" + pw, "machine-key=" + key, "machine-key=" + key + key}},
+		{"app/.env", "DB_PASSWORD=" + pw + "\nAPP_NAME=shop\nREDIS_TOKEN=$REDIS_TOKEN\nexport API_KEY=\"k3y-" + smtp + "\"\nSESSION_SECRET=\nDEBUG_TOKEN=true\n",
+			[]string{"env-secret=" + pw, "env-secret=k3y-" + smtp}},
+		{"BOOT-INF/classes/application.properties", "spring.datasource.url=jdbc:sqlserver://db;databaseName=x\nspring.datasource.password=" + pw + "\nspring.mail.password=${MAIL_PASSWORD}\n",
+			[]string{"env-secret=" + pw}},
+		{"etc/app/config.yaml", "db:\n  host: db\n  password: \"" + pw + "\"\n  token: \"{{ .Values.token }}\"\n", []string{"env-secret=" + pw}},
+		// What packages bring is theirs.
+		{"app/node_modules/some-lib/test/config.json", `{"password": "` + smtp + `"}`, nil},
+		{"usr/lib/python3/site-packages/x/settings.ini", "password = " + pw, nil},
+		// Code is not configuration.
+		{"app/Program.cs", `var cs = "Server=db;Password=` + pw + `";`, nil},
+	} {
+		if got := findAll(t, c.path, c.content); strings.Join(got, " ") != strings.Join(c.want, " ") {
+			t.Errorf("%s:\n got %q\nwant %q", c.path, got, c.want)
+		}
+	}
+}
+
+func TestExcerpt(t *testing.T) {
+	if got := excerpt("  short ***** line  ", 160); got != "short ***** line" {
+		t.Fatalf("short %q", got)
+	}
+	long := strings.Repeat("a", 300) + "Password=*****;" + strings.Repeat("b", 300)
+	got := excerpt(long, 60)
+	if !strings.HasPrefix(got, "…") || !strings.HasSuffix(got, "…") || !strings.Contains(got, "Password=*****") || len([]rune(got)) != 62 {
+		t.Fatalf("long %q", got)
+	}
+	if got := excerpt("*****"+strings.Repeat("c", 100), 20); strings.HasPrefix(got, "…") || !strings.HasPrefix(got, "*****") {
+		t.Fatalf("at the start %q", got)
+	}
+	if got := excerpt(strings.Repeat("é", 100), 10); got != strings.Repeat("é", 10)+"…" {
+		t.Fatalf("runes %q", got)
+	}
+}
+
+func TestScanWithoutSecrets(t *testing.T) {
+	_, c, logPath := fake(t, Config{NoSecrets: true})
+	res, err := c.Scan(context.Background(), Request{Image: image})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The report is what Trivy wrote; the scan only says it did not look.
+	if res.Report.SecretsScanned {
+		t.Fatal("secrets were looked for")
+	}
+	for _, cl := range calls(t, logPath) {
+		if cl.Args[0] != "image" || cl.Args[len(cl.Args)-1] != image {
+			continue
+		}
+		args := strings.Join(cl.Args, " ")
+		if !strings.Contains(args, "--scanners vuln ") || strings.Contains(args, "secret") {
+			t.Fatalf("args %s", args)
+		}
+	}
+}
+
+func TestLayerStep(t *testing.T) {
+	for in, want := range map[string]string{
+		"":                                    "",
+		"/bin/sh -c apk add --no-cache curl":  "RUN apk add --no-cache curl",
+		"RUN /bin/sh -c rm /tmp/x # buildkit": "RUN /bin/sh -c rm /tmp/x",
+		"/bin/sh -c #(nop)  ENV A=b":          "ENV A=b",
+		"COPY dir:" + strings.Repeat("ab", 32) + " in /app/ ": "COPY … in /app/",
+	} {
+		if got := layerStep(in); got != want {
+			t.Errorf("%q: %q, want %q", in, got, want)
+		}
+	}
+}
+
+// Too many secrets keep the most severe, wherever Trivy reported them.
+func TestTooManySecrets(t *testing.T) {
+	type sec struct {
+		RuleID, Severity, Match string
+		StartLine               int
+	}
+	type result struct {
+		Target  string `json:"Target"`
+		Secrets []sec  `json:"Secrets"`
+	}
+	var many []sec
+	for i := range maxSecrets + 5 {
+		many = append(many, sec{RuleID: "generic", Severity: "LOW", Match: "token=*****", StartLine: i + 1})
+	}
+	raw, _ := json.Marshal(map[string]any{"Results": []result{{Target: "/a/many.txt", Secrets: many},
+		{Target: "/z/last.env", Secrets: []sec{{RuleID: "aws-secret-access-key", Severity: "CRITICAL", Match: "AWS_SECRET_ACCESS_KEY=*****", StartLine: 1}}}}})
+	rep, err := Trim(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rep.Secrets) != maxSecrets || rep.SecretsOmitted != 6 || rep.Secrets[0].Rule != "aws-secret-access-key" || rep.Secrets[0].Target != "/z/last.env" {
+		t.Fatalf("%d secrets, %d omitted, first %+v", len(rep.Secrets), rep.SecretsOmitted, rep.Secrets[0])
+	}
+}

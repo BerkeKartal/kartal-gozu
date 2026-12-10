@@ -83,7 +83,7 @@ var titles = map[string]string{
 	RegistryStoreProblem:      "Image registry blob store not answering",
 	"RolloutStuck":            "Rollout stuck",
 	AgentVersion:              "Agent version differs",
-	SecurityFinding:           "Critical security finding",
+	SecurityFinding:           "Security finding",
 }
 
 // podFailing are the pod reasons worth telling someone about; a pod merely
@@ -538,8 +538,8 @@ func (m *Manager) ObserveAgentVersion(cluster, detail string, now time.Time) {
 }
 
 // SecurityFinding is the kind of alert for an object that a security
-// scan found critically weak: a privileged container, a workload whose
-// token can do everything, anonymous access.
+// scan found weak: a privileged container, a password in the open, a
+// workload whose token can do everything, anonymous access.
 const SecurityFinding = "SecurityFinding"
 
 // ObserveSecurity replaces a cluster's alerts of security scans with those

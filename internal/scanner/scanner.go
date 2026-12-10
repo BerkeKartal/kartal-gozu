@@ -1,4 +1,5 @@
-// Package scanner scans images for known vulnerabilities. kartal-scanner
+// Package scanner scans images for known vulnerabilities, and for secrets
+// left in their files. kartal-scanner
 // runs Trivy on the registry's behalf (Service) behind a small HTTP API,
 // which the registry calls with a Client. What both send is here: what to
 // scan, the report, the SBOM, and the scanner's state.
@@ -86,6 +87,34 @@ type Report struct {
 	OS              string          `json:"os,omitempty"`
 	Packages        int             `json:"packages"`
 	Vulnerabilities []Vulnerability `json:"vulnerabilities"`
+	// SecretsScanned says the scan looked for secrets in the image's files
+	// too (scanners before it did not); Secrets are what it found, the most
+	// severe first, and SecretsOmitted how many more there were than a
+	// report keeps.
+	SecretsScanned bool     `json:"secretsScanned,omitempty"`
+	Secrets        []Secret `json:"secrets,omitempty"`
+	SecretsOmitted int      `json:"secretsOmitted,omitempty"`
+}
+
+// Secret is a secret left in a file of the image: a password in an
+// appsettings.json or a .env, a private key, a cloud's access key. Only
+// where it is leaves the scanner, never the value: Match is the line it is
+// on, with the value masked.
+type Secret struct {
+	// Rule is the rule that found it ("aws-secret-access-key",
+	// "kartal-connection-string-password"), Title what it is in words.
+	Rule     string `json:"rule"`
+	Category string `json:"category,omitempty"`
+	Severity string `json:"severity"`
+	Title    string `json:"title"`
+	// Target is the file, Line the line in it, from 1.
+	Target string `json:"target"`
+	Line   int    `json:"line,omitempty"`
+	Match  string `json:"match,omitempty"`
+	// Layer is the step of the image's build that put the file there (COPY
+	// app/ /app/), as its history tells it: a secret a later step deleted
+	// is in the image all the same.
+	Layer string `json:"layer,omitempty"`
 }
 
 // Result is a scan's report with the image's SBOM, as CycloneDX.
