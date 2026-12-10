@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/BerkeKartal/kartal-gozu/internal/kube"
@@ -77,13 +78,20 @@ type Executor struct {
 	NetCheckNamespace string
 	NetCheckImage     string
 	// Dialer makes the agent's own connections of network checks.
-	Dialer      netcheck.Dialer
-	Namespaces  []string
-	MaxLogBytes int64
-	Now         func() time.Time
+	Dialer netcheck.Dialer
+	// AllowSecurity enables security scans (security.go), which read the
+	// workloads' setups and the ConfigMaps' contents; SecurityKey keys the
+	// fingerprints of the secrets they find.
+	AllowSecurity bool
+	SecurityKey   []byte
+	Namespaces    []string
+	MaxLogBytes   int64
+	Now           func() time.Time
 
 	netMu    sync.Mutex
 	netPlace *netCheckImage
+	// scanning is set while a security scan runs: one at a time.
+	scanning atomic.Bool
 }
 
 // Capabilities lists what the executor may do beyond reading, for the
@@ -107,6 +115,9 @@ func (e *Executor) Capabilities() []string {
 	}
 	if e.AllowNetCheck {
 		out = append(out, protocol.CapabilityNetCheck)
+	}
+	if e.AllowSecurity {
+		out = append(out, protocol.CapabilitySecurity)
 	}
 	return out
 }
@@ -241,6 +252,11 @@ func (e *Executor) run(ctx context.Context, cmd protocol.Command) (string, error
 			return "", err
 		}
 		return e.networkPolicies(ctx, cmd)
+	case protocol.CommandSecurityScan:
+		if !e.AllowSecurity {
+			return "", errSecurityDisabled
+		}
+		return e.securityScan(ctx)
 	case protocol.CommandScrape, protocol.CommandSample, protocol.CommandCollect:
 		if cmd.Path == "" {
 			cmd.Path = "/metrics"

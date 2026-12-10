@@ -44,6 +44,11 @@ type Server struct {
 	// Network adds a Traefik in front of the generated namespaces, and
 	// their Services and routes of every kind, some of them broken.
 	Network bool
+	// SecurityScans answers what security scans read: the lists of every
+	// namespace, ConfigMaps whole (one with a password among them), and the
+	// cluster's roles. Without it, a full list of ConfigMaps is refused, so
+	// that a snapshot that asks for one fails.
+	SecurityScans bool
 
 	mu       sync.Mutex
 	patches  []Patch
@@ -326,7 +331,7 @@ func (f *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	x := f.extra()
 
-	if f.serveMore(w, r, x, metaOnly) || f.serveStorage(w, r, x, metaOnly) || f.servePodMetrics(w, r) || serveTeamPods(w, p, x) {
+	if f.serveMore(w, r, x, metaOnly) || f.serveStorage(w, r, x, metaOnly) || f.servePodMetrics(w, r) || serveTeamPods(w, p, x) || f.serveSecurity(w, p, x, metaOnly) {
 		return
 	}
 	if ns, pod, ok := logPath(p); ok {
@@ -485,7 +490,7 @@ func (f *Server) collections(x extra) map[string][]string {
 		"/apis/batch/v1/cronjobs":                    {cronBackup},
 		"/apis/apps/v1/replicasets":                  {rsAPICurrent, rsAPIPrevious},
 		"/api/v1/secrets":                            helmSecrets(),
-		"/api/v1/configmaps":                         {configApp},
+		"/api/v1/configmaps":                         f.configMaps(),
 		"/apis/traefik.io/v1alpha1/ingressroutes":    append([]string{routeWeb, routeAdmin, routeStatus}, x.routes...),
 		"/apis/traefik.io/v1alpha1/ingressroutetcps": x.tcpRoutes,
 		"/apis/traefik.io/v1alpha1/ingressrouteudps": x.udpRoutes,

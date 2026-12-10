@@ -198,6 +198,12 @@ func (s *Server) snapshotPods(cluster string) ([]protocol.Pod, bool) {
 // ask sends a command to a cluster's agent and waits for its result, for
 // the server's own work.
 func (s *Server) ask(ctx context.Context, cluster string, cmd protocol.Command) (protocol.Result, error) {
+	return s.askWithin(ctx, cluster, cmd, s.cfg.CommandTimeout)
+}
+
+// askWithin is ask, waiting for the answer up to within: longer than for
+// a click, for work such as a security scan.
+func (s *Server) askWithin(ctx context.Context, cluster string, cmd protocol.Command, within time.Duration) (protocol.Result, error) {
 	ci, ok := s.st.Cluster(cluster)
 	if !ok {
 		return protocol.Result{}, store.ErrUnknownCluster
@@ -211,7 +217,7 @@ func (s *Server) ask(ctx context.Context, cluster string, cmd protocol.Command) 
 		return protocol.Result{}, err
 	}
 	defer cancel()
-	ctx, stop := context.WithTimeout(ctx, s.cfg.CommandTimeout)
+	ctx, stop := context.WithTimeout(ctx, within)
 	defer stop()
 	select {
 	case res := <-ch:

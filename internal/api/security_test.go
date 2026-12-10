@@ -1,0 +1,285 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"log/slog"
+	"slices"
+	"sort"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/BerkeKartal/kartal-gozu/internal/alert"
+	"github.com/BerkeKartal/kartal-gozu/internal/auth"
+	"github.com/BerkeKartal/kartal-gozu/internal/protocol"
+	"github.com/BerkeKartal/kartal-gozu/internal/secrets"
+	"github.com/BerkeKartal/kartal-gozu/internal/settings"
+	"github.com/BerkeKartal/kartal-gozu/internal/store"
+	"github.com/BerkeKartal/kartal-gozu/internal/suppress"
+)
+
+const securityPath = "/api/v1/clusters/demo/security"
+
+// scanningAgent is the snapshot of an agent that runs security scans.
+var scanningAgent = &protocol.Snapshot{Capabilities: []string{protocol.CapabilitySecurity}}
+
+func newSecurityServer() (*store.Store, *Server, *alert.Manager) {
+	st := store.New("demo")
+	alerts := alert.NewManager(0, nil)
+	s := New(Config{
+		AgentTokens: map[string]string{agentTok: "demo"},
+		Users:       map[string]auth.User{viewerTok: {Name: "ekip", Role: auth.Viewer}, operatorTok: {Name: "nobet", Role: auth.Operator}},
+		AdminToken:  adminTok, StaleAfter: time.Minute, MaxPollWait: time.Second, CommandTimeout: time.Second,
+		Alerts: alerts, Suppressions: suppress.New(settings.NewKeeper(context.Background(), settings.Memory{}, nil)),
+		SecurityScanEvery: 24 * time.Hour,
+	}, st, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	return st, s, alerts
+}
+
+// answer takes the next command of demo's agent and, once release is
+// closed (at once when it is nil), answers it with res.
+func answer(st *store.Store, res protocol.Result, release <-chan struct{}) <-chan protocol.Command {
+	got := make(chan protocol.Command, 1)
+	go func() {
+		defer close(got)
+		cmds, err := st.TakeCommands(context.Background(), "demo", 5*time.Second)
+		if err != nil || len(cmds) != 1 {
+			return
+		}
+		got <- cmds[0]
+		if release != nil {
+			<-release
+		}
+		res.CommandID = cmds[0].ID
+		st.Deliver("demo", res)
+	}()
+	return got
+}
+
+// scanReport is what an agent reports: a workload with a privileged
+// container and a key in its environment, kube-proxy, and a small thing.
+func scanReport() string {
+	b, _ := json.Marshal(protocol.SecurityReport{
+		Findings: []protocol.SecurityFinding{
+			{Check: "privileged", Severity: secrets.Critical, Title: "Privileged container", Namespace: "shop", Object: "Deployment/web", Container: "app"},
+			{Check: "secret-in-env", Severity: secrets.Critical, Title: "AWS access key", Namespace: "shop", Object: "Deployment/web",
+				Container: "app", Key: "AWS_KEY", Masked: "AKIA************MPLE", Fingerprint: "a1b2c3d4e5f6"},
+			{Check: "privileged", Severity: secrets.Critical, Title: "Privileged container", Namespace: "kube-system",
+				Object: "DaemonSet/kube-proxy", Container: "kube-proxy", System: true},
+			{Check: "latest-image", Severity: secrets.Low, Title: "Image without a fixed version", Namespace: "shop", Object: "Deployment/web", Container: "app"},
+		},
+		Looked: map[string]int{"pods": 3, "workloads": 2},
+		Millis: 42,
+	})
+	return string(b)
+}
+
+func waitScan(t *testing.T, s *Server) securityView {
+	t.Helper()
+	for range 500 {
+		if v, _ := s.securityOf("demo", false); !v.Running {
+			return v
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("the scan does not finish")
+	return securityView{}
+}
+
+func securityAlertsOf(m *alert.Manager) []string {
+	var out []string
+	for _, a := range m.State().Active {
+		if a.Kind == alert.SecurityFinding {
+			out = append(out, a.Severity+" "+a.Namespace+" "+a.Object+": "+a.Detail)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// What a scan finds tells where a cluster is weak: for its admins only.
+func TestSecurityRoutes(t *testing.T) {
+	st, s, _ := newSecurityServer()
+	for _, c := range []struct {
+		method, path, token, body string
+		want                      int
+	}{
+		{"GET", securityPath, viewerTok, "", 403},
+		{"GET", securityPath, operatorTok, "", 403},
+		{"POST", securityPath + "/scan", operatorTok, "", 403},
+		{"POST", securityPath + "/suppressions", operatorTok, `{}`, 403},
+		{"DELETE", securityPath + "/suppressions/x", operatorTok, "", 403},
+		{"GET", securityPath, adminTok, "", 200},
+		{"GET", "/api/v1/clusters/nope/security", adminTok, "", 404},
+		// Before the agent's first snapshot, it is not known to scan.
+		{"POST", securityPath + "/scan", adminTok, "", 409},
+	} {
+		if rec := do(s, c.method, c.path, c.token, c.body); rec.Code != c.want {
+			t.Errorf("%s %s as %q: %d, want %d (%s)", c.method, c.path, c.token, rec.Code, c.want, rec.Body)
+		}
+	}
+	st.PutSnapshot("demo", &protocol.Snapshot{}, time.Now())
+	if rec := do(s, "POST", securityPath+"/scan", adminTok, ""); rec.Code != 409 || !strings.Contains(rec.Body.String(), "KARTAL_SECURITY_SCAN") {
+		t.Errorf("an agent that does not scan: %d %s", rec.Code, rec.Body)
+	}
+	st.PutSnapshot("demo", scanningAgent, time.Now().Add(-time.Hour))
+	if rec := do(s, "POST", securityPath+"/scan", adminTok, ""); rec.Code != 503 {
+		t.Errorf("an agent gone silent: %d %s", rec.Code, rec.Body)
+	}
+	if v, _ := s.securityOf("demo", false); !v.Capable || v.Every != 86400 || v.Findings == nil || len(v.Findings) != 0 || v.Started != nil {
+		t.Errorf("%+v", v)
+	}
+}
+
+func TestSecurityScanFlow(t *testing.T) {
+	st, s, alerts := newSecurityServer()
+	st.PutSnapshot("demo", scanningAgent, time.Now())
+	release := make(chan struct{})
+	asked := answer(st, protocol.Result{OK: true, Output: scanReport()}, release)
+	rec := do(s, "POST", securityPath+"/scan", adminTok, "")
+	var v securityView
+	if json.Unmarshal(rec.Body.Bytes(), &v); rec.Code != 202 || !v.Running || v.By != "admin" || v.Scheduled {
+		t.Fatalf("start: %d %s", rec.Code, rec.Body)
+	}
+	if cmd := <-asked; cmd.Type != protocol.CommandSecurityScan {
+		t.Fatalf("asked for %+v", cmd)
+	}
+	if rec := do(s, "POST", securityPath+"/scan", adminTok, ""); rec.Code != 409 {
+		t.Errorf("a second scan while one runs: %d %s", rec.Code, rec.Body)
+	}
+	close(release)
+	v = waitScan(t, s)
+	if v.Error != "" || v.Scanned == nil || v.ScannedBy != "admin" || len(v.Findings) != 4 || v.Millis != 42 || v.Looked["pods"] != 3 {
+		t.Fatalf("%+v", v)
+	}
+	// One alert for the workload with critical findings; kube-proxy is the
+	// cluster's own.
+	both := []string{"warning shop Deployment/web: Privileged container (app); Secret in an environment variable: AWS access key (AWS_KEY)"}
+	if got := securityAlertsOf(alerts); !slices.Equal(got, both) {
+		t.Errorf("alerts: %q", got)
+	}
+
+	// Accepting the privileged container marks it, and takes it out of the
+	// alert.
+	rec = do(s, "POST", securityPath+"/suppressions", adminTok, `{"check":"privileged","namespace":"shop","object":"Deployment/web","reason":"it drives the GPU"}`)
+	var x settings.Suppression
+	if json.Unmarshal(rec.Body.Bytes(), &x); rec.Code != 201 || x.ID == "" || x.Cluster != "demo" || x.By != "admin" {
+		t.Fatalf("suppress: %d %s", rec.Code, rec.Body)
+	}
+	v, _ = s.securityOf("demo", false)
+	for _, f := range v.Findings {
+		if want := f.Check == "privileged" && f.Namespace == "shop"; (f.Suppressed == x.ID) != want {
+			t.Errorf("%+v suppressed %q", f.SecurityFinding, f.Suppressed)
+		}
+	}
+	if len(v.Suppressions) != 1 || v.Suppressions[0].ID != x.ID {
+		t.Errorf("suppressions: %+v", v.Suppressions)
+	}
+	if got := securityAlertsOf(alerts); !slices.Equal(got, []string{"warning shop Deployment/web: Secret in an environment variable: AWS access key (AWS_KEY)"}) {
+		t.Errorf("alerts: %q", got)
+	}
+	// A brief view, for a page waiting for a scan to end, says how the last
+	// one went without what it found.
+	rec = do(s, "GET", securityPath+"?brief=true", adminTok, "")
+	var brief securityView
+	if json.Unmarshal(rec.Body.Bytes(), &brief); rec.Code != 200 || brief.Running || brief.Scanned == nil || brief.Millis != 42 ||
+		brief.Looked["pods"] != 3 || brief.Findings == nil || len(brief.Findings) != 0 || brief.Suppressions == nil || len(brief.Suppressions) != 0 {
+		t.Errorf("brief: %d %s", rec.Code, rec.Body)
+	}
+	for _, c := range []struct {
+		body string
+		want int
+	}{
+		{`{"check":"privileged","namespace":"shop","object":"Deployment/web","reason":"once more"}`, 409},
+		{`{"check":"no-such-check","reason":"r"}`, 400},
+		{`{"check":"privileged"}`, 400},
+		{`{"check":"privileged","object":"Deployment/*web","reason":"r"}`, 400},
+		{`not json`, 400},
+	} {
+		if rec := do(s, "POST", securityPath+"/suppressions", adminTok, c.body); rec.Code != c.want {
+			t.Errorf("%s: %d, want %d (%s)", c.body, rec.Code, c.want, rec.Body)
+		}
+	}
+	if rec := do(s, "DELETE", securityPath+"/suppressions/"+x.ID, adminTok, ""); rec.Code != 200 {
+		t.Errorf("remove: %d %s", rec.Code, rec.Body)
+	}
+	if rec := do(s, "DELETE", securityPath+"/suppressions/"+x.ID, adminTok, ""); rec.Code != 404 {
+		t.Errorf("remove again: %d %s", rec.Code, rec.Body)
+	}
+	if got := securityAlertsOf(alerts); !slices.Equal(got, both) {
+		t.Errorf("alerts after the suppression went: %q", got)
+	}
+
+	// What admins did is in the audit log, newest first.
+	var entries []AuditEntry
+	json.Unmarshal(do(s, "GET", "/api/v1/audit", adminTok, "").Body.Bytes(), &entries)
+	var did []string
+	for _, e := range entries {
+		if e.Cluster == "demo" {
+			did = append(did, strings.TrimSpace(e.Action+" "+e.Object+" "+e.Detail))
+		}
+	}
+	want := []string{"remove-suppression privileged/shop/Deployment/web it drives the GPU",
+		"add-suppression privileged/shop/Deployment/web it drives the GPU", "security-scan  started"}
+	if !slices.Equal(did, want) {
+		t.Errorf("audit: %q", did)
+	}
+}
+
+func TestSecuritySchedule(t *testing.T) {
+	st, s, alerts := newSecurityServer()
+	start := time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC)
+	var mu sync.Mutex
+	clock := start
+	s.now = func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		return clock
+	}
+	// at moves the clock, the agent reporting then.
+	at := func(d time.Duration, snap *protocol.Snapshot) time.Time {
+		mu.Lock()
+		clock = start.Add(d)
+		now := clock
+		mu.Unlock()
+		st.PutSnapshot("demo", snap, now)
+		return now
+	}
+	running := func() bool {
+		v, _ := s.securityOf("demo", false)
+		return v.Running
+	}
+
+	// A cluster never scanned is due at once.
+	asked := answer(st, protocol.Result{Error: "the agent is busy"}, nil)
+	s.scheduleSecurity(at(0, scanningAgent))
+	<-asked
+	if v := waitScan(t, s); v.Error != "the agent is busy" || !v.Scheduled || v.By != "" || v.Scanned != nil {
+		t.Fatalf("%+v", v)
+	}
+	// One that failed is tried again an hour later, not sooner.
+	if s.scheduleSecurity(at(59*time.Minute, scanningAgent)); running() {
+		t.Fatal("tried again too soon")
+	}
+	asked = answer(st, protocol.Result{OK: true, Output: scanReport()}, nil)
+	s.scheduleSecurity(at(time.Hour, scanningAgent))
+	<-asked
+	if v := waitScan(t, s); v.Error != "" || !v.ScannedScheduled || len(v.Findings) != 4 {
+		t.Fatalf("%+v", v)
+	}
+	if len(securityAlertsOf(alerts)) != 1 {
+		t.Errorf("alerts: %q", securityAlertsOf(alerts))
+	}
+	// Then every 24 hours.
+	if s.scheduleSecurity(at(24*time.Hour+59*time.Minute, scanningAgent)); running() {
+		t.Fatal("scanned again within a day")
+	}
+	// An agent that no longer scans takes the alerts of its scans along.
+	s.scheduleSecurity(at(25*time.Hour, &protocol.Snapshot{}))
+	if got := securityAlertsOf(alerts); len(got) != 0 {
+		t.Errorf("alerts of an agent that no longer scans: %q", got)
+	}
+}

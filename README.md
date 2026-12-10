@@ -294,6 +294,9 @@ where it was left. A server with a [log store](#logs) has a space for it,
   copy as text, for a message to the network team. The agent needs
   `KARTAL_NETWORK_CHECKS` and `rbac-network-checks.yaml`, and each check is
   written to the audit log.
+- **Security scan** (for admins of the whole cluster): how the cluster's
+  workloads are set up for security, and what they keep in the open; see
+  [Security scans](#security-scans).
 - **Network map:** how traffic reaches the pods, left to right, a namespace
   at a time: where it comes in (Traefik's entry points with their ports,
   and the hostPort, host network, LoadBalancer or NodePort that opens them;
@@ -473,6 +476,7 @@ kind of action, set its variable to `"true"` and enable its RBAC file in
 | `rbac-certificates.yaml` | `KARTAL_TLS_SECRETS` | When the certificates of `kubernetes.io/tls` Secrets expire, read every five minutes |
 | `rbac-pod-metrics.yaml` | `KARTAL_POD_METRICS` | The metrics that pods expose, read through the API server: a pod's page on request, the watched metrics every 30 seconds, and the collected workloads |
 | `rbac-network-checks.yaml` | `KARTAL_NETWORK_CHECKS` | Network checks: starting short-lived pods from the agent's own image in its namespace, on the nodes chosen, reading their logs and removing them |
+| `rbac-security.yaml` | `KARTAL_SECURITY_SCAN` | The roles and bindings of the whole cluster, for the [security scan](#security-scans)'s checks of who may do what (roles hold no secrets). The scan runs without it, knowing only the built-in `cluster-admin`, `admin` and `edit` by name |
 
 Three of these grant more than their feature needs, because Kubernetes
 cannot grant less: `rbac-volumes.yaml` gives `get` on `nodes/proxy`, which
@@ -706,6 +710,7 @@ problem that is still there once more.
 | Log lines past their limit | more lines match a [log rule](#log-rules) than it allows |
 | Rollout stuck | a new version is not out after 10 minutes: not every replica runs it and is ready |
 | Agent version differs | a cluster's agent has run another version than the server for 30 minutes, which may not report all the server asks of it; nothing is told while either was built without a version |
+| Critical security finding | the latest [security scan](#security-scans) found something critical in an object (a privileged container, a workload whose token can do everything): one alert per object, a warning, until a scan no longer finds it or it is accepted. The cluster's own namespaces raise none |
 
 The levels can be changed with `KARTAL_ALERT_VOLUME_WARNING` and
 `KARTAL_ALERT_VOLUME_CRITICAL` (percent), `KARTAL_ALERT_NODE_DISK_WARNING`
@@ -1144,6 +1149,65 @@ someone else saved meanwhile is refused, and offered as a copy instead.
 They are kept with the other settings (`KARTAL_SETTINGS_SECRET` or
 `KARTAL_SETTINGS_FILE`), up to 100 dashboards and 600 KiB in all.
 
+## Security scans
+
+An agent with `KARTAL_SECURITY_SCAN=true` looks at how its cluster is set
+up for security, from what the Kubernetes API holds. It runs nothing in the
+containers and needs nothing installed in the cluster, so it works the same
+on any distribution, for apps in any language; it knows Windows nodes and
+their pods, to which Linux's settings do not apply. It checks:
+
+- **What workloads may do to their nodes:** privileged containers, Windows
+  HostProcess containers, the node's process IDs, IPC or network,
+  directories of the node (`hostPath`: the container runtime's socket, `/`
+  or the kubelet's files are critical, read-only ones less so), ports of the
+  node, dangerous capabilities, an unmasked `/proc`, unsafe kernel settings.
+- **Whom they run as, and how tightly:** root (`ContainerAdministrator` on
+  Windows), privilege escalation, seccomp and AppArmor turned off or not
+  set, capabilities not dropped, a writable root filesystem, images without
+  a fixed version, and development or debug modes left on
+  (`ASPNETCORE_ENVIRONMENT=Development`, `NODE_ENV`, Flask's and Django's
+  debuggers and the like).
+- **Secrets in the open:** passwords, tokens and keys in environment
+  variables, command lines and ConfigMaps, whole files included (an
+  `appsettings.json` with a connection string, a `.env`, a private key).
+- **What is reachable from outside:** NodePort and LoadBalancer Services
+  (and whether a load balancer admits only some addresses), Services with
+  `externalIPs`, Ingress hosts without TLS, namespaces without a
+  NetworkPolicy or a Pod Security level.
+- **Who may do what:** roles given to anonymous users, `cluster-admin` given
+  to people and service accounts, and workloads whose service account token
+  can read Secrets, start pods or run commands in them, impersonate, or give
+  itself more. The roles of the whole cluster need `rbac-security.yaml`.
+
+Only findings leave the cluster. A secret found is masked, its first
+characters and its length, and fingerprinted with a key the agent keeps
+(`KARTAL_SECURITY_KEY`, or else its token): the same value shows the same
+fingerprint, so a password used in several places can be told, and nobody
+who reads the report can try passwords against it.
+
+The server scans each cluster whose agent allows it every
+`KARTAL_SECURITY_SCAN_EVERY` (a day), one cluster at a time, and an admin of
+the whole cluster can scan at once from the **Security scan** page. The page
+shows the findings by severity and by check, what each check means and what
+to do about it, and what the scan could not check and why. Findings in the
+cluster's own namespaces (`kube-system` and the like, whose components often
+need what apps should not have) are shown only when asked for.
+
+An admin can **accept** a finding, or every finding of its check on the
+object, in its namespace or in the whole cluster, with a reason, and until
+a date if wanted. An accepted finding stays in the list, marked, and raises
+no alert. Acceptances are kept with the UI's settings (`KARTAL_SETTINGS_SECRET`
+or `KARTAL_SETTINGS_FILE`), and in memory without either. Scans, acceptances
+and their removal are written to the audit log.
+
+A critical finding raises a *Critical security finding* alert for its object
+(a warning), unless it is accepted or in the cluster's own namespaces; the
+alert ends when a scan no longer finds it. The latest report of each cluster
+is kept in memory, and the server scans again soon after a restart. With
+`KARTAL_SECURITY_SCAN_EVERY=off`, alerts restored from `alerts.json` stay
+until an admin scans again.
+
 ## Configuration
 
 ### Server
@@ -1191,6 +1255,7 @@ They are kept with the other settings (`KARTAL_SETTINGS_SECRET` or
 | `KARTAL_REGISTRY_PUBLIC` | — | Where people push and pull, such as `registry.example.org`, shown in the UI's commands |
 | `KARTAL_LOGS_URL` | — | The [log store](#logs)'s search API, such as `http://kartal-logs:8089`; without it there are no stored logs |
 | `KARTAL_LOGS_SECRET` / `_FILE` | — | The secret the server and the log store share, at least 16 characters |
+| `KARTAL_SECURITY_SCAN_EVERY` | `24h` | How often each cluster whose agent runs [security scans](#security-scans) is scanned, at least `10m`; `0` or `off` scans only when an admin asks |
 | `KARTAL_LOG_LEVEL` | `info` | `debug`, `info`, `warn` or `error` |
 
 ### Agent
@@ -1211,6 +1276,8 @@ They are kept with the other settings (`KARTAL_SETTINGS_SECRET` or
 | `KARTAL_POD_METRICS` | `false` | Read the metrics that pods expose (with `rbac-pod-metrics.yaml`) |
 | `KARTAL_NETWORK_CHECKS` | `false` | Allow network checks from the agent and from pods on the nodes (with `rbac-network-checks.yaml`) |
 | `KARTAL_NETWORK_CHECK_IMAGE` | *(the agent's own)* | Image of the check pods; it must hold `/usr/local/bin/kartal-agent` |
+| `KARTAL_SECURITY_SCAN` | `false` | Allow [security scans](#security-scans) (with `rbac-security.yaml` for the cluster's roles) |
+| `KARTAL_SECURITY_KEY` / `_FILE` | *(the agent's token)* | Keys the fingerprints of the secrets a scan finds; the same key in several clusters makes a password used in more than one show the same fingerprint |
 | `KARTAL_DATASOURCE_URLS` | — | Base URLs of the Prometheus and Elasticsearch servers that Explore may query through this agent, separated by commas |
 | `KARTAL_CA_FILE` | — | Extra CA file, if the server uses a private CA |
 | `KARTAL_INSECURE_SKIP_VERIFY` | `false` | Skip TLS verification (testing only) |
@@ -1762,7 +1829,8 @@ are `api/v1/`, `agent/v1/` and `_ui/`.
   removes the `last-applied-configuration` annotation, where `kubectl apply`
   keeps a full copy of the object. ConfigMap and Secret lists are fetched as
   metadata only. Secrets cannot be edited, and Helm release values are never
-  read.
+  read. A [security scan](#security-scans) reads ConfigMaps whole, a few at a
+  time, in the agent; only its findings leave, with every secret masked.
 - The agent's default RBAC is read-only and does not include Secrets. The
   server's own RBAC covers a single Secret, its settings.
 - For certificates, the agent reads only the `tls.crt` of TLS Secrets: the

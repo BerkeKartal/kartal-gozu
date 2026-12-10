@@ -3,6 +3,7 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
@@ -96,6 +97,14 @@ func run(log *slog.Logger) error {
 	// told otherwise.
 	netCheckNS, _ := kube.InClusterNamespace()
 	netCheckImage := config.String("KARTAL_NETWORK_CHECK_IMAGE", "")
+	securityScan, err := config.Bool("KARTAL_SECURITY_SCAN", false)
+	if err != nil {
+		return err
+	}
+	securityKey, err := config.Secret("KARTAL_SECURITY_KEY")
+	if err != nil {
+		return err
+	}
 	namespaces := config.List("KARTAL_NAMESPACES")
 	dataSources, err := agent.ParseDataSourceURLs(config.List("KARTAL_DATASOURCE_URLS"))
 	if err != nil {
@@ -127,6 +136,8 @@ func run(log *slog.Logger) error {
 			AllowNetCheck:     netChecks,
 			NetCheckNamespace: netCheckNS,
 			NetCheckImage:     netCheckImage,
+			AllowSecurity:     securityScan,
+			SecurityKey:       fingerprintKey(securityKey, token),
 			Namespaces:        namespaces,
 			MaxLogBytes:       1 << 20,
 		},
@@ -167,6 +178,18 @@ func kubeClient() (*kube.Client, error) {
 		return kube.New(api, tok, insecure), nil
 	}
 	return kube.InCluster()
+}
+
+// fingerprintKey keys the fingerprints of the secrets that security scans
+// find, so that nobody who sees one can try passwords against it: with
+// KARTAL_SECURITY_KEY, the same in every cluster for a secret used in
+// several to show alike, or else with the agent's token.
+func fingerprintKey(key, token string) []byte {
+	if key == "" {
+		key = token
+	}
+	sum := sha256.Sum256([]byte("kartal-gozu security fingerprints\x00" + key))
+	return sum[:]
 }
 
 // serverClient trusts the system CAs, plus KARTAL_CA_FILE when the server

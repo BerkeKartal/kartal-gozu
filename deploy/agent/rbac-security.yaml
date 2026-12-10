@@ -1,0 +1,26 @@
+# Optional: lets security scans (KARTAL_SECURITY_SCAN) read who may do what,
+# the Roles, ClusterRoles and their bindings, to find anonymous access,
+# cluster-admin's holders and the workloads whose service accounts can do
+# much. Roles hold no secrets, and reading them gives no power. Without this
+# file a scan still checks how the workloads are set up, and knows the roles
+# every cluster has (cluster-admin, admin, edit) by name.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: kartal-agent-security
+rules:
+  - apiGroups: ["rbac.authorization.k8s.io"]
+    resources: ["roles", "rolebindings", "clusterroles", "clusterrolebindings"]
+    verbs: ["get", "list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: kartal-agent-security
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: kartal-agent-security
+subjects:
+  - kind: ServiceAccount
+    name: kartal-agent

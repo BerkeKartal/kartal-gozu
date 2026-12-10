@@ -135,6 +135,13 @@ func (s Settings) clone() Settings {
 	s.Email.To = slices.Clone(s.Email.To)
 	s.Checks = slices.Clone(s.Checks)
 	s.Silences = slices.Clone(s.Silences)
+	s.Suppressions = slices.Clone(s.Suppressions)
+	for i, x := range s.Suppressions {
+		if x.Until != nil {
+			t := *x.Until
+			s.Suppressions[i].Until = &t
+		}
+	}
 	s.LogRules = slices.Clone(s.LogRules)
 	s.Watches = slices.Clone(s.Watches)
 	for i, w := range s.Watches {

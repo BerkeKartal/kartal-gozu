@@ -32,17 +32,19 @@ type Email struct {
 
 // Settings is everything kept.
 type Settings struct {
-	Email       Email        `json:"email"`
-	Checks      []Check      `json:"checks,omitempty"`
-	Silences    []Silence    `json:"silences,omitempty"`
-	LogRules    []LogRule    `json:"logRules,omitempty"`
-	Watches     []Watch      `json:"watches,omitempty"`
-	Collect     Collect      `json:"collect"`
-	DataSources []DataSource `json:"dataSources,omitempty"`
-	Dashboards  []Dashboard  `json:"dashboards,omitempty"`
-	Users       []User       `json:"users,omitempty"`
-	Groups      []Group      `json:"groups,omitempty"`
-	Robots      []Robot      `json:"robots,omitempty"`
+	Email    Email     `json:"email"`
+	Checks   []Check   `json:"checks,omitempty"`
+	Silences []Silence `json:"silences,omitempty"`
+	// Suppressions accept findings of security scans.
+	Suppressions []Suppression `json:"suppressions,omitempty"`
+	LogRules     []LogRule     `json:"logRules,omitempty"`
+	Watches      []Watch       `json:"watches,omitempty"`
+	Collect      Collect       `json:"collect"`
+	DataSources  []DataSource  `json:"dataSources,omitempty"`
+	Dashboards   []Dashboard   `json:"dashboards,omitempty"`
+	Users        []User        `json:"users,omitempty"`
+	Groups       []Group       `json:"groups,omitempty"`
+	Robots       []Robot       `json:"robots,omitempty"`
 }
 
 // maxRecipients keeps a mistake from mailing a whole address book.

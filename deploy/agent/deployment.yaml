@@ -56,6 +56,12 @@ spec:
             # nodes reach, tried from short-lived pods (needs rbac-network-checks.yaml).
             - name: KARTAL_NETWORK_CHECKS
               value: "false"
+            # Security scans, which admins start: privileged containers, host
+            # paths, running as root, passwords and tokens in environment
+            # variables and ConfigMaps, exposed Services; who may do what with
+            # rbac-security.yaml. Only findings leave the cluster, secrets masked.
+            - name: KARTAL_SECURITY_SCAN
+              value: "false"
             # Prometheus and Elasticsearch servers that only this cluster reaches,
             # which Explore may query through this agent: their base URLs,
             # separated by commas. The agent reaches nothing else for it.

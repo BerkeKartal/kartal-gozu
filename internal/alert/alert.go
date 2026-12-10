@@ -83,6 +83,7 @@ var titles = map[string]string{
 	RegistryStoreProblem:      "Image registry blob store not answering",
 	"RolloutStuck":            "Rollout stuck",
 	AgentVersion:              "Agent version differs",
+	SecurityFinding:           "Critical security finding",
 }
 
 // podFailing are the pod reasons worth telling someone about; a pod merely
@@ -337,7 +338,7 @@ func (m *Manager) Observe(cluster string, snap *protocol.Snapshot, now time.Time
 // ownedElsewhere are the kinds of a cluster's alerts that something other
 // than its snapshot finds.
 var ownedElsewhere = map[string]bool{
-	"AgentOffline": true, MetricLimit: true, RolloutStuck: true, AgentVersion: true,
+	"AgentOffline": true, MetricLimit: true, RolloutStuck: true, AgentVersion: true, SecurityFinding: true,
 }
 
 // VolumeLevels are how full a volume may get, in percent, before it is a
@@ -534,6 +535,22 @@ func (m *Manager) ObserveAgentVersion(cluster, detail string, now time.Time) {
 		found[a.key()] = a
 	}
 	m.update(cluster, found, func(a *Alert) bool { return a.Kind == AgentVersion }, true, now)
+}
+
+// SecurityFinding is the kind of alert for an object that a security
+// scan found critically weak: a privileged container, a workload whose
+// token can do everything, anonymous access.
+const SecurityFinding = "SecurityFinding"
+
+// ObserveSecurity replaces a cluster's alerts of security scans with those
+// of its latest scan, which saw all there is.
+func (m *Manager) ObserveSecurity(cluster string, alerts []Alert, now time.Time) {
+	found := map[string]Alert{}
+	for _, a := range alerts {
+		a.Cluster, a.Kind = cluster, SecurityFinding
+		found[a.key()] = a
+	}
+	m.update(cluster, found, func(a *Alert) bool { return a.Kind == SecurityFinding }, true, now)
 }
 
 // The kinds of the image registry's alerts, which belong to no cluster.

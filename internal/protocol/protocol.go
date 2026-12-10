@@ -69,6 +69,9 @@ const (
 	// people give, from the agent and from short-lived pods on the nodes
 	// (KARTAL_NETWORK_CHECKS).
 	CapabilityNetCheck = "netcheck"
+	// CapabilitySecurity covers security scans (CommandSecurityScan), which
+	// read the workloads' setups and the ConfigMaps' contents.
+	CapabilitySecurity = "security"
 )
 
 // Resources is an amount of CPU (millicores), memory (bytes), pod slots and
@@ -600,7 +603,59 @@ const (
 	// CommandNetworkPolicies returns the PolicyReport of a pod (Namespace,
 	// Name): the NetworkPolicies that decide who may reach its Port.
 	CommandNetworkPolicies = "network-policies"
+	// CommandSecurityScan looks at how the cluster's workloads are set up
+	// for security and returns a SecurityReport.
+	CommandSecurityScan = "security-scan"
 )
+
+// SecurityReport is what a security scan of a cluster found: risky setups
+// of workloads, secrets kept in the open (masked), what is exposed, and
+// what roles give to whom.
+type SecurityReport struct {
+	Findings []SecurityFinding `json:"findings"`
+	// Looked counts what was looked at: "pods", "workloads", "configMaps",
+	// "services", "ingresses", "namespaces", "roleBindings".
+	Looked map[string]int `json:"looked"`
+	// Skipped are the checks that could not run, and why, such as roles
+	// that the agent may not read.
+	Skipped []string `json:"skipped,omitempty"`
+	// Truncated says more was found than a report holds: the least severe
+	// findings were left out.
+	Truncated bool `json:"truncated,omitempty"`
+	// Millis is how long the scan took.
+	Millis int64 `json:"millis"`
+}
+
+// SecurityFinding is one thing a security scan found.
+type SecurityFinding struct {
+	// Check says what was found, such as "privileged" or "secret-in-env",
+	// and Severity how bad it is: CRITICAL, HIGH, MEDIUM or LOW.
+	Check    string `json:"check"`
+	Severity string `json:"severity"`
+	// Title says it in a few words; for a secret, what kind it is.
+	Title     string `json:"title"`
+	Namespace string `json:"namespace,omitempty"`
+	// Object is where it was found, as Kind/name: the workload a pod
+	// belongs to (Deployment/web), a ConfigMap, a Service, a binding.
+	Object    string `json:"object"`
+	Container string `json:"container,omitempty"`
+	// Detail tells what exactly, such as the path of a node's directory.
+	Detail string `json:"detail,omitempty"`
+	// Key is the name a secret was set to (an environment variable, a key
+	// of a ConfigMap); Masked shows its start and length, and Fingerprint
+	// tells one value from another without showing it. Line and Excerpt
+	// (masked) say where it is in a ConfigMap's file.
+	Key         string `json:"key,omitempty"`
+	Masked      string `json:"masked,omitempty"`
+	Fingerprint string `json:"fingerprint,omitempty"`
+	Line        int    `json:"line,omitempty"`
+	Excerpt     string `json:"excerpt,omitempty"`
+	// System says it is in a namespace of the cluster's own components
+	// (kube-system and the like), which often need what apps should not
+	// have; Windows that the pod runs on Windows.
+	System  bool `json:"system,omitempty"`
+	Windows bool `json:"windows,omitempty"`
+}
 
 // Limits of one network check.
 const (

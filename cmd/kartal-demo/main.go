@@ -50,6 +50,7 @@ import (
 	"github.com/BerkeKartal/kartal-gozu/internal/silence"
 	"github.com/BerkeKartal/kartal-gozu/internal/sizing"
 	"github.com/BerkeKartal/kartal-gozu/internal/store"
+	"github.com/BerkeKartal/kartal-gozu/internal/suppress"
 	"github.com/BerkeKartal/kartal-gozu/internal/tsdb"
 	"github.com/BerkeKartal/kartal-gozu/internal/uptime"
 )
@@ -88,9 +89,9 @@ func run(listen, adminToken string, namespaces int, withLDAP, withRegistry bool,
 	defer stop()
 
 	clusters := []demoCluster{
-		{"production", &fakekube.Server{Extra: namespaces, Live: true, NetCheckDelay: 4 * time.Second, Network: true}},
+		{"production", &fakekube.Server{Extra: namespaces, Live: true, NetCheckDelay: 4 * time.Second, Network: true, SecurityScans: true}},
 		// Staging runs release candidates of every other team's app.
-		{"staging", &fakekube.Server{Extra: 4, NoMetrics: true, Variant: "-rc1"}},
+		{"staging", &fakekube.Server{Extra: 4, NoMetrics: true, Variant: "-rc1", SecurityScans: true}},
 	}
 	// "lab" has no agent, to show how a cluster that never connected looks.
 	st := store.New("production", "staging", "lab")
@@ -158,7 +159,10 @@ func run(listen, adminToken string, namespaces int, withLDAP, withRegistry bool,
 		DataSources:    dataSources,
 		Dashboards:     dashboard.New(keeper),
 		Silences:       silences,
-		LogRules:       logRules,
+		Suppressions:   suppress.New(keeper),
+		// The clusters are scanned for security once they are up, then daily.
+		SecurityScanEvery: 24 * time.Hour,
+		LogRules:          logRules,
 		// The browser looks up what is newer: Kartal Gözü's commits, and the
 		// vulnerabilities of the made-up clusters' Kubernetes.
 		Version:        "demo",
@@ -274,7 +278,9 @@ func run(listen, adminToken string, namespaces int, withLDAP, withRegistry bool,
 			Executor: &agent.Executor{Kube: kc, AllowWrite: true, AllowExec: true, AllowEdit: true, AllowScrape: true, DataSourceURLs: sources(c.name, esAllowed),
 				// Network checks start their pods in the fake API, which makes up
 				// what they find; the agent's own attempts are real.
-				AllowNetCheck: true, NetCheckNamespace: "kartal-gozu", NetCheckImage: "kartal-gozu:demo"},
+				AllowNetCheck: true, NetCheckNamespace: "kartal-gozu", NetCheckImage: "kartal-gozu:demo",
+				// The fake API holds a made-up password for the scan to find.
+				AllowSecurity: true, SecurityKey: []byte(fmt.Sprintf("demo-security-key-%02d", i))},
 			Interval:    5 * time.Second,
 			PollWait:    15 * time.Second,
 			Concurrency: 2,

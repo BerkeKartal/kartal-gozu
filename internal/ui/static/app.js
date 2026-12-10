@@ -21,16 +21,17 @@ const TOKEN_KEY = 'kartal.token';
 const VIEWS = ['overview', 'pods', 'deployments', 'statefulsets', 'daemonsets', 'jobs', 'cronjobs', 'workloads',
   'netmap', 'services', 'ingresses', 'configmaps', 'secrets', 'certificates', 'volumeclaims', 'helm', 'nodes', 'namespaces', 'events',
   'alerts', 'appmetrics', 'explore', 'dashboards', 'uptime', 'changes', 'releases', 'audit', 'users', 'resources',
-  'placement', 'netcheck', 'sizing', 'probes', 'rollouts', 'updates', ...REGISTRY_VIEWS, ...LOG_VIEWS, 'groups', 'access', 'sessions', 'adminlog'];
+  'placement', 'netcheck', 'security', 'sizing', 'probes', 'rollouts', 'updates', ...REGISTRY_VIEWS, ...LOG_VIEWS, 'groups', 'access', 'sessions', 'adminlog'];
 // Views that are not about one namespace.
 const CLUSTER_SCOPED = new Set(['nodes', 'namespaces', 'alerts', 'uptime', 'releases', 'audit', 'explore', 'dashboards', 'users',
-  'placement', 'netcheck', 'updates', ...REGISTRY_VIEWS, ...LOG_VIEWS, 'groups', 'access', 'sessions', 'adminlog']);
+  'placement', 'netcheck', 'security', 'updates', ...REGISTRY_VIEWS, ...LOG_VIEWS, 'groups', 'access', 'sessions', 'adminlog']);
 // Views that show every cluster at once.
 const ALL_CLUSTERS = new Set(['alerts', 'releases', 'audit', 'explore', 'dashboards', 'updates']);
 // Views of the server itself: the addresses it checks, its users.
 const SERVER_VIEWS = new Set(['uptime', 'users']);
-// Views whose data the agent fetches live; they reload on demand only.
-const LIVE_VIEWS = new Set(['resources', 'helm', 'explore', 'dashboards', 'netcheck', ...LOG_VIEWS]);
+// Views whose data the agent fetches live, or that are large and change
+// seldom (a security scan's report); they reload on demand only.
+const LIVE_VIEWS = new Set(['resources', 'helm', 'explore', 'dashboards', 'netcheck', 'security', ...LOG_VIEWS]);
 const WORKLOAD_KINDS = new Set(['Deployment', 'StatefulSet', 'DaemonSet']);
 const KIND_VIEW = {
   Pod: 'pods', Deployment: 'deployments', StatefulSet: 'statefulsets', DaemonSet: 'daemonsets',
@@ -85,7 +86,7 @@ const NAV = [
   { group: 'grpConfig', items: ['configmaps', 'secrets', 'certificates'] },
   { group: 'grpStorage', items: ['volumeclaims'] },
   { group: 'grpApps', items: ['helm', 'releases', 'rollouts', 'sizing', 'probes'] },
-  { group: 'grpCluster', items: ['nodes', 'namespaces', 'events', 'placement', 'netcheck'] },
+  { group: 'grpCluster', items: ['nodes', 'namespaces', 'events', 'placement', 'netcheck', 'security'] },
   { group: 'grpOps', items: ['changes', 'audit', 'updates'] },
   { items: ['resources'] },
   { items: ['dashboards', 'explore', 'appmetrics', 'alerts', 'uptime'] },
@@ -229,6 +230,75 @@ const STRINGS = {
     ncNoAnswer: 'no answer', ncNoTargets: 'Write at least one host:port to try.', ncChooseFrom: 'Choose where to try from: the agent pod, nodes or both.',
     ncOff: 'This cluster’s agent does not run network checks. Set KARTAL_NETWORK_CHECKS to "true" and apply deploy/agent/rbac-network-checks.yaml.',
     'nc.ok': 'ok', 'nc.timeout': 'timeout', 'nc.refused': 'refused', 'nc.dns': 'DNS', 'nc.unreachable': 'no route', 'nc.error': 'error',
+    security: 'Security scan',
+    secOff: 'This cluster’s agent does not run security scans. Set KARTAL_SECURITY_SCAN to "true" in its deployment, and apply deploy/agent/rbac-security.yaml for the checks of roles and bindings.',
+    secHint: 'How the workloads are set up (what they may do to their nodes, whom they run as), passwords and tokens kept in the open, what is reachable from outside the cluster, and what roles give to whom. The agent reads the Kubernetes API only: nothing runs in the containers. Secrets are masked before they leave the cluster: no one sees them whole here.',
+    secScan: 'Scan now', secScanning: 'Scanning for {0} now, started {1}…', secStarted: 'The scan started. It takes from seconds to minutes, by the size of the cluster.',
+    secNever: 'Not scanned yet.', secScanned: 'Scanned {0} ago {1}', secBy: 'by {0}', secBySchedule: 'by the schedule', secTook: 'took {0}',
+    secFailed: 'The last scan, started {0} ago, failed: {1}', secEvery: 'The server scans this cluster by itself every {0}.',
+    secEveryOff: 'The server scans only when asked (KARTAL_SECURITY_SCAN_EVERY is off).',
+    secLooked: 'Looked at {0}', 'secLooked.pods': '{0} pods', 'secLooked.workloads': '{0} workloads', 'secLooked.configMaps': '{0} ConfigMaps',
+    'secLooked.services': '{0} Services', 'secLooked.ingresses': '{0} Ingresses', 'secLooked.namespaces': '{0} namespaces', 'secLooked.roleBindings': '{0} role bindings',
+    secChecks: 'Checks', secAllChecks: 'All checks', secAll: 'All', secShowSystem: 'Show the cluster’s own', secShowAccepted: 'Show accepted',
+    secShowSystemHelp: 'kube-system and the like: the cluster’s own components often need what apps should not have.',
+    secHidden: 'Not shown: {0}.', secHiddenSystem: '{0} of the cluster’s own', secHiddenAccepted: '{0} accepted', secNothing: '✓ The scan found nothing.', secNothingShown: 'Nothing to show with these filters.',
+    'sec.col.severity': 'Severity', 'sec.col.where': 'Where', 'sec.col.finding': 'Finding', 'sec.col.count': 'Found',
+    'sec.col.scope': 'What', 'sec.col.reason': 'Why', 'sec.col.by': 'By', 'sec.col.until': 'Until',
+    secLine: 'line {0}', secContainer: 'container {0}', secWindows: 'Windows', secSystemBadge: 'cluster’s own', secAcceptedBadge: 'accepted',
+    secFingerprint: 'Fingerprint of the value: the same value has the same fingerprint, here and in the other findings.',
+    secMore: 'Showing {0} of {1}: narrow the list with the filters or the search.', secTruncated: 'More was found than a report holds: the least severe findings were left out.',
+    secSkipped: 'Not checked', 'secDetail.unless the image sets a user': 'unless the image sets a user',
+    secAccept: 'Accept', secAcceptTitle: 'Accept a finding',
+    secAcceptHelp: 'An accepted finding stays in the list, marked as such, and raises no alert. Say why, for whoever reads it later.',
+    secScope: 'Accept', secScopeExact: 'this finding only ({0})', secScopeObject: 'this check on {0}', secScopeNamespace: 'this check in namespace {0}',
+    secScopeCluster: 'this check in the whole cluster', secReason: 'Why', secReasonHint: 'such as: the GPU driver needs it', secUntil: 'Until',
+    secUntilHelp: 'Empty: until removed.', secForever: 'until removed', secAcceptSaved: 'Accepted.', secNeedReason: 'Say why it is accepted.',
+    secAccepted: 'Accepted ({0})', secUnaccept: 'Remove', secUnacceptTitle: 'Remove the acceptance',
+    secUnacceptConfirm: 'What it covers counts again, and may raise alerts.', secUnaccepted: 'Removed.',
+    secNotKept: 'Accepted findings are kept in memory only: a restart of the server forgets them.',
+    'sec.privileged': 'Privileged container', 'sec.host-process': 'Windows HostProcess container',
+    'sec.host-pid': 'Shares the node\'s process IDs (hostPID)', 'sec.host-ipc': 'Shares the node\'s IPC (hostIPC)',
+    'sec.host-network': 'Uses the node\'s network (hostNetwork)', 'sec.host-path': 'Mounts a directory of the node (hostPath)',
+    'sec.host-port': 'Takes a port of the node (hostPort)', 'sec.capabilities': 'Dangerous capability added', 'sec.proc-mount': 'Unmasked /proc',
+    'sec.unsafe-sysctl': 'Unsafe kernel setting (sysctl)', 'sec.runs-as-root': 'Runs as root', 'sec.runs-as-administrator': 'Runs as ContainerAdministrator',
+    'sec.privilege-escalation': 'Privilege escalation allowed', 'sec.seccomp-unconfined': 'Seccomp turned off', 'sec.apparmor-unconfined': 'AppArmor turned off',
+    'sec.seccomp-not-set': 'No seccomp profile', 'sec.capabilities-not-dropped': 'Capabilities not dropped', 'sec.writable-filesystem': 'Writable root filesystem',
+    'sec.latest-image': 'Image without a fixed version', 'sec.debug-mode': 'Development or debug mode',
+    'sec.secret-in-env': 'Secret in an environment variable', 'sec.secret-in-args': 'Secret in the command line', 'sec.secret-in-configmap': 'Secret in a ConfigMap',
+    'sec.external-ips': 'Service with externalIPs', 'sec.exposed-service': 'Reachable from outside the cluster', 'sec.ingress-without-tls': 'Ingress host without TLS',
+    'sec.no-network-policy': 'Namespace without a NetworkPolicy', 'sec.no-pod-security': 'Namespace without a Pod Security level',
+    'sec.anonymous-access': 'Role given to anonymous users', 'sec.cluster-admin': 'cluster-admin given', 'sec.powerful-workload': 'Workload with a powerful service account',
+    'secHelp.privileged': 'A privileged container can do anything on its node: read the files and secrets of every other container, load kernel modules, take the node over. Remove securityContext.privileged; add only the capabilities it needs.',
+    'secHelp.host-process': 'A HostProcess container runs as a process of the Windows node itself, outside any container’s isolation. Keep it for node agents; give apps a normal Windows container.',
+    'secHelp.host-pid': 'With the node’s process IDs the container sees every process of the node, can signal and trace them and read their environment. Remove hostPID.',
+    'secHelp.host-ipc': 'With the node’s IPC the container can read the shared memory of the node’s other processes. Remove hostIPC.',
+    'secHelp.host-network': 'On the node’s network the container listens on the node’s addresses, sees its traffic, and NetworkPolicies do not hold it. Remove hostNetwork; reach it through a Service.',
+    'secHelp.host-path': 'A directory of the node lets the container read, and often change, the node’s files; the container runtime’s socket, or /, is a way out of the container. Use a volume of Kubernetes instead: an emptyDir, a PersistentVolumeClaim, a ConfigMap.',
+    'secHelp.host-port': 'A hostPort opens a port on the node’s own address, around Services and NetworkPolicies. Reach the container through a Service instead.',
+    'secHelp.capabilities': 'Capabilities such as SYS_ADMIN, NET_ADMIN or SYS_PTRACE give a container much of root’s power over the node’s kernel. Drop ALL and add back only what it needs, such as NET_BIND_SERVICE.',
+    'secHelp.proc-mount': 'An unmasked /proc shows the node’s kernel settings and lets the container change some of them. Leave procMount at Default.',
+    'secHelp.unsafe-sysctl': 'Kubernetes does not count this kernel setting as safe: it reaches past the pod, to the node and its other pods. Leave it out, or set it on the node.',
+    'secHelp.runs-as-root': 'A process that runs as root in its container is root on the node once it breaks out. Set runAsNonRoot: true and a runAsUser (.NET 8 and later images have the user app, UID 1654; many other images have one too).',
+    'secHelp.runs-as-administrator': 'ContainerAdministrator is the administrator of the Windows container. Set securityContext.windowsOptions.runAsUserName: ContainerUser.',
+    'secHelp.privilege-escalation': 'Unless allowPrivilegeEscalation is false, a process can gain more privileges than it started with, through setuid programs. Set it to false.',
+    'secHelp.seccomp-unconfined': 'Seccomp limits the kernel calls a container can make; Unconfined turns that off. Use RuntimeDefault.',
+    'secHelp.apparmor-unconfined': 'AppArmor limits what a container can reach on its node; unconfined turns that off. Use the runtime’s default profile.',
+    'secHelp.seccomp-not-set': 'Without a seccomp profile the container may make any kernel call, most of which it never needs. Set seccompProfile.type: RuntimeDefault for the pod.',
+    'secHelp.capabilities-not-dropped': 'Containers get a set of capabilities by default, such as NET_RAW, which lets them forge network packets. Drop ALL and add back only what is needed.',
+    'secHelp.writable-filesystem': 'A container that can write its own files lets an attacker change its programs and leave tools behind. Set readOnlyRootFilesystem: true and give it an emptyDir for what it writes (/tmp; for ASP.NET Core, its data protection keys as well).',
+    'secHelp.latest-image': 'An image without a fixed version (:latest, or no tag) can change under the same name: no one can tell what runs, and two nodes may run different versions. Pin a version, or better a digest.',
+    'secHelp.debug-mode': 'A development or debug setting shows errors, with their stack traces and configuration, to whoever causes them: ASP.NET Core’s developer exception page, the debuggers of Flask or Django, which can run code. Set the environment to Production.',
+    'secHelp.secret-in-env': 'A password or token written in a pod’s environment is in its spec: whoever may read the workload, its revisions or its events reads it too. Put it in a Secret and refer to it with valueFrom.secretKeyRef; change the value, since it has been seen.',
+    'secHelp.secret-in-args': 'A password or token on the command line shows in the pod’s spec and in the node’s list of processes. Read it from a Secret, as a file or an environment variable.',
+    'secHelp.secret-in-configmap': 'ConfigMaps are not meant for secrets: whoever may read the namespace’s configuration reads them, and they are often kept in Git. Move it to a Secret (for appsettings.json, an environment variable from a Secret, such as ConnectionStrings__Db, overrides the file), and change the value.',
+    'secHelp.external-ips': 'A Service with externalIPs takes the traffic for those addresses on every node: whoever may make Services can take another’s address over this way (CVE-2020-8554). Use a LoadBalancer or an Ingress, and refuse externalIPs with an admission policy.',
+    'secHelp.exposed-service': 'Reachable from outside the cluster, through a NodePort or a load balancer. Make sure it is meant to be; limit a load balancer with loadBalancerSourceRanges.',
+    'secHelp.ingress-without-tls': 'These hosts are served over plain HTTP: what users send, passwords and session cookies included, crosses the network readable. Add a tls section with a certificate (cert-manager can make them).',
+    'secHelp.no-network-policy': 'Without a NetworkPolicy, every pod of the cluster may reach the pods of this namespace, and they may reach everything. Add a policy that lets in only what should come in.',
+    'secHelp.no-pod-security': 'Without a Pod Security level, nothing keeps a pod of this namespace from being privileged or mounting the node’s files. Label the namespace pod-security.kubernetes.io/enforce=baseline (restricted, where the workloads allow).',
+    'secHelp.anonymous-access': 'This role is given to users who have not signed in: anyone who reaches the API server has it. Remove the binding.',
+    'secHelp.cluster-admin': 'cluster-admin may do anything in every namespace. Give people and service accounts roles that fit what they do.',
+    'secHelp.powerful-workload': 'The pods of this workload hold the token of a service account that can do much: whoever takes one of its containers over can do as much. Give the account a smaller role, or set automountServiceAccountToken: false if it does not call the API.',
     npHint: 'The connection was dropped on the way: a NetworkPolicy may keep the API server out.', npLook: 'Check NetworkPolicies',
     npTitle: 'Who may reach {0} on port {1}', npPod: 'Pod {0}', npNoPod: 'No running pod of this workload was found.',
     'np.none': 'No NetworkPolicy limits who reaches this pod. Look elsewhere: a firewall on the node, or whether the pod listens on port {0}.',
@@ -380,7 +450,7 @@ const STRINGS = {
     'alert.RegistryJobFailed': 'Image registry job failed', 'alert.RegistryDamaged': 'Image registry blobs damaged',
     'alert.RegistryQuota': 'Image registry project near its quota',
     'alert.RegistryVulnerableRunning': 'Vulnerable image running', 'alert.RegistryStoreFull': 'Image registry blob store filling up',
-    'alert.RegistryStoreProblem': 'Image registry blob store not answering',
+    'alert.RegistryStoreProblem': 'Image registry blob store not answering', 'alert.SecurityFinding': 'Critical security finding',
     updates: 'Updates & security',
     updHint: 'What runs, and what is newer. Your browser asks GitHub and OSV.dev, the open source vulnerability database, itself: the server may have no way out to the internet. Only the repository’s name and the version numbers are sent.',
     updOff: 'Looking up what is newer is turned off on this server (KARTAL_VERSION_LOOKUPS=false): the versions are only compared with each other.',
@@ -397,7 +467,7 @@ const STRINGS = {
     updVulns: '{0} known, {1} fixed in a newer version', updNotYet: 'not looked up yet', updNoFix: 'no fix yet', updFixedIn: 'fixed in {0}',
     updNoKube: 'No cluster has reported its version yet.',
     updDistro: 'Packaged Kubernetes (EKS, GKE, AKS, k3s, RKE2, OpenShift…) may carry fixes in versions of its own; its bulletins have the last word. Versions are matched by the upstream release they stand for.',
-    'sev.CRITICAL': 'critical', 'sev.HIGH': 'high', 'sev.MODERATE': 'moderate', 'sev.LOW': 'low', 'sev.unknown': 'severity unknown',
+    'sev.CRITICAL': 'critical', 'sev.HIGH': 'high', 'sev.MODERATE': 'moderate', 'sev.MEDIUM': 'medium', 'sev.LOW': 'low', 'sev.unknown': 'severity unknown',
     viaMCP: 'Made through MCP, by an AI assistant or agent',
     alertsAfterBoth: 'A critical problem is notified once it has lasted {0}, any other after {1}; problems that start or end together go out as one message.',
     logRules: 'Log rules', lrAdd: 'Log rule', lrNew: 'New log rule', lrEdit: 'Edit log rule', lrNone: 'No log rule yet.',
@@ -1080,6 +1150,75 @@ const STRINGS = {
     ncNoAnswer: 'yanıt yok', ncNoTargets: 'Denenecek en az bir host:port yazın.', ncChooseFrom: 'Nereden deneneceğini seçin: agent pod’u, node’lar ya da ikisi.',
     ncOff: 'Bu cluster’ın agent’ı bağlantı testi yapmıyor. KARTAL_NETWORK_CHECKS’i "true" yapın ve deploy/agent/rbac-network-checks.yaml’ı uygulayın.',
     'nc.ok': 'açık', 'nc.timeout': 'zaman aşımı', 'nc.refused': 'reddedildi', 'nc.dns': 'DNS', 'nc.unreachable': 'yol yok', 'nc.error': 'hata',
+    security: 'Güvenlik taraması',
+    secOff: 'Bu cluster’ın agent’ı güvenlik taraması yapmıyor. Deployment’ında KARTAL_SECURITY_SCAN’i "true" yapın; rol ve bağlama (binding) kontrolleri için deploy/agent/rbac-security.yaml’ı da uygulayın.',
+    secHint: 'İş yüklerinin nasıl kurulduğu (node’larına neler yapabildikleri, hangi kullanıcıyla çalıştıkları), açıkta tutulan parola ve token’lar, cluster dışından nelere erişilebildiği ve rollerin kime ne verdiği. Agent yalnızca Kubernetes API’sini okur: konteynerlerde hiçbir şey çalıştırılmaz. Gizli bilgiler cluster’dan çıkmadan maskelenir: burada kimse onları tam görmez.',
+    secScan: 'Şimdi tara', secScanning: '{1} başlatılan tarama {0} sürüyor…', secStarted: 'Tarama başladı. Cluster’ın büyüklüğüne göre birkaç saniyeden birkaç dakikaya kadar sürer.',
+    secNever: 'Henüz taranmadı.', secScanned: '{0} önce {1} tarandı', secBy: '{0} tarafından', secBySchedule: 'zamanlayıcıyla', secTook: '{0} sürdü',
+    secFailed: '{0} önce başlayan son tarama başarısız oldu: {1}', secEvery: 'Sunucu bu cluster’ı {0} arayla kendiliğinden tarar.',
+    secEveryOff: 'Sunucu yalnızca istenince tarar (KARTAL_SECURITY_SCAN_EVERY kapalı).',
+    secLooked: 'Bakılan: {0}', 'secLooked.pods': '{0} pod', 'secLooked.workloads': '{0} iş yükü', 'secLooked.configMaps': '{0} ConfigMap',
+    'secLooked.services': '{0} Service', 'secLooked.ingresses': '{0} Ingress', 'secLooked.namespaces': '{0} namespace', 'secLooked.roleBindings': '{0} rol bağlaması',
+    secChecks: 'Kontroller', secAllChecks: 'Tüm kontroller', secAll: 'Tümü', secShowSystem: 'Cluster’ın kendi bileşenlerini göster', secShowAccepted: 'Kabul edilenleri göster',
+    secShowSystemHelp: 'kube-system ve benzerleri: cluster’ın kendi bileşenleri çoğu zaman uygulamaların sahip olmaması gerekenlere ihtiyaç duyar.',
+    secHidden: 'Gösterilmeyen: {0}.', secHiddenSystem: 'cluster’ın kendi bileşenlerinden {0}', secHiddenAccepted: 'kabul edilen {0}', secNothing: '✓ Tarama bir şey bulmadı.', secNothingShown: 'Bu filtrelerle gösterilecek bir şey yok.',
+    'sec.col.severity': 'Önem', 'sec.col.where': 'Nerede', 'sec.col.finding': 'Bulgu', 'sec.col.count': 'Bulunan',
+    'sec.col.scope': 'Ne', 'sec.col.reason': 'Neden', 'sec.col.by': 'Kim', 'sec.col.until': 'Ne zamana kadar',
+    secLine: '{0}. satır', secContainer: '{0} konteyneri', secWindows: 'Windows', secSystemBadge: 'cluster’ın kendi', secAcceptedBadge: 'kabul edildi',
+    secFingerprint: 'Değerin parmak izi: aynı değerin parmak izi de aynıdır, burada da diğer bulgularda da.',
+    secMore: '{1} bulgudan {0} tanesi gösteriliyor: listeyi filtrelerle ya da aramayla daraltın.', secTruncated: 'Bir rapora sığandan fazlası bulundu: en az önemli bulgular dışarıda kaldı.',
+    secSkipped: 'Kontrol edilemeyenler', 'secDetail.unless the image sets a user': 'imaj bir kullanıcı belirlemiyorsa',
+    secAccept: 'Kabul et', secAcceptTitle: 'Bulguyu kabul et',
+    secAcceptHelp: 'Kabul edilen bulgu listede işaretli olarak kalır ve alarm üretmez. Sonra okuyacak kişi için nedenini yazın.',
+    secScope: 'Kabul edilen', secScopeExact: 'yalnızca bu bulgu ({0})', secScopeObject: '{0} için bu kontrol', secScopeNamespace: '{0} namespace’inde bu kontrol',
+    secScopeCluster: 'tüm cluster’da bu kontrol', secReason: 'Neden', secReasonHint: 'örneğin: GPU sürücüsü bunu gerektiriyor', secUntil: 'Ne zamana kadar',
+    secUntilHelp: 'Boş: kaldırılana kadar.', secForever: 'kaldırılana kadar', secAcceptSaved: 'Kabul edildi.', secNeedReason: 'Neden kabul edildiğini yazın.',
+    secAccepted: 'Kabul edilenler ({0})', secUnaccept: 'Kaldır', secUnacceptTitle: 'Kabulü kaldır',
+    secUnacceptConfirm: 'Kapsadığı bulgular yeniden sayılır ve alarm üretebilir.', secUnaccepted: 'Kaldırıldı.',
+    secNotKept: 'Kabul edilen bulgular yalnızca bellekte tutuluyor: sunucu yeniden başlarsa unutulur.',
+    'sec.privileged': 'Ayrıcalıklı konteyner', 'sec.host-process': 'Windows HostProcess konteyneri',
+    'sec.host-pid': 'Node’un süreç kimliklerini paylaşıyor (hostPID)', 'sec.host-ipc': 'Node’un IPC’sini paylaşıyor (hostIPC)',
+    'sec.host-network': 'Node’un ağını kullanıyor (hostNetwork)', 'sec.host-path': 'Node’un bir dizinini bağlıyor (hostPath)',
+    'sec.host-port': 'Node’un bir portunu alıyor (hostPort)', 'sec.capabilities': 'Tehlikeli yetenek (capability) eklenmiş', 'sec.proc-mount': 'Maskelenmemiş /proc',
+    'sec.unsafe-sysctl': 'Güvensiz çekirdek ayarı (sysctl)', 'sec.runs-as-root': 'Root olarak çalışıyor', 'sec.runs-as-administrator': 'ContainerAdministrator olarak çalışıyor',
+    'sec.privilege-escalation': 'Yetki yükseltmeye izin var', 'sec.seccomp-unconfined': 'Seccomp kapalı', 'sec.apparmor-unconfined': 'AppArmor kapalı',
+    'sec.seccomp-not-set': 'Seccomp profili yok', 'sec.capabilities-not-dropped': 'Yetenekler (capabilities) bırakılmamış', 'sec.writable-filesystem': 'Yazılabilir kök dosya sistemi',
+    'sec.latest-image': 'Sabit sürümsüz imaj', 'sec.debug-mode': 'Geliştirme ya da hata ayıklama modu',
+    'sec.secret-in-env': 'Ortam değişkeninde gizli bilgi', 'sec.secret-in-args': 'Komut satırında gizli bilgi', 'sec.secret-in-configmap': 'ConfigMap’te gizli bilgi',
+    'sec.external-ips': 'externalIPs’li Service', 'sec.exposed-service': 'Cluster dışından erişilebiliyor', 'sec.ingress-without-tls': 'TLS’siz Ingress host’u',
+    'sec.no-network-policy': 'NetworkPolicy’si olmayan namespace', 'sec.no-pod-security': 'Pod Security seviyesi olmayan namespace',
+    'sec.anonymous-access': 'Anonim kullanıcılara verilmiş rol', 'sec.cluster-admin': 'cluster-admin verilmiş', 'sec.powerful-workload': 'Güçlü servis hesaplı iş yükü',
+    'secHelp.privileged': 'Ayrıcalıklı bir konteyner node’unda her şeyi yapabilir: diğer konteynerlerin dosyalarını ve gizli bilgilerini okur, çekirdek modülü yükler, node’u ele geçirir. securityContext.privileged’ı kaldırın; yalnızca gereken yetenekleri (capabilities) ekleyin.',
+    'secHelp.host-process': 'HostProcess konteyneri Windows node’unun kendi süreci olarak, konteyner yalıtımı olmadan çalışır. Bunu node ajanlarına bırakın; uygulamalara normal bir Windows konteyneri verin.',
+    'secHelp.host-pid': 'Node’un süreç kimlikleriyle konteyner node’daki her süreci görür; onlara sinyal gönderebilir, onları izleyebilir ve ortam değişkenlerini okuyabilir. hostPID’i kaldırın.',
+    'secHelp.host-ipc': 'Node’un IPC’siyle konteyner node’daki diğer süreçlerin paylaşılan belleğini okuyabilir. hostIPC’yi kaldırın.',
+    'secHelp.host-network': 'Node’un ağında konteyner node’un adreslerinde dinler, trafiğini görür ve NetworkPolicy’ler onu tutmaz. hostNetwork’ü kaldırın; ona bir Service ile ulaşın.',
+    'secHelp.host-path': 'Node’un bir dizini konteynerin node’un dosyalarını okumasına, çoğu zaman değiştirmesine izin verir; konteyner çalışma ortamının soketi ya da / konteynerden dışarı çıkış yoludur. Yerine bir Kubernetes birimi kullanın: emptyDir, PersistentVolumeClaim, ConfigMap.',
+    'secHelp.host-port': 'hostPort, Service’leri ve NetworkPolicy’leri atlayarak node’un kendi adresinde bir port açar. Konteynere bunun yerine bir Service ile ulaşın.',
+    'secHelp.capabilities': 'SYS_ADMIN, NET_ADMIN ya da SYS_PTRACE gibi yetenekler konteynere node’un çekirdeği üzerinde root’un gücünün çoğunu verir. ALL’ı bırakın (drop), yalnızca gerekeni geri ekleyin, örneğin NET_BIND_SERVICE.',
+    'secHelp.proc-mount': 'Maskelenmemiş /proc node’un çekirdek ayarlarını gösterir ve konteynerin bazılarını değiştirmesine izin verir. procMount’u Default bırakın.',
+    'secHelp.unsafe-sysctl': 'Kubernetes bu çekirdek ayarını güvenli saymaz: pod’un dışına, node’a ve diğer pod’larına uzanır. Kaldırın ya da node’da ayarlayın.',
+    'secHelp.runs-as-root': 'Konteynerinde root olarak çalışan bir süreç, dışarı kaçarsa node’da da root’tur. runAsNonRoot: true ve bir runAsUser verin (.NET 8 ve sonrası imajlarda app kullanıcısı vardır, UID 1654; birçok başka imajda da benzeri bulunur).',
+    'secHelp.runs-as-administrator': 'ContainerAdministrator, Windows konteynerinin yöneticisidir. securityContext.windowsOptions.runAsUserName: ContainerUser verin.',
+    'secHelp.privilege-escalation': 'allowPrivilegeEscalation false olmadıkça bir süreç setuid programlarla başladığından fazla yetki kazanabilir. false yapın.',
+    'secHelp.seccomp-unconfined': 'Seccomp konteynerin yapabileceği çekirdek çağrılarını sınırlar; Unconfined bunu kapatır. RuntimeDefault kullanın.',
+    'secHelp.apparmor-unconfined': 'AppArmor konteynerin node’unda erişebileceklerini sınırlar; unconfined bunu kapatır. Çalışma ortamının varsayılan profilini kullanın.',
+    'secHelp.seccomp-not-set': 'Seccomp profili olmadan konteyner her çekirdek çağrısını yapabilir; çoğuna hiç ihtiyacı yoktur. Pod için seccompProfile.type: RuntimeDefault verin.',
+    'secHelp.capabilities-not-dropped': 'Konteynerler varsayılan olarak bir yetenek kümesi alır; örneğin NET_RAW sahte ağ paketi üretmelerine izin verir. ALL’ı bırakın, yalnızca gerekeni geri ekleyin.',
+    'secHelp.writable-filesystem': 'Kendi dosyalarına yazabilen bir konteyner, saldırganın programlarını değiştirmesine ve geride araç bırakmasına izin verir. readOnlyRootFilesystem: true verin; yazdıkları için bir emptyDir bağlayın (/tmp; ASP.NET Core için veri koruma anahtarları da).',
+    'secHelp.latest-image': 'Sabit sürümü olmayan bir imaj (:latest ya da etiketsiz) aynı adla değişebilir: neyin çalıştığı bilinmez, iki node farklı sürüm çalıştırabilir. Bir sürüme, daha iyisi bir digest’e sabitleyin.',
+    'secHelp.debug-mode': 'Geliştirme ya da hata ayıklama ayarı hataları yığın izi ve yapılandırmayla birlikte, onlara yol açan herkese gösterir: ASP.NET Core’un geliştirici hata sayfası, Flask’ın ya da Django’nun kod da çalıştırabilen hata ayıklayıcıları. Ortamı Production yapın.',
+    'secHelp.secret-in-env': 'Pod’un ortamına yazılmış bir parola ya da token onun tanımındadır: iş yükünü, sürümlerini ya da olaylarını okuyabilen herkes onu da okur. Bir Secret’a koyun ve valueFrom.secretKeyRef ile verin; görüldüğü için değerini de değiştirin.',
+    'secHelp.secret-in-args': 'Komut satırındaki bir parola ya da token pod’un tanımında ve node’un süreç listesinde görünür. Bir Secret’tan, dosya ya da ortam değişkeni olarak okuyun.',
+    'secHelp.secret-in-configmap': 'ConfigMap’ler gizli bilgi için değildir: namespace’in yapılandırmasını okuyabilen herkes okur, çoğu zaman Git’te de durur. Bir Secret’a taşıyın (appsettings.json için: Secret’tan gelen ConnectionStrings__Db gibi bir ortam değişkeni dosyadakini ezer) ve değerini değiştirin.',
+    'secHelp.external-ips': 'externalIPs’li bir Service bu adreslerin trafiğini her node’da alır: Service oluşturabilen biri başkasının adresini böyle ele geçirebilir (CVE-2020-8554). LoadBalancer ya da Ingress kullanın; externalIPs’i bir admission kuralıyla reddedin.',
+    'secHelp.exposed-service': 'NodePort ya da yük dengeleyiciyle cluster dışından erişilebiliyor. Bunun istendiğinden emin olun; yük dengeleyiciyi loadBalancerSourceRanges ile sınırlayın.',
+    'secHelp.ingress-without-tls': 'Bu host’lar düz HTTP ile sunuluyor: kullanıcıların gönderdikleri, parolalar ve oturum çerezleri dahil, ağda okunabilir halde gider. Sertifikalı bir tls bölümü ekleyin (cert-manager üretebilir).',
+    'secHelp.no-network-policy': 'NetworkPolicy olmadan cluster’daki her pod bu namespace’in pod’larına ulaşabilir, onlar da her yere. Yalnızca gelmesi gerekeni içeri alan bir kural ekleyin.',
+    'secHelp.no-pod-security': 'Pod Security seviyesi olmadan bu namespace’teki bir pod’un ayrıcalıklı olmasını ya da node’un dosyalarını bağlamasını engelleyen bir şey yok. Namespace’i pod-security.kubernetes.io/enforce=baseline ile etiketleyin (iş yükleri izin veriyorsa restricted).',
+    'secHelp.anonymous-access': 'Bu rol oturum açmamış kullanıcılara verilmiş: API sunucusuna ulaşabilen herkes ona sahip. Bağlamayı (binding) kaldırın.',
+    'secHelp.cluster-admin': 'cluster-admin her namespace’te her şeyi yapabilir. Kişilere ve servis hesaplarına yaptıkları işe uyan roller verin.',
+    'secHelp.powerful-workload': 'Bu iş yükünün pod’ları çok şey yapabilen bir servis hesabının token’ını taşıyor: konteynerlerinden birini ele geçiren de o kadarını yapabilir. Hesaba daha küçük bir rol verin; API’yi çağırmıyorsa automountServiceAccountToken: false yapın.',
     npHint: 'Bağlantı yolda düşürüldü: bir NetworkPolicy API sunucusunu engelliyor olabilir.', npLook: 'NetworkPolicy’lere bak',
     npTitle: '{0} pod’larına {1} portundan kim ulaşabilir', npPod: 'Pod {0}', npNoPod: 'Bu iş yükünün çalışan pod’u bulunamadı.',
     'np.none': 'Bu pod’a kimin ulaşacağını sınırlayan bir NetworkPolicy yok. Başka yere bakın: node’daki firewall ya da pod’un {0} portunu dinleyip dinlemediği.',
@@ -1234,7 +1373,7 @@ const STRINGS = {
     'alert.RegistryJobFailed': 'İmaj deposu görevi başarısız', 'alert.RegistryDamaged': 'İmaj deposunda bozuk blob’lar',
     'alert.RegistryQuota': 'İmaj deposu projesi kotasına yakın',
     'alert.RegistryVulnerableRunning': 'Zafiyetli imaj çalışıyor', 'alert.RegistryStoreFull': 'İmaj deposunun blob store’u doluyor',
-    'alert.RegistryStoreProblem': 'İmaj deposunun blob store’u yanıt vermiyor',
+    'alert.RegistryStoreProblem': 'İmaj deposunun blob store’u yanıt vermiyor', 'alert.SecurityFinding': 'Kritik güvenlik bulgusu',
     updates: 'Güncellemeler ve güvenlik',
     updHint: 'Çalışan sürümler ve daha yenileri. GitHub’a ve açık kaynak zafiyet veritabanı OSV.dev’e tarayıcınız kendisi sorar, çünkü sunucunun internete çıkışı olmayabilir. Yalnızca deponun adı ve sürüm numaraları gönderilir.',
     updOff: 'Bu sunucuda yeni sürüm sorgusu kapalı (KARTAL_VERSION_LOOKUPS=false): sürümler yalnızca birbiriyle karşılaştırılıyor.',
@@ -1251,7 +1390,7 @@ const STRINGS = {
     updVulns: '{0} bilinen açık, {1} tanesi yeni bir sürümde düzeltilmiş', updNotYet: 'henüz sorgulanmadı', updNoFix: 'henüz düzeltme yok',
     updFixedIn: '{0} sürümünde düzeltildi', updNoKube: 'Henüz hiçbir cluster sürümünü raporlamadı.',
     updDistro: 'Paketlenmiş Kubernetes dağıtımları (EKS, GKE, AKS, k3s, RKE2, OpenShift…) düzeltmeleri kendi sürümlerine de alabilir; son sözü onların duyuruları söyler. Sürümler, karşılık geldikleri upstream sürümüyle eşleştirilir.',
-    'sev.CRITICAL': 'kritik', 'sev.HIGH': 'yüksek', 'sev.MODERATE': 'orta', 'sev.LOW': 'düşük', 'sev.unknown': 'önemi bilinmiyor',
+    'sev.CRITICAL': 'kritik', 'sev.HIGH': 'yüksek', 'sev.MODERATE': 'orta', 'sev.MEDIUM': 'orta', 'sev.LOW': 'düşük', 'sev.unknown': 'önemi bilinmiyor',
     viaMCP: 'MCP üzerinden, bir yapay zekâ asistanı ya da agent yaptı',
     alertsAfterBoth: 'Kritik bir sorun {0}, diğerleri {1} sürerse bildirilir; birlikte başlayan ya da biten sorunlar tek mesajda gider.',
     logRules: 'Log kuralları', lrAdd: 'Log kuralı', lrNew: 'Yeni log kuralı', lrEdit: 'Log kuralını düzenle', lrNone: 'Henüz log kuralı yok.',
@@ -2557,6 +2696,8 @@ async function loadView(signal) {
     }
     case 'netcheck':
       return { nodes: await api(c + '/nodes', { signal }) };
+    case 'security':
+      return await api(c + '/security', { signal });
     case 'sizing':
       return await api(c + '/sizing' + nsq, { signal });
     case 'netmap':
@@ -3133,7 +3274,7 @@ function viewAllowed(id) {
   if (me && me.role === 'none') return false;
   if (LOGS_SET.has(id)) return !!me && !!me.logs;
   return (id !== 'audit' || roleAtLeast('operator')) && ((id !== 'nodes' && id !== 'placement') || roleIn('') > 0) &&
-    (id !== 'netcheck' || canIn('admin', ''));
+    ((id !== 'netcheck' && id !== 'security') || canIn('admin', ''));
 }
 
 // The menu shows the views of the half the current one is in.
@@ -3378,6 +3519,7 @@ const NAV_ICONS = {
   events: ['M13 3L5 13h6l-1 8 8-10h-6z'],
   placement: ['M12 21s-7-6.2-7-11a7 7 0 1 1 14 0c0 4.8-7 11-7 11z', [12, 10, 2.5]],
   netcheck: ['M4 8h14', 'M14 4l4 4-4 4', 'M20 16H6', 'M10 12l-4 4 4 4'],
+  security: ['M12 3l8 3v6c0 4.5-3.4 8.3-8 9-4.6-.7-8-4.5-8-9V6z', [12, 10.5, 2], 'M12 12.5V16'],
   changes: ['M3.5 12a8.5 8.5 0 1 0 2.5-6', 'M3 4v5h5', 'M12 8v4l3 2'],
   audit: [[5.5, 4, 13, 17, 2], 'M9 4V3h6v1', 'M9 10h6', 'M9 14h6', 'M9 18h3'],
   users: [[12, 8, 4], 'M4 21c0-4 3.6-7 8-7s8 3 8 7'],
@@ -3579,6 +3721,7 @@ function renderContent() {
     case 'users': case 'groups': case 'access': case 'sessions': case 'adminlog': body = renderUsers(state.data); break;
     case 'placement': body = renderPlacement(state.data); break;
     case 'netcheck': body = renderNetCheck(state.data); break;
+    case 'security': body = renderSecurity(state.data); break;
     case 'sizing': body = renderSizing(state.data); break;
     case 'probes': body = renderProbes(state.data); break;
     case 'netmap': body = renderNetMap(state.data.map, nmUI); break;
@@ -4356,7 +4499,7 @@ function alertPlace(a) {
 const ALERT_KINDS = ['AgentOffline', 'NodeNotReady', 'NodePressure', 'NodeDiskFilling', 'PodFailing', 'WorkloadDegraded', 'JobFailed',
   'VolumeClaimUnbound', 'VolumeFilling', 'CertificateExpiring', 'URLDown', 'MetricLimit', 'LogLimit', 'RolloutStuck', 'AgentVersion',
   'RegistryUnreachable', 'RegistryMetadata', 'RegistryJobFailed', 'RegistryDamaged', 'RegistryQuota', 'RegistryVulnerableRunning',
-  'RegistryStoreFull', 'RegistryStoreProblem'];
+  'RegistryStoreFull', 'RegistryStoreProblem', 'SecurityFinding'];
 const SIL_FOR = [['1h', 3600e3], ['4h', 4 * 3600e3], ['1d', 86400e3], ['7d', 7 * 86400e3]];
 
 // maySilence tells whether the user may set or end a silence over a
@@ -4589,6 +4732,11 @@ function alertObject(a) {
   if (a.cluster !== state.cluster) return a.object;
   // A watched metric's alert leads to its chart.
   if (a.kind === 'MetricLimit') return h('a', { class: 'ns-link', href: routeHash({ view: 'appmetrics', ns: a.namespace, q: a.object }) }, a.object);
+  // A security finding's alert leads to what the scan found there, for
+  // those who may see it: the admins of the whole cluster.
+  if (a.kind === 'SecurityFinding') {
+    return canIn('admin', '') ? h('a', { class: 'ns-link', href: routeHash({ view: 'security', ns: '', q: a.object }) }, a.object) : a.object;
+  }
   const kinds = {
     NodeNotReady: 'Node', NodePressure: 'Node', NodeDiskFilling: 'Node', PodFailing: 'Pod', JobFailed: 'Job', VolumeClaimUnbound: 'PersistentVolumeClaim',
     VolumeFilling: 'PersistentVolumeClaim', CertificateExpiring: 'Secret',
@@ -5635,6 +5783,293 @@ function renderNetCheck(data) {
   ];
 }
 
+// ---------------------------------------------------------------- security scan
+
+// A security scan (package posture, run by the cluster's agent) looks at how
+// the workloads are set up, the secrets they keep in the open (masked before
+// they leave the cluster), what is reachable from outside and what roles give
+// to whom; the server keeps the latest report. It is for the admins of the
+// whole cluster. The page's filters live here, across redraws; watching is
+// the cluster whose running scan the page waits for.
+const SEC_SEVERITIES = ['CRITICAL', 'HIGH', 'MEDIUM', 'LOW'];
+const secUI = { cluster: '', sev: '', check: '', system: false, accepted: false, busy: false, watching: '' };
+
+function secRank(severity) {
+  const i = SEC_SEVERITIES.indexOf(severity);
+  return i < 0 ? SEC_SEVERITIES.length : i;
+}
+function secKind(severity) {
+  return secRank(severity) <= 1 ? 'bad' : severity === 'MEDIUM' ? 'warn' : 'idle';
+}
+// secCheckTitle says a check in the reader's language; one the page does not
+// know (of an agent newer than it) by the title the agent gave.
+function secCheckTitle(check, title) {
+  return STRINGS.en['sec.' + check] ? t('sec.' + check) : title || check;
+}
+// secTitle says a finding: its check, and what the agent said of it beyond
+// that, such as the kind of a secret.
+function secTitle(f) {
+  const en = STRINGS.en['sec.' + f.check];
+  return secCheckTitle(f.check, f.title) + (en && f.title && f.title !== en ? ': ' + f.title : '');
+}
+
+// secWatch waits for the running scan of the cluster shown, asking how it
+// goes every few seconds without what it found, and loads the report once
+// it is done.
+function secWatch(data) {
+  const cluster = data.cluster;
+  if (!data.running || secUI.watching === cluster) return;
+  secUI.watching = cluster;
+  const on = () => state.view === 'security' && state.cluster === cluster && secUI.watching === cluster;
+  (async () => {
+    try {
+      while (on()) {
+        await new Promise(r => setTimeout(r, 3000));
+        if (!on()) return;
+        let st;
+        try {
+          st = await api(clusterPath(cluster) + '/security?brief=true');
+        } catch (e) {
+          if (e.status === 401) return;
+          continue;
+        }
+        if (!on()) return;
+        if (!st.running) {
+          secUI.watching = '';
+          refresh();
+          return;
+        }
+      }
+    } finally {
+      if (secUI.watching === cluster) secUI.watching = '';
+    }
+  })();
+}
+
+async function secScan() {
+  const cluster = state.cluster;
+  secUI.busy = true;
+  renderContent();
+  let st = null;
+  try {
+    st = await api(clusterPath(cluster) + '/security/scan', { method: 'POST' });
+    toast(t('secStarted'));
+  } catch (e) {
+    if (e.status !== 401) toast(e.message, true);
+  }
+  secUI.busy = false;
+  if (state.view !== 'security' || state.cluster !== cluster) return;
+  // The answer is brief: the findings of the last report stay as they are
+  // until the new one is in. A scan that ended at once is loaded whole.
+  if (st && st.running && state.data) {
+    const status = { ...st };
+    delete status.findings;
+    delete status.suppressions;
+    state.data = { ...state.data, ...status };
+    renderContent();
+  } else refresh();
+}
+
+function secStatus(data) {
+  const by = (who, scheduled) => (scheduled ? t('secBySchedule') : who ? t('secBy', who) : '');
+  // The sentences name who asked for the scan where their language puts it.
+  const say = (key, at, who, scheduled) => t(key, ago(at), by(who, scheduled)).replace(/\s+/g, ' ');
+  const looked = Object.entries(data.looked || {}).filter(([, n]) => n > 0)
+    .map(([k, n]) => (STRINGS.en['secLooked.' + k] ? t('secLooked.' + k, n) : n + ' ' + k));
+  return h('section', { class: 'panel' }, h('div', { class: 'issue' },
+    h('div', { class: 'what' },
+      data.running ? h('div', { class: 'status-warn' }, '⏳ ' + say('secScanning', data.started, data.by, data.scheduled)) : null,
+      data.scanned ? h('div', { class: 'title' }, say('secScanned', data.scanned, data.scannedBy, data.scannedScheduled) +
+        (data.millis ? ' · ' + t('secTook', data.millis < 1000 ? data.millis + ' ms' : span(data.millis)) : ''))
+        : data.running ? null : h('div', { class: 'title' }, t('secNever')),
+      data.error && !data.running ? h('div', { class: 'status-bad' }, '⚠ ' + t('secFailed', ago(data.started), data.error)) : null,
+      looked.length ? h('div', { class: 'detail' }, t('secLooked', looked.join(', '))) : null,
+      h('div', { class: 'detail' }, data.every ? t('secEvery', span(data.every * 1000)) : t('secEveryOff')),
+      h('div', { class: 'detail' }, t('secHint'))),
+    h('div', { class: 'actions' }, h('button', {
+      type: 'button', class: 'btn primary', disabled: !data.capable || data.running || secUI.busy, onclick: secScan,
+    }, t('secScan')))));
+}
+
+// secChecks are the checks that found something, the worst first: each
+// narrows the list to itself, and says why it matters and what to do.
+function secChecks(pool) {
+  const of = new Map();
+  for (const f of pool) {
+    const c = of.get(f.check) || { check: f.check, title: secCheckTitle(f.check, f.title), worst: f.severity, n: 0 };
+    c.n++;
+    if (secRank(f.severity) < secRank(c.worst)) c.worst = f.severity;
+    of.set(f.check, c);
+  }
+  const checks = [...of.values()].sort((a, b) => secRank(a.worst) - secRank(b.worst) || b.n - a.n || a.title.localeCompare(b.title));
+  if (!checks.length && !secUI.check) return null;
+  const help = secUI.check && STRINGS.en['secHelp.' + secUI.check] ? t('secHelp.' + secUI.check) : '';
+  return h('section', { class: 'panel' },
+    h('div', { class: 'db-list-head' }, h('strong', null, t('secChecks')),
+      checks.map(c => h('button', {
+        type: 'button', class: c.check === secUI.check ? 'chip active' : 'chip', 'aria-pressed': String(c.check === secUI.check),
+        title: t('sev.' + c.worst), onclick: () => { secUI.check = secUI.check === c.check ? '' : c.check; renderContent(); },
+      }, h('span', { class: 'dot ' + secKind(c.worst) }), c.title, h('span', { class: 'muted' }, String(c.n)))),
+      secUI.check ? button('✕ ' + t('secAllChecks'), () => { secUI.check = ''; renderContent(); }, 'small') : null),
+    help ? h('div', { class: 'issue' }, h('div', { class: 'what' },
+      h('div', { class: 'title' }, secCheckTitle(secUI.check)), h('div', { class: 'detail' }, help))) : null);
+}
+
+function secFindingRow(f, accepted) {
+  const x = f.suppressed ? accepted.get(f.suppressed) : null;
+  return h('tr', null,
+    h('td', null, sevPill(f.severity)),
+    h('td', null, f.namespace ? h('div', { class: 'muted small-text' }, f.namespace) : null,
+      objectLink(f.object.startsWith('Namespace/') ? '' : f.namespace, f.object)),
+    h('td', null,
+      h('div', { class: 'chips' }, h('span', null, secTitle(f)),
+        f.windows ? h('span', { class: 'label-chip' }, t('secWindows')) : null,
+        f.system ? h('span', { class: 'label-chip', title: t('secShowSystemHelp') }, t('secSystemBadge')) : null,
+        f.suppressed ? h('span', { class: 'label-chip warn', title: x ? x.reason + ' (' + x.by + ')' : null }, t('secAcceptedBadge')) : null),
+      f.container ? h('div', { class: 'muted small-text' }, t('secContainer', f.container)) : null,
+      f.key || f.masked ? h('div', { class: 'small-text' }, f.key ? mono(f.key) : null, f.key && f.masked ? ' = ' : null, f.masked ? mono(f.masked) : null,
+        f.line ? ' · ' + t('secLine', f.line) : null,
+        f.fingerprint ? h('span', { class: 'muted', title: t('secFingerprint') }, ' · #' + f.fingerprint) : null) : null,
+      f.excerpt ? h('div', { class: 'mono muted small-text' }, f.excerpt) : null,
+      // The agent says some details in words of its own, which the page knows.
+      f.detail ? h('div', { class: 'muted small-text' }, STRINGS.en['secDetail.' + f.detail] ? t('secDetail.' + f.detail) : f.detail) : null),
+    h('td', { class: 'actions-cell' }, f.suppressed ? null : button(t('secAccept'), () => secAcceptDialog(f), 'small')));
+}
+
+function secScopeText(x) {
+  return [secCheckTitle(x.check), x.namespace, x.object, x.container, x.key].filter(Boolean).join(' · ');
+}
+
+function secAcceptedPanel(data) {
+  const list = data.suppressions || [];
+  if (!list.length) return null;
+  return panel(t('secAccepted', list.length), [
+    data.where ? null : h('div', { class: 'banner' }, t('secNotKept')),
+    h('div', { class: 'table-wrap' }, h('table', { class: 'flat' },
+      h('thead', null, h('tr', null, ['scope', 'reason', 'by', 'until'].map(k => h('th', null, t('sec.col.' + k))), h('th'))),
+      h('tbody', null, list.map(x => h('tr', null,
+        h('td', null, secScopeText(x)),
+        h('td', null, x.reason),
+        h('td', null, x.by, h('div', { class: 'muted small-text' }, ago(x.at))),
+        h('td', null, x.until ? clockText(x.until) : h('span', { class: 'muted' }, t('secForever'))),
+        h('td', { class: 'actions-cell' }, button(t('secUnaccept'), () => secUnaccept(x), 'small'))))))),
+  ]);
+}
+
+// secAcceptDialog accepts a finding, or more like it: the narrowest scope
+// is offered first.
+function secAcceptDialog(f) {
+  const ns = f.namespace || '';
+  const scopes = [];
+  if (f.key || f.container) {
+    scopes.push({ label: t('secScopeExact', f.key || f.container), body: { namespace: ns, object: f.object, container: f.container || '', key: f.key || '' } });
+  }
+  scopes.push({ label: t('secScopeObject', f.object), body: { namespace: ns, object: f.object } });
+  if (ns) scopes.push({ label: t('secScopeNamespace', ns), body: { namespace: ns } });
+  scopes.push({ label: t('secScopeCluster'), body: {} });
+  const scope = h('select', null, scopes.map((s, i) => h('option', { value: String(i) }, s.label)));
+  const reason = h('input', { type: 'text', maxlength: '500', placeholder: t('secReasonHint'), autocomplete: 'off' });
+  const until = h('input', { type: 'datetime-local' });
+  const note = formNote();
+  const save = h('button', { type: 'submit', class: 'btn primary' }, t('secAccept'));
+  const cluster = state.cluster;
+  const form = h('form', {
+    class: 'dialog wide',
+    onsubmit: async e => {
+      e.preventDefault();
+      if (!reason.value.trim()) {
+        note.say(t('secNeedReason'), 'bad');
+        reason.focus();
+        return;
+      }
+      const body = { check: f.check, ...scopes[Number(scope.value)].body, reason: reason.value.trim() };
+      // A time already past is refused by the server, which says so.
+      const ms = until.value ? fromLocal(until.value) : NaN;
+      if (Number.isFinite(ms)) body.until = new Date(ms).toISOString();
+      save.disabled = true;
+      try {
+        await api(clusterPath(cluster) + '/security/suppressions', { method: 'POST', body });
+      } catch (err) {
+        if (err.status !== 401) note.say(err.message, 'bad');
+        save.disabled = false;
+        return;
+      }
+      close();
+      toast(t('secAcceptSaved'));
+      if (state.view === 'security') refresh();
+    },
+  },
+  h('h2', null, t('secAcceptTitle')),
+  h('p', { class: 'muted small-text' }, t('secAcceptHelp')),
+  h('div', null, sevPill(f.severity), ' ', secTitle(f), h('div', { class: 'muted small-text' }, [ns, f.object, f.container, f.key].filter(Boolean).join(' · '))),
+  dialogField(t('secScope'), scope),
+  dialogField(t('secReason'), reason),
+  dialogField(t('secUntil'), until, t('secUntilHelp')),
+  note,
+  h('div', { class: 'dialog-actions' }, button(t('cancel'), () => close()), save));
+  const close = modal(form);
+  reason.focus();
+}
+
+async function secUnaccept(x) {
+  const ok = await ask({ title: t('secUnacceptTitle'), message: secScopeText(x) + ' (' + x.reason + '). ' + t('secUnacceptConfirm'), confirm: t('secUnaccept'), danger: true });
+  if (!ok) return;
+  try {
+    await api(clusterPath(x.cluster) + '/security/suppressions/' + enc(x.id), { method: 'DELETE' });
+  } catch (e) {
+    if (e.status !== 401) toast(e.message, true);
+    return;
+  }
+  toast(t('secUnaccepted'));
+  if (state.view === 'security') refresh();
+}
+
+function renderSecurity(data) {
+  secWatch(data);
+  if (secUI.cluster !== data.cluster) Object.assign(secUI, { cluster: data.cluster, check: '' });
+  const all = data.findings || [];
+  const accepted = new Map((data.suppressions || []).map(x => [x.id, x]));
+  const words = state.q.toLowerCase().split(/\s+/).filter(Boolean);
+  const searched = words.length ? all.filter(f => matches(words, [f.check, secTitle(f), f.title, f.severity, t('sev.' + f.severity),
+    f.namespace, f.object, f.container, f.key, f.detail])) : all;
+  const pool = searched.filter(f => (secUI.system || !f.system) && (secUI.accepted || !f.suppressed));
+  const hiddenSystem = secUI.system ? 0 : searched.filter(f => f.system).length;
+  const hiddenAccepted = secUI.accepted ? 0 : searched.filter(f => f.suppressed && (secUI.system || !f.system)).length;
+  // Each filter's counts are of what the others leave.
+  const ofCheck = secUI.check ? pool.filter(f => f.check === secUI.check) : pool;
+  const ofSev = secUI.sev ? pool.filter(f => f.severity === secUI.sev) : pool;
+  const rows = secUI.sev ? ofCheck.filter(f => f.severity === secUI.sev) : ofCheck;
+  const counts = {};
+  for (const f of ofCheck) counts[f.severity] = (counts[f.severity] || 0) + 1;
+  const toggle = (label, on, flip, title) => h('button', {
+    type: 'button', class: on ? 'chip active' : 'chip', 'aria-pressed': String(on), title: title || null, onclick: () => { flip(); renderContent(); },
+  }, label);
+  const shown = rows.slice(0, ROW_LIMIT);
+  return [
+    data.capable ? null : h('div', { class: 'banner' }, t('secOff')),
+    secStatus(data),
+    data.scanned ? secChecks(ofSev) : null,
+    data.scanned ? h('section', { class: 'panel' },
+      h('div', { class: 'db-list-head' },
+        toggle(t('secAll') + ' ' + ofCheck.length, !secUI.sev, () => { secUI.sev = ''; }),
+        SEC_SEVERITIES.filter(s => counts[s] || secUI.sev === s).map(s => toggle(
+          [h('span', { class: 'dot ' + secKind(s) }), t('sev.' + s) + ' ' + (counts[s] || 0)], secUI.sev === s, () => { secUI.sev = secUI.sev === s ? '' : s; })),
+        h('span', { class: 'grow' }),
+        toggle(t('secShowSystem'), secUI.system, () => { secUI.system = !secUI.system; }, t('secShowSystemHelp')),
+        toggle(t('secShowAccepted'), secUI.accepted, () => { secUI.accepted = !secUI.accepted; })),
+      shown.length ? h('div', { class: 'table-wrap' }, h('table', { class: 'flat' },
+        h('thead', null, h('tr', null, ['severity', 'where', 'finding'].map(k => h('th', null, t('sec.col.' + k))), h('th'))),
+        h('tbody', null, shown.map(f => secFindingRow(f, accepted)))))
+        : h('div', { class: 'empty-note' }, all.length ? t('secNothingShown') : t('secNothing')),
+      rows.length > shown.length ? h('div', { class: 'more-note' }, t('secMore', shown.length, rows.length)) : null,
+      hiddenSystem || hiddenAccepted ? h('div', { class: 'more-note' }, t('secHidden', [hiddenSystem ? t('secHiddenSystem', hiddenSystem) : '',
+        hiddenAccepted ? t('secHiddenAccepted', hiddenAccepted) : ''].filter(Boolean).join(', '))) : null,
+      data.truncated ? h('div', { class: 'more-note status-warn' }, t('secTruncated')) : null) : null,
+    (data.skipped || []).length ? panel('⚠ ' + t('secSkipped'), h('ul', null, data.skipped.map(s => h('li', null, s))), 'errors') : null,
+    secAcceptedPanel(data),
+  ];
+}
+
 // ---------------------------------------------------------------- sizing
 
 // cpuQ and memQ write requests and limits as a manifest would.
@@ -6244,7 +6679,7 @@ function outLink(href, ...children) {
 }
 
 function sevPill(severity) {
-  const kind = !severity ? 'idle' : severity === 'CRITICAL' || severity === 'HIGH' ? 'bad' : severity === 'MODERATE' ? 'warn' : 'idle';
+  const kind = !severity ? 'idle' : severity === 'CRITICAL' || severity === 'HIGH' ? 'bad' : severity === 'MODERATE' || severity === 'MEDIUM' ? 'warn' : 'idle';
   return h('span', { class: 'upd-sev status-' + kind }, t(severity ? 'sev.' + severity : 'sev.unknown'));
 }
 

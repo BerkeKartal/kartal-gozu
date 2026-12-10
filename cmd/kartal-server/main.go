@@ -37,6 +37,7 @@ import (
 	"github.com/BerkeKartal/kartal-gozu/internal/silence"
 	"github.com/BerkeKartal/kartal-gozu/internal/sizing"
 	"github.com/BerkeKartal/kartal-gozu/internal/store"
+	"github.com/BerkeKartal/kartal-gozu/internal/suppress"
 	"github.com/BerkeKartal/kartal-gozu/internal/tsdb"
 	"github.com/BerkeKartal/kartal-gozu/internal/uptime"
 	"github.com/BerkeKartal/kartal-gozu/internal/versions"
@@ -120,6 +121,9 @@ func run(log *slog.Logger) error {
 	alerts.Manager.Silenced = func(a alert.Alert, now time.Time) bool {
 		return silences.Covers(a.Cluster, a.Kind, a.Namespace, a.Object, now)
 	}
+	// What admins accepted of what security scans find.
+	suppressions := suppress.New(keeper)
+	keeper.OnLoad(suppressions.Reload)
 	env, err := emailFromEnv()
 	if err != nil {
 		return err
@@ -198,6 +202,17 @@ func run(log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
+	// How often each cluster whose agent runs security scans is scanned;
+	// 0 (or off) leaves it to the admins.
+	var securityEvery time.Duration
+	if v := config.String("KARTAL_SECURITY_SCAN_EVERY", ""); v != "0" && v != "off" {
+		if securityEvery, err = config.Duration("KARTAL_SECURITY_SCAN_EVERY", 24*time.Hour); err != nil {
+			return err
+		}
+		if securityEvery < 10*time.Minute {
+			return fmt.Errorf("KARTAL_SECURITY_SCAN_EVERY must be at least 10m, or 0 for never, not %s", securityEvery)
+		}
+	}
 	// The browser asks GitHub and OSV.dev what is newer than what runs;
 	// the server itself asks nothing, as it may not reach the internet.
 	lookups, err := config.Bool("KARTAL_VERSION_LOOKUPS", true)
@@ -229,31 +244,33 @@ func run(log *slog.Logger) error {
 	}
 
 	cfg := api.Config{
-		AgentTokens:    tokens,
-		Users:          users,
-		AdminToken:     adminToken,
-		StaleAfter:     staleAfter,
-		MaxPollWait:    pollWait,
-		CommandTimeout: cmdTimeout,
-		Alerts:         alerts.Manager,
-		Mail:           mail,
-		Checks:         checks,
-		Watches:        watches,
-		Collect:        collector,
-		Sizing:         usage,
-		DataSources:    sources,
-		Dashboards:     dashboard.New(keeper),
-		Silences:       silences,
-		LogRules:       logRules,
-		SessionTTL:     sessionTTL,
-		Version:        version,
-		UpdateRepo:     repo,
-		VersionLookups: lookups,
-		RegistryURL:    registryURL,
-		RegistrySecret: registrySecret,
-		RegistryPublic: config.String("KARTAL_REGISTRY_PUBLIC", ""),
-		LogsURL:        logsURL,
-		LogsSecret:     logsSecret,
+		AgentTokens:       tokens,
+		Users:             users,
+		AdminToken:        adminToken,
+		StaleAfter:        staleAfter,
+		MaxPollWait:       pollWait,
+		CommandTimeout:    cmdTimeout,
+		Alerts:            alerts.Manager,
+		Mail:              mail,
+		Checks:            checks,
+		Watches:           watches,
+		Collect:           collector,
+		Sizing:            usage,
+		DataSources:       sources,
+		Dashboards:        dashboard.New(keeper),
+		Silences:          silences,
+		Suppressions:      suppressions,
+		SecurityScanEvery: securityEvery,
+		LogRules:          logRules,
+		SessionTTL:        sessionTTL,
+		Version:           version,
+		UpdateRepo:        repo,
+		VersionLookups:    lookups,
+		RegistryURL:       registryURL,
+		RegistrySecret:    registrySecret,
+		RegistryPublic:    config.String("KARTAL_REGISTRY_PUBLIC", ""),
+		LogsURL:           logsURL,
+		LogsSecret:        logsSecret,
 	}
 	if len(login) > 0 {
 		cfg.Login = login

@@ -17,6 +17,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -197,6 +198,13 @@ func IsNotFound(err error) bool {
 	return errors.As(err, &apiErr) && apiErr.Status == http.StatusNotFound
 }
 
+// IsForbidden reports whether err is a 403 from the API server: what the
+// agent's roles do not let it read.
+func IsForbidden(err error) bool {
+	var apiErr *APIError
+	return errors.As(err, &apiErr) && apiErr.Status == http.StatusForbidden
+}
+
 // GetText returns a plain-text response (such as pod logs) capped at limit bytes.
 func (c *Client) GetText(ctx context.Context, path string, limit int64) (string, error) {
 	resp, err := c.do(ctx, http.MethodGet, path, "*/*", "", nil)
@@ -284,15 +292,41 @@ func ListMetaWith(ctx context.Context, c *Client, path string, query url.Values,
 	return out, nil
 }
 
+// errEnoughItems stops listAll once it has maxItems items.
+var errEnoughItems = errors.New("enough items")
+
 func listAll[T any](ctx context.Context, c *Client, path string, query url.Values, accept string, maxItems int) ([]T, error) {
 	var all []T
+	err := eachPage(ctx, c, path, query, accept, 500, func(items []T) error {
+		all = append(all, items...)
+		if maxItems > 0 && len(all) >= maxItems {
+			all = all[:maxItems]
+			return errEnoughItems
+		}
+		return nil
+	})
+	if err != nil && !errors.Is(err, errEnoughItems) {
+		return nil, err
+	}
+	return all, nil
+}
+
+// EachPage lists path size items at a time and hands each page to fn
+// before it reads the next, so that only one page is held at once: for
+// objects as large as ConfigMaps, up to 1 MiB each. An error of fn stops
+// the listing and is returned.
+func EachPage[T any](ctx context.Context, c *Client, path string, size int, fn func([]T) error) error {
+	return eachPage(ctx, c, path, nil, "application/json", size, fn)
+}
+
+func eachPage[T any](ctx context.Context, c *Client, path string, query url.Values, accept string, size int, fn func([]T) error) error {
 	next := ""
 	for {
 		q := url.Values{}
 		for k, v := range query {
 			q[k] = v
 		}
-		q.Set("limit", "500")
+		q.Set("limit", strconv.Itoa(max(size, 1)))
 		if next != "" {
 			q.Set("continue", next)
 		}
@@ -303,14 +337,13 @@ func listAll[T any](ctx context.Context, c *Client, path string, query url.Value
 			Items []T `json:"items"`
 		}
 		if err := c.getAs(ctx, path+"?"+q.Encode(), accept, &page); err != nil {
-			return nil, err
+			return err
 		}
-		all = append(all, page.Items...)
-		if maxItems > 0 && len(all) >= maxItems {
-			return all[:maxItems], nil
+		if err := fn(page.Items); err != nil {
+			return err
 		}
 		if page.Metadata.Continue == "" {
-			return all, nil
+			return nil
 		}
 		next = page.Metadata.Continue
 	}

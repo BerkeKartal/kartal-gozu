@@ -709,6 +709,32 @@ func TestAgentVersionAlert(t *testing.T) {
 	}
 }
 
+// A security scan's alerts last until the next scan: the snapshots, every
+// few seconds, know nothing of them.
+func TestSecurityAlerts(t *testing.T) {
+	rec := &recorder{}
+	m := NewManager(0, nil, rec)
+	now := time.Now()
+	web := Alert{Severity: warning, Namespace: "shop", Object: "Deployment/web", Detail: "Privileged container (app)"}
+	m.ObserveSecurity("prod", []Alert{web}, now)
+	m.Observe("prod", &protocol.Snapshot{}, now.Add(15*time.Second))
+	m.ObserveRollouts("prod", nil, now.Add(16*time.Second))
+	if n := m.ActiveCount("prod", func(a Alert) bool { return a.Kind == SecurityFinding }); n != 1 {
+		t.Fatalf("after a snapshot: %d security alerts, want 1", n)
+	}
+	// The next scan finds the same: nothing new to say.
+	m.ObserveSecurity("prod", []Alert{web}, now.Add(time.Hour))
+	m.ObserveSecurity("prod", nil, now.Add(2*time.Hour))
+	sent := rec.wait(t, 2)
+	if len(sent) != 2 || len(sent[0].Firing) != 1 || sent[0].Firing[0].Kind != SecurityFinding || sent[0].Firing[0].Cluster != "prod" ||
+		len(sent[1].Resolved) != 1 || sent[1].Resolved[0].Object != "Deployment/web" {
+		t.Fatalf("sent: %+v", sent)
+	}
+	if s := sent[0].Firing[0].Summary(); s != "Critical security finding shop/Deployment/web: Privileged container (app)" {
+		t.Errorf("summary %q", s)
+	}
+}
+
 // The image registry's alerts belong to no cluster either, and neither the
 // checks nor the log rules replace them; while it cannot be reached, its
 // other alerts stay.
@@ -738,7 +764,7 @@ func TestEveryKindHasATitle(t *testing.T) {
 	kinds := []string{"AgentOffline", "NodeNotReady", "NodePressure", "PodFailing", "WorkloadDegraded", "JobFailed",
 		"VolumeClaimUnbound", "VolumeFilling", "NodeDiskFilling", "CertificateExpiring", "URLDown", MetricLimit, LogLimit,
 		RolloutStuck, AgentVersion, RegistryUnreachable, RegistryMetadata, RegistryJobFailed, RegistryDamaged, RegistryQuota,
-		RegistryVulnerableRunning, RegistryStoreFull, RegistryStoreProblem}
+		RegistryVulnerableRunning, RegistryStoreFull, RegistryStoreProblem, SecurityFinding}
 	for _, k := range kinds {
 		if titles[k] == "" {
 			t.Errorf("%s has no title", k)

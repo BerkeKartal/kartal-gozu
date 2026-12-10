@@ -38,6 +38,7 @@ import (
 	"github.com/BerkeKartal/kartal-gozu/internal/silence"
 	"github.com/BerkeKartal/kartal-gozu/internal/sizing"
 	"github.com/BerkeKartal/kartal-gozu/internal/store"
+	"github.com/BerkeKartal/kartal-gozu/internal/suppress"
 	"github.com/BerkeKartal/kartal-gozu/internal/ui"
 	"github.com/BerkeKartal/kartal-gozu/internal/uptime"
 )
@@ -85,6 +86,11 @@ type Config struct {
 	Dashboards *dashboard.Manager
 	// Silences, when set, keep alerts from being notified for a while.
 	Silences *silence.Manager
+	// Suppressions, when set, are the findings of security scans that
+	// admins accepted; SecurityScanEvery is how often the server scans
+	// each cluster whose agent runs scans (0: only when an admin asks).
+	Suppressions      *suppress.Manager
+	SecurityScanEvery time.Duration
 	// LogRules, when set, count the log lines that match admins' queries.
 	LogRules *logwatch.Monitor
 	// Login, when set, lets people sign in with a name and password, for a
@@ -154,6 +160,8 @@ type Server struct {
 	agentSince map[string]time.Time
 	// logSources are the log store's sources, as it last said.
 	logSources logSourceCache
+	// security holds each cluster's latest security scan (security.go).
+	security securityScans
 }
 
 // New returns the server. It answers under any path prefix (see
@@ -176,7 +184,8 @@ func New(cfg Config, st *store.Store, log *slog.Logger) *Server {
 		sz = sizing.New()
 	}
 	s := &Server{cfg: cfg, st: st, log: log, now: time.Now, users: auth.NewDirectory(users), history: hist, sizing: sz,
-		changes: changes.New(), rollouts: rollout.New(), audit: newAuditLog(), agentSince: map[string]time.Time{}}
+		changes: changes.New(), rollouts: rollout.New(), audit: newAuditLog(), agentSince: map[string]time.Time{},
+		security: securityScans{of: map[string]*securityState{}}}
 	if cfg.Login != nil {
 		ttl := cfg.SessionTTL
 		if ttl <= 0 {
@@ -257,6 +266,7 @@ func New(cfg Config, st *store.Store, log *slog.Logger) *Server {
 	s.routeLogRules(mux)
 	s.routeUsers(mux)
 	s.routeNetwork(mux)
+	s.routeSecurity(mux)
 	s.routeWorkloads(mux)
 	s.routeVersions(mux)
 	s.routeMCP(mux)
@@ -291,6 +301,7 @@ func (s *Server) Watch(ctx context.Context) {
 			return
 		case <-t.C:
 		}
+		s.scheduleSecurity(s.now())
 		if s.cfg.Alerts == nil {
 			continue
 		}
