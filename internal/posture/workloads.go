@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/BerkeKartal/kartal-gozu/internal/kube"
 	"github.com/BerkeKartal/kartal-gozu/internal/protocol"
@@ -580,10 +581,14 @@ func debugMode(name, value string) bool {
 	return v == want
 }
 
-// counted are package secrets' rules that count what is everywhere in
-// settings (addresses of the network, e-mail addresses), which are no
-// finding here.
-var counted = map[string]bool{"private-addresses": true, "email-addresses": true, "phone-numbers": true}
+// notFindings are package secrets' rules whose finds are no finding here:
+// those that count what is everywhere in settings (addresses of the
+// network, e-mail addresses), and user names, which are no secret.
+var notFindings = map[string]bool{"private-addresses": true, "email-addresses": true, "phone-numbers": true, "user-name": true}
+
+// maxKey is how long a finding's key may be, as long as an acceptance's
+// (settings.Suppression): a JDBC address before its password can be longer.
+const maxKey = 300
 
 // checkSecrets looks for secrets in a container's environment variables and
 // command line.
@@ -603,7 +608,7 @@ func (s *Scanner) checkSecrets(ns, object string, windows bool, c *Container) {
 func (s *Scanner) secrets(check, ns, object, container, key, text string, ctx secrets.Context, windows bool) []secrets.Match {
 	ms := secrets.Find(text, secrets.Options{Context: ctx, Key: s.opt.Key, Max: 50})
 	for _, m := range ms {
-		if counted[m.Rule] {
+		if notFindings[m.Rule] {
 			continue
 		}
 		// What is found in the value of a name (a variable, a ConfigMap's
@@ -615,13 +620,27 @@ func (s *Scanner) secrets(check, ns, object, container, key, text string, ctx se
 			k = key + ": " + k
 		}
 		f := protocol.SecurityFinding{Check: check, Severity: m.Severity, Title: m.Title, Namespace: ns, Object: object,
-			Container: container, Key: k, Masked: m.Masked, Fingerprint: m.Fingerprint, Windows: windows}
+			Container: container, Key: cutKey(k), Masked: m.Masked, Fingerprint: m.Fingerprint, Windows: windows}
 		if check == "secret-in-configmap" {
 			f.Line, f.Excerpt = m.Line, m.Excerpt
 		}
 		s.add(f)
 	}
 	return ms
+}
+
+// cutKey cuts a key longer than maxKey bytes, at a character's start, and
+// says it was cut.
+func cutKey(k string) string {
+	if len(k) <= maxKey {
+		return k
+	}
+	const more = "…"
+	end := maxKey - len(more)
+	for end > 0 && !utf8.RuneStart(k[end]) {
+		end--
+	}
+	return k[:end] + more
 }
 
 // commandLine writes a container's command and arguments one to a line,

@@ -6,8 +6,10 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/BerkeKartal/kartal-gozu/internal/protocol"
+	"github.com/BerkeKartal/kartal-gozu/internal/settings"
 )
 
 // join builds secrets at run time, so that no whole one sits in the source.
@@ -544,5 +546,48 @@ func TestReportMax(t *testing.T) {
 	}
 	if !System("kube-system") || !System("cattle-system") || !System("openshift-monitoring") || System("shop") || System("") {
 		t.Fatal("System")
+	}
+}
+
+// A user name is no secret: the variables, options and ConfigMap keys that
+// hold one are no finding.
+func TestUserNames(t *testing.T) {
+	p := decode[Pod](t, `{"metadata": {"name": "w", "namespace": "shop"}, "spec": {"containers": [{"name": "c", "image": "x:1",
+		"args": ["--user", "app", "--username=admin"],
+		"env": [{"name": "DB_USER", "value": "app"}, {"name": "POSTGRES_USER", "value": "postgres"}, {"name": "RUN_AS_USER", "value": "1000"}]}]}}`)
+	cm := decode[ConfigMap](t, `{"metadata": {"name": "web", "namespace": "shop"}, "data": {"DB_USER": "app",
+		"application.yaml": "spring:\n  datasource:\n    username: app\n"}}`)
+	s := New(Options{})
+	s.Pods([]Pod{p}, nil, nil)
+	s.ConfigMap(cm)
+	for _, f := range s.Report().Findings {
+		if strings.HasPrefix(f.Check, "secret-in-") {
+			t.Errorf("%+v", f)
+		}
+	}
+}
+
+// A finding's key is short enough to accept the finding by.
+func TestLongKeys(t *testing.T) {
+	pw := join("Hq7Lm3", "Np9Rt2")
+	url := "jdbc:sqlserver://db.example.org:1433;databaseName=shop;" + strings.Repeat("applicationName=shop-web-frontend;", 12) + "password=" + pw
+	p := decode[Pod](t, `{"metadata": {"name": "w", "namespace": "shop"}, "spec": {"containers": [{"name": "c", "image": "x:1",
+		"env": [{"name": "SPRING_DATASOURCE_URL", "value": "`+url+`"}]}]}}`)
+	s := New(Options{})
+	s.Pods([]Pod{p}, nil, nil)
+	n := 0
+	for _, f := range s.Report().Findings {
+		if f.Check != "secret-in-env" {
+			continue
+		}
+		n++
+		x := settings.Suppression{Cluster: "prod", Check: f.Check, Namespace: f.Namespace, Object: f.Object, Container: f.Container,
+			Key: f.Key, Reason: "r"}
+		if err := x.Validate(time.Now()); err != nil || !strings.HasPrefix(f.Key, "SPRING_DATASOURCE_URL: jdbc:sqlserver://") {
+			t.Errorf("%q (%d bytes): %v", f.Key, len(f.Key), err)
+		}
+	}
+	if n == 0 {
+		t.Fatal("not found")
 	}
 }

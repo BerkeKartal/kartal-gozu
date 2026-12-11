@@ -5,6 +5,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/BerkeKartal/kartal-gozu/internal/secrets"
@@ -136,12 +137,28 @@ var secretRules = []secretRule{
 		// DB_PASSWORD=…, spring.datasource.password=…, smtp_password: …
 		Regex:           `(?im)^[ \t]*(?:export[ \t]+)?(?P<key>[A-Za-z0-9_.\-]*` + secretName + `[A-Za-z0-9_.\-]*)[ \t]*[=:][ \t]*["']?(?P<secret>[^\s"'#]{4,})`,
 		SecretGroupName: "secret",
+		// Each starts where the line does, so that what follows the name is
+		// the value whole: Kartal:2024 is a password, though :2024 alone
+		// would be a number.
 		AllowRules: []allowRule{thirdParty,
-			{ID: "kartal-stand-in", Description: "a value filled in later", Regex: `[=:][ \t]*["']?` + standIn},
+			{ID: "kartal-stand-in", Description: "a value filled in later", Regex: envName + `[ \t]*[=:][ \t]*["']?` + standIn},
+			// token-uri, DB_PASSWORD_FILE, password-encoder, secretName:
+			// names of settings about secrets, not secrets.
+			{ID: "kartal-about-a-secret", Description: "a setting about secrets", Regex: envName + `(?:` + aboutSecret + `)[ \t]*[=:]`},
 			{ID: "kartal-not-a-secret", Description: "a value no secret looks like",
-				Regex: `[=:][ \t]*["']?(?:[0-9:.]+|true|false|null|none|yes|no)["']?$`}},
+				Regex: envName + `[ \t]*[=:][ \t]*["']?(?:[0-9:.]+|true|false|null|none|yes|no)["']?$`}},
 	},
 }
+
+// envName is how a line of an environment or properties file starts, up to
+// the end of its name.
+const envName = `(?i)^[ \t]*(?:export[ \t]+)?[A-Za-z0-9_.\-]*`
+
+// aboutSecret ends the names of settings about secrets: where one is, how
+// long it lasts, how it is checked or asked for.
+const aboutSecret = `endpoint|url|uri|path|file|dir|name|type|length|lifetime|expir[a-z]*|timeout|ttl|validity|duration|header|` +
+	`format|policy|provider|mode|scheme|issuer|audience|claim|cookie|location|store|validat[a-z]*|requir[a-z]*|enabled|field|` +
+	`param[a-z]*|hash(?:er)?|encoder|algorithm|prefix|suffix|regex|pattern|label|placeholder|hint|description|title|text|message|error`
 
 // secretConfigFile is the secret configuration Trivy is given.
 func secretConfigFile() []byte {
@@ -191,18 +208,37 @@ func excerpt(line string, limit int) string {
 // a secret. Trivy masks every secret its rules find on a line; another one
 // that none of them knows would stay as it is.
 func shownMatch(line string) string {
-	line = excerpt(line, maxMatch)
-	if len(secrets.Find(line, secrets.Options{Context: secrets.Config, Max: 1})) > 0 {
+	if holdsSecret(line) {
 		return ""
 	}
-	return line
+	return excerpt(line, maxMatch)
+}
+
+// notSecrets are package secrets' rules that find what is no secret: user
+// names, and the addresses of a network or of people.
+var notSecrets = map[string]bool{"user-name": true, "private-addresses": true, "email-addresses": true, "phone-numbers": true}
+
+// holdsSecret tells a text in which something looks like a secret, read as
+// it is and word by word: a NAME=value among other words (echo
+// DB_PASSWORD=… > .env) is found on a line of its own.
+func holdsSecret(text string) bool {
+	words := strings.FieldsFunc(text, func(r rune) bool { return unicode.IsSpace(r) || strings.ContainsRune(";&|\"'`", r) })
+	for _, s := range []string{text, strings.Join(words, "\n")} {
+		for _, m := range secrets.Find(s, secrets.Options{Context: secrets.Config}) {
+			if !notSecrets[m.Rule] {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 var layerHash = regexp.MustCompile(`\b(?:dir|file):[0-9a-f]{64}`)
 
 // layerStep is the step of an image's build that made a layer, as people
 // wrote it: "COPY … in /app/" rather than Docker's
-// "/bin/sh -c #(nop) COPY dir:f9e0…(64 hex) in /app/ ".
+// "/bin/sh -c #(nop) COPY dir:f9e0…(64 hex) in /app/ ". A step run with a
+// secret (RUN echo DB_PASSWORD=… > .env) is told by its instruction alone.
 func layerStep(createdBy string) string {
 	s := strings.TrimSpace(createdBy)
 	switch {
@@ -212,6 +248,10 @@ func layerStep(createdBy string) string {
 		s = "RUN " + strings.TrimPrefix(s, "/bin/sh -c ")
 	}
 	s = strings.TrimSpace(strings.TrimSuffix(layerHash.ReplaceAllString(s, "…"), "# buildkit"))
+	if holdsSecret(s) {
+		instruction, _, _ := strings.Cut(s, " ")
+		return instruction + " …"
+	}
 	return excerpt(s, 200)
 }
 

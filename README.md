@@ -1419,12 +1419,15 @@ users, passwords, directory and roles the rest has.
   `"SmtpPassword"` or `"ClientSecret"`, a `web.config`'s `appSettings` and
   `machineKey`, a `.env`, an `application.properties` or a YAML file's
   `password:`. Values filled in later (`${X}`, `#{X}#`, `__X__`,
-  `%X%`) and the files of third-party packages are left alone. An image's
-  page lists what it found: the file and line, the line with the value
-  masked (none leaves the scanner whole), and the build step that put the
-  file there, since a secret a later step deleted is in the image all the
-  same; lists show a 🔑 with how many, and *What runs* shows the images
-  that run with secrets too.
+  `%X%`), settings about a secret rather than holding one (`token-uri`,
+  `password-encoder`, `secretName`) and the files of third-party packages
+  are left alone. An image's page lists what it found: the file and line,
+  the line with the value masked (a line with a second secret is not
+  shown; none leaves the scanner whole), and the build step that put the
+  file there (only its instruction if the step holds a secret itself),
+  since a secret a later step deleted is in the image all the same; lists
+  show a 🔑 with how many, and *What runs* shows the images that run with
+  secrets too.
 - **Refusing vulnerable images.** A project's admins may have pulls
   refused of images with a vulnerability of some severity or worse
   (critical, high, medium or low), but for those its allowlist names, as

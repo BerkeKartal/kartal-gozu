@@ -212,3 +212,82 @@ func TestTooManySecrets(t *testing.T) {
 		t.Fatalf("%d secrets, %d omitted, first %+v", len(rep.Secrets), rep.SecretsOmitted, rep.Secrets[0])
 	}
 }
+
+// A line is shown unless something on it still looks like a secret: user
+// names and the addresses of a private network are none.
+func TestShownMatch(t *testing.T) {
+	for _, line := range []string{
+		`ConnectionStrings__Default=Server=10.20.30.40;Database=shop;User Id=shop;Password=**********`,
+		`{"user": "shop", "password": "**********"}`,
+	} {
+		if got := shownMatch(line); got != line {
+			t.Errorf("%q: %q", line, got)
+		}
+	}
+	tok := "ghp_" + strings.Repeat("a1B2", 9)
+	for _, line := range []string{`password=***** token=` + tok, `password=***** other_password=` + "Hq7Lm3" + "Np9Rt2"} {
+		if got := shownMatch(line); got != "" {
+			t.Errorf("%q: %q", line, got)
+		}
+	}
+}
+
+// A step of the build shows no secret it was run with.
+func TestLayerStepHidesSecrets(t *testing.T) {
+	pw := "Sup3r" + "S3cret9"
+	for _, in := range []string{
+		"/bin/sh -c echo DB_PASSWORD=" + pw + " > /app/.env",
+		"/bin/sh -c curl -fsSL https://ci:" + pw + "@git.example.org/x.tgz | tar xz",
+		"RUN /bin/sh -c ./configure --db-password=" + pw + " # buildkit",
+	} {
+		if got := layerStep(in); strings.Contains(got, pw) || got != "RUN …" {
+			t.Errorf("%q: %q", in, got)
+		}
+	}
+	if got := layerStep("/bin/sh -c useradd -u 1000 app && mkdir /data"); got != "RUN useradd -u 1000 app && mkdir /data" {
+		t.Errorf("%q", got)
+	}
+}
+
+// Settings about secrets, and values no secret looks like, are no secret
+// in a properties or YAML file either.
+func TestSettingsAboutSecrets(t *testing.T) {
+	pw := "Sql" + "Pa55w0rd!x"
+	yaml := `spring:
+  security:
+    oauth2:
+      client:
+        provider:
+          keycloak:
+            token-uri: https://login.example.org/realms/shop/protocol/openid-connect/token
+jwt:
+  secret-key-file: /etc/app/jwt.key
+  token-ttl: 3600s
+  password-encoder: bcrypt
+  token-header: Authorization
+k8s:
+  secretName: shop-db
+db:
+  password: "` + pw + `"
+`
+	if got := findAll(t, "BOOT-INF/classes/application.yaml", yaml); strings.Join(got, " ") != "env-secret="+pw {
+		t.Errorf("%q", got)
+	}
+	props := "app.token.url=https://login.example.org/token\napp.secret.dir=/run/secrets\napp.password=" + pw + "\n"
+	if got := findAll(t, "app/application.properties", props); strings.Join(got, " ") != "env-secret="+pw {
+		t.Errorf("%q", got)
+	}
+}
+
+// A password that ends like a number is one all the same.
+func TestPasswordsEndingInNumbers(t *testing.T) {
+	pw := "Kartal" + ":2024"
+	for _, c := range []struct{ path, content string }{
+		{"app/.env", "DB_PASSWORD=" + pw + "\n"},
+		{"app/application.yaml", "db:\n  password: " + pw + "\n"},
+	} {
+		if got := findAll(t, c.path, c.content); strings.Join(got, " ") != "env-secret="+pw {
+			t.Errorf("%s: %q", c.path, got)
+		}
+	}
+}
