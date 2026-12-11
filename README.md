@@ -1420,8 +1420,10 @@ users, passwords, directory and roles the rest has.
   `machineKey`, a `.env`, an `application.properties` or a YAML file's
   `password:`. Values filled in later (`${X}`, `#{X}#`, `__X__`,
   `%X%`), settings about a secret rather than holding one (`token-uri`,
-  `password-encoder`, `secretName`) and the files of third-party packages
-  are left alone. An image's page lists what it found: the file and line,
+  `password-encoder`, `secretName`), versions of packages, the keys Next.js
+  makes for its preview mode, the system's `nsswitch.conf` and the files
+  of third-party packages are left alone. An image's page lists what it
+  found: the file and line,
   the line with the value masked (a line with a second secret is not
   shown; none leaves the scanner whole), and the build step that put the
   file there (only its instruction if the step holds a secret itself),

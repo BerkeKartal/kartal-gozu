@@ -291,3 +291,41 @@ func TestPasswordsEndingInNumbers(t *testing.T) {
 		}
 	}
 }
+
+// The operating system's nsswitch.conf, in nearly every image, holds no
+// secret; an app's .conf file with a password still does.
+func TestSystemFiles(t *testing.T) {
+	nss := "passwd:         files\ngroup:          files\nshadow:         files\ngshadow:        files\n\nhosts:          files dns\n"
+	for _, path := range []string{"etc/nsswitch.conf", "/etc/nsswitch.conf", "etc/authselect/nsswitch.conf"} {
+		if got := findAll(t, path, nss); len(got) != 0 {
+			t.Errorf("%s: %v", path, got)
+		}
+	}
+	pw := "Sql" + "Pa55w0rd!x"
+	if got := findAll(t, "etc/shop/app.conf", "db_password = "+pw+"\n"); strings.Join(got, " ") != "env-secret="+pw {
+		t.Errorf("app.conf: %v", got)
+	}
+}
+
+// A dependency's version is no secret, and neither are the keys Next.js
+// makes for its preview mode; a secret next to them still is.
+func TestFrameworkFiles(t *testing.T) {
+	pw := "Sql" + "Pa55w0rd!x"
+	pkg := `{"dependencies": {"otp-password-input": "^2.0.1", "react-otp-password": "~1.4", "password-validator": "5.3.0",
+  "secret-handshake": "1.x", "token-kit": "2.0.0-rc.1"}, "config": {"smtpPassword": "` + pw + `"}}`
+	if got := findAll(t, "app/package.json", pkg); strings.Join(got, " ") != "json-secret="+pw {
+		t.Errorf("package.json: %v", got)
+	}
+	hex := strings.Repeat("ab12", 16)
+	prerender := `{"version":4,"preview":{"previewModeId":"` + hex + `","previewModeSigningKey":"` + hex + `","previewModeEncryptionKey":"` + hex + `"}}`
+	if got := findAll(t, "app/.next/prerender-manifest.json", prerender); len(got) != 0 {
+		t.Errorf("prerender-manifest.json: %v", got)
+	}
+	middleware := `{"middleware":{"/":{"env":{"__NEXT_BUILD_ID":"x1","__NEXT_PREVIEW_MODE_SIGNING_KEY":"` + hex + `","NEXTAUTH_SECRET":"` + pw + `"}}}}`
+	if got := findAll(t, "app/.next/server/middleware-manifest.json", middleware); strings.Join(got, " ") != "json-secret="+pw {
+		t.Errorf("middleware-manifest.json: %v", got)
+	}
+	if got := findAll(t, "app/pubspec.yaml", "dependencies:\n  otp_password_input: ^1.0.0\n  secret_box: ~2.1.3\n"); len(got) != 0 {
+		t.Errorf("pubspec.yaml: %v", got)
+	}
+}

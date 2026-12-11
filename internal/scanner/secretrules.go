@@ -70,6 +70,12 @@ const secretName = `(?:password|passwd|pwd|secret|api_?key|access_?key|private_?
 var thirdParty = allowRule{ID: "kartal-third-party", Description: "files of third-party packages",
 	Path: `(?i)(?:^|/)(?:node_modules|bower_components|vendor|site-packages|dist-packages|\.nuget/packages|go/pkg/mod|usr/share/(?:doc|man|locale))/`}
 
+// systemFiles leaves out the operating system's own settings that read like
+// secrets and are none: nsswitch.conf's "passwd: files" says where accounts
+// are looked up, and nearly every image has it.
+var systemFiles = allowRule{ID: "kartal-system-files", Description: "the operating system's settings",
+	Path: `(?:^|/)nsswitch\.conf$`}
+
 // configFiles are files that configure an app.
 const configFiles = `(?i)(?:\.(?:json|config|xml|ya?ml|ini|env|properties|conf|cfg|toml|txt)|(?:^|/)\.env[^/]*)$`
 
@@ -81,7 +87,7 @@ var secretRules = []secretRule{
 		// Password=…; or Pwd=…, as ADO.NET, ODBC and JDBC write them.
 		Regex:           `(?i)(?:^|[;"'\s{])(?:password|pwd)\s*=\s*(?P<secret>[^;"'\s<>{}]{3,})`,
 		SecretGroupName: "secret",
-		AllowRules: []allowRule{thirdParty,
+		AllowRules: []allowRule{thirdParty, systemFiles,
 			{ID: "kartal-stand-in", Description: "a value filled in later", Regex: `(?i)(?:password|pwd)\s*=\s*` + standIn}},
 	},
 	{
@@ -100,11 +106,17 @@ var secretRules = []secretRule{
 				Regex: `(?i)(?:endpoint|url|uri|path|file|dir|name|type|length|lifetime|expir[a-z]*|timeout|header|format|policy|provider|mode|scheme|` +
 					`issuer|audience|claim|cookie|location|store|validat[a-z]*|requir[a-z]*|enabled|field|param[a-z]*|hash(?:er)?|algorithm|` +
 					`prefix|suffix|regex|pattern|label|placeholder|hint|description|title|text|message|error|id)"\s*:`},
-			// Numbers, durations, booleans, words (as a translation has:
-			// "password": "Parolanız"), addresses without credentials, and
-			// paths.
+			// The keys Next.js makes at each build for its preview mode, in
+			// .next's manifests: its server needs them, so no image of it
+			// can leave them out.
+			{ID: "kartal-framework-key", Description: "a key a framework makes itself",
+				Regex: `"(?:previewMode(?:Signing|Encryption)Key|__NEXT_PREVIEW_MODE_[A-Z_]+)"\s*:`},
+			// Numbers, versions ("otp-password-input": "^2.0.1"
+			// in a package.json), durations, booleans, words (as a
+			// translation has: "password": "Parolanız"), addresses without
+			// credentials, and paths.
 			{ID: "kartal-not-a-secret", Description: "a value no secret looks like",
-				Regex: `:\s*"(?:[0-9:.]+|true|false|\p{L}+|(?:https?|wss?)://[^"@]*|/[^"]*|\.\.?/[^"]*|~/[^"]*|[A-Za-z]:\\[^"]*)"`},
+				Regex: `:\s*"(?:[0-9:.]+|` + semver + `|true|false|\p{L}+|(?:https?|wss?)://[^"@]*|/[^"]*|\.\.?/[^"]*|~/[^"]*|[A-Za-z]:\\[^"]*)"`},
 		},
 	},
 	{
@@ -140,15 +152,19 @@ var secretRules = []secretRule{
 		// Each starts where the line does, so that what follows the name is
 		// the value whole: Kartal:2024 is a password, though :2024 alone
 		// would be a number.
-		AllowRules: []allowRule{thirdParty,
+		AllowRules: []allowRule{thirdParty, systemFiles,
 			{ID: "kartal-stand-in", Description: "a value filled in later", Regex: envName + `[ \t]*[=:][ \t]*["']?` + standIn},
 			// token-uri, DB_PASSWORD_FILE, password-encoder, secretName:
 			// names of settings about secrets, not secrets.
 			{ID: "kartal-about-a-secret", Description: "a setting about secrets", Regex: envName + `(?:` + aboutSecret + `)[ \t]*[=:]`},
 			{ID: "kartal-not-a-secret", Description: "a value no secret looks like",
-				Regex: envName + `[ \t]*[=:][ \t]*["']?(?:[0-9:.]+|true|false|null|none|yes|no)["']?$`}},
+				Regex: envName + `[ \t]*[=:][ \t]*["']?(?:[0-9:.]+|` + semver + `|true|false|null|none|yes|no)["']?$`}},
 	},
 }
+
+// semver is a version or a range of them, as a package.json or a
+// pubspec.yaml gives a dependency: ^2.0.1, ~1.4, 3.x, 1.0.0-rc.1.
+const semver = `[\^~]?v?[0-9]+(?:\.(?:[0-9]+|x|\*)){1,3}(?:-[0-9A-Za-z.\-]+)?`
 
 // envName is how a line of an environment or properties file starts, up to
 // the end of its name.
