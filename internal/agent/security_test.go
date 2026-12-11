@@ -47,6 +47,11 @@ func (a *securityAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		status(http.StatusForbidden, "Forbidden")
 		return
 	}
+	// Secrets are listed by their names alone, never with their data.
+	if strings.HasSuffix(p, "/secrets") && !strings.Contains(r.Header.Get("Accept"), "as=PartialObjectMetadataList") {
+		status(http.StatusNotAcceptable, "NotAcceptable")
+		return
+	}
 	if obj, ok := a.gets[p]; ok {
 		io.WriteString(w, obj)
 		return
@@ -90,7 +95,7 @@ func (a *securityAPI) requests() []string {
 var namespacedLists = [][2]string{
 	{"/api/v1", "pods"}, {"/api/v1", "configmaps"}, {"/api/v1", "services"}, {"/apis/batch/v1", "cronjobs"},
 	{"/apis/networking.k8s.io/v1", "ingresses"}, {"/apis/networking.k8s.io/v1", "networkpolicies"},
-	{"/apis/rbac.authorization.k8s.io/v1", "roles"}, {"/apis/rbac.authorization.k8s.io/v1", "rolebindings"},
+	{"/apis/rbac.authorization.k8s.io/v1", "roles"}, {"/apis/rbac.authorization.k8s.io/v1", "rolebindings"}, {"/api/v1", "secrets"},
 }
 
 type kubeLists map[string][]string
@@ -136,7 +141,8 @@ func securityCluster() *securityAPI {
 			"ownerReferences": [{"kind": "ReplicaSet", "name": "web-abc12", "controller": true}]},
 			"spec": {"serviceAccountName": "web", "nodeName": "lin1",
 				"volumes": [{"name": "kube-api-access-1", "projected": {"sources": [{"serviceAccountToken": {"path": "token"}}]}}],
-				"containers": [{"name": "app", "image": "shop/web:latest", "env": [{"name": "DB_PASSWORD", "value": "` + envPassword + `"}],
+				"containers": [{"name": "app", "image": "shop/web:latest", "env": [{"name": "DB_PASSWORD", "value": "` + envPassword + `"},
+					{"name": "SETTINGS_SECRET", "value": "web-settings"}],
 					"securityContext": {"privileged": true}}]}}`
 	}
 	l.add("/api/v1", "pods", "shop", web("web-abc12-x1"), web("web-abc12-x2"),
@@ -151,6 +157,7 @@ func securityCluster() *securityAPI {
 			"ownerReferences": [{"kind": "DaemonSet", "name": "kube-proxy", "controller": true}]},
 			"spec": {"hostNetwork": true, "nodeName": "lin1",
 				"containers": [{"name": "kube-proxy", "image": "registry.k8s.io/kube-proxy:v1.31.0", "securityContext": {"privileged": true}}]}}`)
+	l.add("/api/v1", "secrets", "shop", `{"metadata": {"name": "web-settings", "namespace": "shop"}}`)
 	l.add("/api/v1", "configmaps", "shop", `{"metadata": {"name": "app-settings", "namespace": "shop"},
 		"data": {"appsettings.json": "{\n  \"ConnectionStrings\": {\n    \"Shop\": \"Server=db;Database=shop;User Id=sa;Password=`+dbPassword+`;\"\n  }\n}\n"}}`)
 	for i := range 10 {
@@ -397,5 +404,38 @@ func TestSecurityScanOfTheDemo(t *testing.T) {
 	}
 	if rep.Looked["pods"] == 0 || rep.Looked["configMaps"] != 2 || rep.Looked["namespaces"] < 5 {
 		t.Errorf("looked: %v", rep.Looked)
+	}
+}
+
+// A variable set to the name of a Secret names it: the scan knows the
+// Secrets' names, listed without their data. An agent that may not list
+// them asks once, and takes the variable for a secret.
+func TestSecurityScanSecretNames(t *testing.T) {
+	named := func(rep protocol.SecurityReport) bool {
+		for _, f := range rep.Findings {
+			if f.Key == "SETTINGS_SECRET" {
+				return true
+			}
+		}
+		return false
+	}
+	api := securityCluster()
+	if rep := securityScan(t, api, &Executor{AllowSecurity: true}); named(rep) {
+		t.Error("SETTINGS_SECRET=web-settings taken for a secret")
+	}
+	api = securityCluster()
+	api.forbid = func(p string) bool { return strings.HasSuffix(p, "/secrets") }
+	rep := securityScan(t, api, &Executor{AllowSecurity: true})
+	if !named(rep) {
+		t.Error("without the Secrets' names, SETTINGS_SECRET is no finding")
+	}
+	n := 0
+	for _, p := range api.paths() {
+		if strings.HasSuffix(p, "/secrets") {
+			n++
+		}
+	}
+	if n != 1 || slices.ContainsFunc(rep.Skipped, func(s string) bool { return strings.Contains(s, "Secret") }) {
+		t.Errorf("asked for Secrets %d times, skipped %q", n, rep.Skipped)
 	}
 }

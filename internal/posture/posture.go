@@ -91,6 +91,8 @@ type Scanner struct {
 	// workloads seen, and pods skipped as copies of one seen already.
 	workloads map[string]bool
 	templates map[string]bool
+	// secretNames are the names of the Secrets, by namespace.
+	secretNames map[string]map[string]bool
 }
 
 // workloadRef is a workload that mounts a service account's token.
@@ -105,11 +107,38 @@ func New(opt Options) *Scanner {
 		opt.Max = 5000
 	}
 	return &Scanner{opt: opt, seen: map[string]bool{}, looked: map[string]int{}, tokens: map[string][]workloadRef{},
-		workloads: map[string]bool{}, templates: map[string]bool{}}
+		workloads: map[string]bool{}, templates: map[string]bool{}, secretNames: map[string]map[string]bool{}}
 }
 
 // Skip notes a check that could not run, and why.
 func (s *Scanner) Skip(why string) { s.skipped = append(s.skipped, why) }
+
+// SecretNames gives the names of a namespace's Secrets, before its pods
+// and ConfigMaps: a variable or a setting set to one, or to
+// namespace/name, names the Secret and holds no secret
+// (KARTAL_SETTINGS_SECRET=kartal-server-settings, tlsSecret: shop-tls).
+func (s *Scanner) SecretNames(ns string, names []string) {
+	set := s.secretNames[ns]
+	if set == nil {
+		set = map[string]bool{}
+		s.secretNames[ns] = set
+	}
+	for _, n := range names {
+		set[n] = true
+	}
+}
+
+// secretName tells a value that is the name of a Secret of ns, or
+// namespace/name of one.
+func (s *Scanner) secretName(ns string) func(string) bool {
+	return func(v string) bool {
+		if s.secretNames[ns][v] {
+			return true
+		}
+		other, name, ok := strings.Cut(v, "/")
+		return ok && s.secretNames[other][name]
+	}
+}
 
 // add keeps a finding, once: the replicas of a workload find the same.
 func (s *Scanner) add(f protocol.SecurityFinding) {

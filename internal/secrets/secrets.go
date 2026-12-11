@@ -94,6 +94,10 @@ type Options struct {
 	// Ignore are values expected where they are found, such as the token a
 	// scanner sends, which answers to it may well repeat.
 	Ignore []string
+	// Name tells the values that are names of things whole, such as those
+	// of the cluster's Secrets: a setting set to one names it, it holds no
+	// secret (KARTAL_SETTINGS_SECRET=kartal-server-settings).
+	Name func(value string) bool
 	// Max is how many matches at most are returned (100 when zero).
 	Max int
 	// Key, when set, keys the fingerprints (HMAC-SHA-256). A fingerprint
@@ -545,6 +549,9 @@ func (f *finder) add(m Match, specific bool) {
 			(len(ig) >= 8 && strings.Contains(m.value, ig))) {
 			return
 		}
+	}
+	if f.opt.Name != nil && f.opt.Name(m.value) {
+		return
 	}
 	if m.Masked == "" {
 		m.Masked = Mask(m.value)
@@ -1282,6 +1289,9 @@ func placeholder(v string) bool {
 	}
 	l := strings.ToLower(v)
 	for _, p := range []string{"${", "#{", "{{", "%(", "$(", "<%", "process.env", "env(", "enc(", "{cipher}", "vault:", "secret:", "ref+",
+		// Argo CD Image Updater's credentials: from a pull secret, a
+		// variable or a script (credentials: pullsecret:argocd/regcred).
+		"pullsecret:", "env:", "ext:",
 		// machineKey's AutoGenerate,IsolateApps: ASP.NET makes the key.
 		"autogenerate"} {
 		if strings.HasPrefix(l, p) {

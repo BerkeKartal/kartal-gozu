@@ -606,7 +606,7 @@ func (s *Scanner) checkSecrets(ns, object string, windows bool, c *Container) {
 
 // secrets adds what package secrets finds in text as findings of check.
 func (s *Scanner) secrets(check, ns, object, container, key, text string, ctx secrets.Context, windows bool) []secrets.Match {
-	ms := secrets.Find(text, secrets.Options{Context: ctx, Key: s.opt.Key, Max: 50})
+	ms := secrets.Find(text, secrets.Options{Context: ctx, Key: s.opt.Key, Max: 50, Name: s.secretName(ns)})
 	for _, m := range ms {
 		if notFindings[m.Rule] {
 			continue

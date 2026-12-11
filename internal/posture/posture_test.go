@@ -3,6 +3,7 @@ package posture
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -589,5 +590,39 @@ func TestLongKeys(t *testing.T) {
 	}
 	if n == 0 {
 		t.Fatal("not found")
+	}
+}
+
+// A variable or a setting set to the name of a Secret, of its namespace or
+// as namespace/name, names it; given no names, the scan takes it for a
+// secret, and a password that holds a Secret's name is one all the same.
+func TestSecretNames(t *testing.T) {
+	jwt := join("my-jwt-", "s3cret-2024")
+	p := decode[Pod](t, `{"metadata": {"name": "w", "namespace": "shop"}, "spec": {"containers": [{"name": "c", "image": "x:1",
+		"env": [{"name": "KARTAL_SETTINGS_SECRET", "value": "kartal-server-settings"}, {"name": "REGISTRY_SECRET", "value": "infra/regcred"},
+			{"name": "JWT_SECRET", "value": "`+jwt+`"}, {"name": "DB_PASSWORD", "value": "kartal-server-settings-2024"}]}]}}`)
+	cm := decode[ConfigMap](t, `{"metadata": {"name": "web", "namespace": "shop"}, "data": {"settings.yaml": "tls:\n  secret: shop-tls\n"}}`)
+	keys := func(named bool) []string {
+		s := New(Options{})
+		if named {
+			s.SecretNames("shop", []string{"kartal-server-settings", "shop-tls"})
+			s.SecretNames("infra", []string{"regcred"})
+		}
+		s.Pods([]Pod{p}, nil, nil)
+		s.ConfigMap(cm)
+		var out []string
+		for _, f := range s.Report().Findings {
+			if strings.HasPrefix(f.Check, "secret-in-") {
+				out = append(out, f.Key)
+			}
+		}
+		slices.Sort(out)
+		return out
+	}
+	if got := keys(true); !slices.Equal(got, []string{"DB_PASSWORD", "JWT_SECRET"}) {
+		t.Errorf("with the names: %q", got)
+	}
+	if got := keys(false); len(got) != 5 {
+		t.Errorf("without them: %q", got)
 	}
 }

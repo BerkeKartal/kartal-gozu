@@ -74,9 +74,21 @@ func (e *Executor) securityScan(ctx context.Context) (string, error) {
 	}
 
 	pods := map[string]int{}
-	cronJobsSkipped, configMapsSkipped := false, false
+	cronJobsSkipped, configMapsSkipped, secretNamesRefused := false, false, false
 	for _, ns := range names {
 		base := "/namespaces/" + kube.Seg(ns)
+		// The Secrets' names, not their contents (metadata only): a
+		// variable set to one names it and holds no secret. An agent that
+		// may not list Secrets scans without them.
+		if !secretNamesRefused {
+			metas, err := kube.ListMeta(ctx, e.Kube, "/api/v1"+base+"/secrets", 0)
+			secretNamesRefused = kube.IsForbidden(err)
+			secretNames := make([]string, 0, len(metas))
+			for _, m := range metas {
+				secretNames = append(secretNames, m.Name)
+			}
+			s.SecretNames(ns, secretNames)
+		}
 		ps, err := kube.ListAll[posture.Pod](ctx, e.Kube, "/api/v1"+base+"/pods", nil)
 		if err != nil {
 			return "", fmt.Errorf("pods of %s: %w", ns, err)

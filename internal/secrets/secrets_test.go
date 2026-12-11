@@ -423,3 +423,27 @@ func TestKeyedFingerprints(t *testing.T) {
 		t.Fatal("NameKind")
 	}
 }
+
+// Argo CD Image Updater's credentials name where they are; a value that is
+// a name given whole, such as a Secret's, names it; one that only holds a
+// name is a secret all the same.
+func TestReferences(t *testing.T) {
+	for _, s := range []string{
+		"registries:\n- name: main\n  prefix: registry.example.org\n  credentials: pullsecret:argocd/regcred\n",
+		"registries:\n- name: main\n  credentials: env:REGISTRY_CREDS\n",
+		"registries:\n- name: main\n  credentials: ext:/scripts/auth.sh\n",
+	} {
+		if ms := Find(s, Options{Context: Config}); len(ms) != 0 {
+			t.Errorf("%q: %+v", s, ms)
+		}
+	}
+	name := func(v string) bool { return v == "kartal-server-settings" }
+	text := "KARTAL_SETTINGS_SECRET=kartal-server-settings\nJWT_SECRET=kartal-server-settings-" + "2024\n"
+	ms := Find(text, Options{Context: Config, Name: name})
+	if len(ms) != 1 || ms[0].Key != "JWT_SECRET" {
+		t.Errorf("%+v", ms)
+	}
+	if ms := Find(text, Options{Context: Config}); len(ms) != 2 {
+		t.Errorf("without names: %+v", ms)
+	}
+}

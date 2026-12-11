@@ -1175,7 +1175,10 @@ their pods, to which Linux's settings do not apply. It checks:
 - **Secrets in the open:** passwords, tokens and keys in environment
   variables (in an option of a `JAVA_OPTS` too), command lines and
   ConfigMaps, whole files included (an `appsettings.json` with a connection
-  string, a `.env`, a private key).
+  string, a `.env`, a private key). A value that names a Secret of the
+  cluster (`KARTAL_SETTINGS_SECRET=kartal-server-settings`, when the agent
+  may list Secrets, whose names alone it reads) or where to get one from
+  (Argo CD Image Updater's `pullsecret:`, `env:` and `ext:`) is none.
 - **What is reachable from outside:** NodePort and LoadBalancer Services
   (and whether a load balancer admits only some addresses), Services with
   `externalIPs`, Ingress hosts without TLS, namespaces without a
