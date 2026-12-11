@@ -270,8 +270,25 @@ func TestSecuritySchedule(t *testing.T) {
 	if v := waitScan(t, s); v.Error != "" || !v.ScannedScheduled || len(v.Findings) != 4 {
 		t.Fatalf("%+v", v)
 	}
-	if len(securityAlertsOf(alerts)) != 1 {
-		t.Errorf("alerts: %q", securityAlertsOf(alerts))
+	both := []string{"warning shop Deployment/web: Privileged container (app); Secret in an environment variable: AWS access key (AWS_KEY)"}
+	if got := securityAlertsOf(alerts); !slices.Equal(got, both) {
+		t.Errorf("alerts: %q", got)
+	}
+	// A suppression for an hour: once it lapses, the finding raises its
+	// alert again, without waiting for the next scan.
+	s.cfg.Suppressions.Now = s.now
+	at(2*time.Hour, scanningAgent)
+	until := start.Add(3 * time.Hour).Format(time.RFC3339)
+	if rec := do(s, "POST", securityPath+"/suppressions", adminTok,
+		`{"check":"privileged","namespace":"shop","object":"Deployment/web","reason":"for a while","until":"`+until+`"}`); rec.Code != 201 {
+		t.Fatalf("suppress: %d %s", rec.Code, rec.Body)
+	}
+	key := []string{"warning shop Deployment/web: Secret in an environment variable: AWS access key (AWS_KEY)"}
+	if s.scheduleSecurity(at(3*time.Hour-time.Minute, scanningAgent)); !slices.Equal(securityAlertsOf(alerts), key) {
+		t.Errorf("alerts while suppressed: %q", securityAlertsOf(alerts))
+	}
+	if s.scheduleSecurity(at(3*time.Hour, scanningAgent)); !slices.Equal(securityAlertsOf(alerts), both) {
+		t.Errorf("alerts once the suppression lapsed: %q", securityAlertsOf(alerts))
 	}
 	// Then every 24 hours.
 	if s.scheduleSecurity(at(24*time.Hour+59*time.Minute, scanningAgent)); running() {

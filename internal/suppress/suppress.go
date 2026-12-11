@@ -85,6 +85,19 @@ func (m *Manager) Covering(cluster string, f protocol.SecurityFinding, now time.
 	return ""
 }
 
+// LapsedBetween tells whether a suppression of a cluster lapsed after
+// since and by now: the findings it accepted raise alerts again.
+func (m *Manager) LapsedBetween(cluster string, since, now time.Time) bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	for _, x := range m.list {
+		if x.Cluster == cluster && !x.Lapsed(since) && x.Lapsed(now) {
+			return true
+		}
+	}
+	return false
+}
+
 // inForce drops the suppressions lapsed by now.
 func inForce(list []settings.Suppression, now time.Time) []settings.Suppression {
 	return slices.DeleteFunc(slices.Clone(list), func(x settings.Suppression) bool { return x.Lapsed(now) })

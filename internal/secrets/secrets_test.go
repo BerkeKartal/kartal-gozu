@@ -131,17 +131,39 @@ func TestPasswordsInAddresses(t *testing.T) {
 	text := join("DATABASE_URL=postgres://app:", "S3cr3t!x", "@db.internal:5432/app\n") +
 		join("url: jdbc:sqlserver://db:1433;databaseName=erp;user=sa;password=", "Pa55word", "\n") +
 		join(`"Default": "Server=db;Database=x;User Id=sa;Password=`, "Q1w2e3r4", `;"`, "\n") +
-		"TEMPLATE=https://user:${PASS}@host/\n"
+		"TEMPLATE=https://user:${PASS}@host/\n" +
+		// Redis takes a password without a user.
+		join("REDIS_URL=redis://:", "Kp9xV2mQ", "@redis:6379/0\n")
 	ms := Find(text, Options{Context: Config})
 	if m := find(t, ms, "url-password"); m.Key != "postgres://app" || m.Line != 1 {
 		t.Fatalf("%+v", m)
 	}
 	find(t, ms, "jdbc-password")
 	find(t, ms, "connection-string-password")
-	if n := len(ms); n != 3 {
-		t.Fatalf("want 3, got %v", rulesOf(ms))
+	if n := len(ms); n != 4 || ms[3].Rule != "url-password" || ms[3].Key != "redis://" || ms[3].Line != 5 {
+		t.Fatalf("want 4, got %+v", ms)
 	}
-	noRaw(t, ms, "S3cr3t!x", "Pa55word", "Q1w2e3r4")
+	noRaw(t, ms, "S3cr3t!x", "Pa55word", "Q1w2e3r4", "Kp9xV2mQ")
+}
+
+// Options that set a name among other words: JAVA_OPTS, a command line.
+func TestOptions(t *testing.T) {
+	pw, tok := join("Hq7Lm3", "Np9Rt2"), join("Zx8Cv6", "Bn4Mm2Lk")
+	text := "JAVA_OPTS=-Xmx512m -Dspring.datasource.password=" + pw + " -Dfile.encoding=UTF-8\n" +
+		"ARGS=--verbose --api-token=" + tok + " --password-file=/run/secrets/pw --db-password=${DB_PASSWORD}\n"
+	ms := Find(text, Options{Context: Config})
+	var got []string
+	for _, m := range ms {
+		got = append(got, m.Rule+" "+m.Key)
+	}
+	if fmt.Sprint(got) != "[password spring.datasource.password secret api-token]" {
+		t.Fatalf("%q", got)
+	}
+	noRaw(t, ms, pw, tok)
+	// Code says --x=y in its own ways: it is left to the rules of code.
+	if ms := Find(`run("--api-token=`+tok+`")`, Options{Context: Code}); len(ms) != 0 {
+		t.Fatalf("code: %v", rulesOf(ms))
+	}
 }
 
 func TestConfigFiles(t *testing.T) {

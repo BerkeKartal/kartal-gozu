@@ -70,6 +70,8 @@ type securityState struct {
 	finished        time.Time
 	reportBy        string
 	reportScheduled bool
+	// alerted is when the report's alerts were raised last.
+	alerted time.Time
 }
 
 // securityCapable tells whether a cluster's agent runs security scans, as
@@ -170,16 +172,16 @@ func (s *Server) securityAlerts(cluster string) {
 		return
 	}
 	least := s.alertRank()
+	now := s.now()
 	s.security.mu.Lock()
 	var rep *protocol.SecurityReport
-	if st := s.security.of[cluster]; st != nil {
-		rep = st.report
+	if st := s.security.of[cluster]; st != nil && st.report != nil {
+		rep, st.alerted = st.report, now
 	}
 	s.security.mu.Unlock()
 	if rep == nil {
 		return
 	}
-	now := s.now()
 	type place struct{ namespace, object string }
 	var order []place
 	found := map[place][]string{}
@@ -236,7 +238,8 @@ func alertKey(k string) string {
 // scheduleSecurity starts the scans that are due: of each cluster whose
 // agent runs them, every SecurityScanEvery, and securityRetry after one
 // failed. One starts per call, so that the clusters take turns. The alerts
-// of a cluster whose agent no longer runs scans end.
+// of a cluster whose agent no longer runs scans end; those of findings
+// whose suppression lapsed are raised again.
 func (s *Server) scheduleSecurity(now time.Time) {
 	every := s.cfg.SecurityScanEvery
 	started := false
@@ -245,6 +248,18 @@ func (s *Server) scheduleSecurity(now time.Time) {
 		if known && !capable && s.cfg.Alerts != nil &&
 			s.cfg.Alerts.ActiveCount(ci.Name, func(a alert.Alert) bool { return a.Kind == alert.SecurityFinding }) > 0 {
 			s.cfg.Alerts.ObserveSecurity(ci.Name, nil, now)
+		}
+		if capable && s.cfg.Suppressions != nil {
+			s.security.mu.Lock()
+			var since time.Time
+			st := s.security.of[ci.Name]
+			if st != nil && st.report != nil {
+				since = st.alerted
+			}
+			s.security.mu.Unlock()
+			if !since.IsZero() && s.cfg.Suppressions.LapsedBetween(ci.Name, since, now) {
+				s.securityAlerts(ci.Name)
+			}
 		}
 		if started || every <= 0 || !capable || s.status(ci) != statusOnline {
 			continue

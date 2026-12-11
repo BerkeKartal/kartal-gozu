@@ -40,17 +40,19 @@ type Node struct {
 }
 
 type PodSpec struct {
-	NodeName           string                 `json:"nodeName"`
-	HostNetwork        bool                   `json:"hostNetwork"`
-	HostPID            bool                   `json:"hostPID"`
-	HostIPC            bool                   `json:"hostIPC"`
-	ServiceAccountName string                 `json:"serviceAccountName"`
-	OS                 *struct{ Name string } `json:"os"`
-	NodeSelector       map[string]string      `json:"nodeSelector"`
-	Affinity           *kube.Affinity         `json:"affinity"`
-	SecurityContext    *SecurityContext       `json:"securityContext"`
-	Containers         []Container            `json:"containers"`
-	InitContainers     []Container            `json:"initContainers"`
+	NodeName           string `json:"nodeName"`
+	HostNetwork        bool   `json:"hostNetwork"`
+	HostPID            bool   `json:"hostPID"`
+	HostIPC            bool   `json:"hostIPC"`
+	ServiceAccountName string `json:"serviceAccountName"`
+	// AutomountServiceAccountToken false keeps the token out of the pods.
+	AutomountServiceAccountToken *bool                  `json:"automountServiceAccountToken"`
+	OS                           *struct{ Name string } `json:"os"`
+	NodeSelector                 map[string]string      `json:"nodeSelector"`
+	Affinity                     *kube.Affinity         `json:"affinity"`
+	SecurityContext              *SecurityContext       `json:"securityContext"`
+	Containers                   []Container            `json:"containers"`
+	InitContainers               []Container            `json:"initContainers"`
 	// Ephemeral containers are those kubectl debug adds, privileged ones
 	// among them.
 	EphemeralContainers []Container `json:"ephemeralContainers"`
@@ -148,14 +150,17 @@ func (s *Scanner) Pods(pods []Pod, cronJobs []CronJob, nodes []Node) {
 			s.workloads[key] = true
 			s.looked["workloads"]++
 		}
-		// The replicas of a version of a workload are alike: one is enough.
+		// The replicas of a version of a workload are alike: one is enough,
+		// but for those kubectl debug added containers to, which are of the
+		// pod alone.
 		if h := p.Metadata.Labels["pod-template-hash"] + p.Metadata.Labels["controller-revision-hash"]; h != "" {
-			if s.templates[key+"/"+h] {
+			seen := s.templates[key+"/"+h]
+			s.templates[key+"/"+h] = true
+			if seen && len(p.Spec.EphemeralContainers) == 0 {
 				continue
 			}
-			s.templates[key+"/"+h] = true
 		}
-		s.checkPod(p.Metadata, &p.Spec, object, windowsPod(&p.Spec, windowsNodes))
+		s.checkPod(p.Metadata, &p.Spec, object, windowsPod(&p.Spec, windowsNodes), false)
 	}
 	for i := range cronJobs {
 		cj := &cronJobs[i]
@@ -168,7 +173,7 @@ func (s *Scanner) Pods(pods []Pod, cronJobs []CronJob, nodes []Node) {
 		t := &cj.Spec.JobTemplate.Spec.Template
 		m := t.Metadata
 		m.Namespace = cj.Metadata.Namespace
-		s.checkPod(m, &t.Spec, object, windowsPod(&t.Spec, windowsNodes))
+		s.checkPod(m, &t.Spec, object, windowsPod(&t.Spec, windowsNodes), true)
 	}
 }
 
@@ -230,7 +235,7 @@ func hostProcess(sc *SecurityContext) bool {
 func isTrue(b *bool) bool { return b != nil && *b }
 
 // checkPod checks one pod, or a template, of the workload object.
-func (s *Scanner) checkPod(m Meta, spec *PodSpec, object string, windows bool) {
+func (s *Scanner) checkPod(m Meta, spec *PodSpec, object string, windows, template bool) {
 	ns := m.Namespace
 	add := func(check, severity, container, detail string) {
 		s.add(protocol.SecurityFinding{Check: check, Severity: severity, Namespace: ns, Object: object, Container: container,
@@ -298,7 +303,10 @@ func (s *Scanner) checkPod(m Meta, spec *PodSpec, object string, windows bool) {
 			}
 		}
 	}
-	if mountsToken(spec) {
+	// A pod's token is in its volumes; a template's is added to its pods
+	// when they are made, unless it says not to (or its service account
+	// does, which the scan does not read).
+	if mountsToken(spec) || (template && (spec.AutomountServiceAccountToken == nil || *spec.AutomountServiceAccountToken)) {
 		sa := spec.ServiceAccountName
 		if sa == "" {
 			sa = "default"
@@ -598,10 +606,12 @@ func (s *Scanner) secrets(check, ns, object, container, key, text string, ctx se
 		if counted[m.Rule] {
 			continue
 		}
+		// What is found in the value of a name (a variable, a ConfigMap's
+		// key) is under that name: DATABASE_URL: postgres://shop.
 		k := m.Key
 		if k == "" {
 			k = key
-		} else if key != "" && check == "secret-in-configmap" && k != key {
+		} else if key != "" && k != key {
 			k = key + ": " + k
 		}
 		f := protocol.SecurityFinding{Check: check, Severity: m.Severity, Title: m.Title, Namespace: ns, Object: object,
@@ -615,8 +625,8 @@ func (s *Scanner) secrets(check, ns, object, container, key, text string, ctx se
 }
 
 // commandLine writes a container's command and arguments one to a line,
-// and those that set a name (--password=x, --password x) once more as
-// name=x, as package secrets reads settings.
+// and those that set a name with the next one (--password x) once more as
+// name=x, as package secrets reads settings; it reads --password=x as it is.
 func commandLine(command, args []string) string {
 	all := slices.Concat(command, args)
 	var b strings.Builder
@@ -628,9 +638,7 @@ func commandLine(command, args []string) string {
 			continue
 		}
 		name = strings.TrimPrefix(name, "-")
-		if k, v, ok := strings.Cut(name, "="); ok {
-			b.WriteString(k + "=" + v + "\n")
-		} else if i+1 < len(all) && secrets.NameKind(name) != "" && !strings.HasPrefix(all[i+1], "-") {
+		if !strings.Contains(name, "=") && i+1 < len(all) && secrets.NameKind(name) != "" && !strings.HasPrefix(all[i+1], "-") {
 			b.WriteString(name + "=" + all[i+1] + "\n")
 		}
 	}

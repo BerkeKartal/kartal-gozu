@@ -136,6 +136,9 @@ type granted struct {
 	powers  []string
 	// namespace is where the powers hold; empty, everywhere.
 	namespace string
+	// group is the group they are given to, when not to the service
+	// account itself.
+	group string
 }
 
 // Roles checks who gets what from the cluster's roles: anonymous users,
@@ -181,6 +184,7 @@ func (s *Scanner) Roles(rb RBAC) {
 		}
 		for _, sub := range b.Subjects {
 			who := subjectName(sub, ns)
+			holders, everyone := tokenHolders(sub, ns)
 			if anonymous(sub) && (len(ps) > 0 || (!known && !benignPublic[b.RoleRef.Name]) || readsAnything(rules)) {
 				severity := High
 				if len(ps) > 0 {
@@ -190,16 +194,25 @@ func (s *Scanner) Roles(rb RBAC) {
 					Detail: who + " → " + ref + powerList(ps)})
 			}
 			if cluster && slices.Contains(ps, everything) {
-				severity := Medium
-				if sub.Kind == "ServiceAccount" {
+				// Given to service accounts, it is any pod's of theirs; to
+				// everyone, any pod's at all.
+				severity, in := Medium, ""
+				switch {
+				case everyone:
+					severity = Critical
+				case holders != "":
 					severity = High
+					in, _, _ = strings.Cut(holders, "/")
 				}
-				s.add(protocol.SecurityFinding{Check: "cluster-admin", Severity: severity, Namespace: subjectNamespace(sub, ns),
+				s.add(protocol.SecurityFinding{Check: "cluster-admin", Severity: severity, Namespace: in,
 					Object: object, Detail: who + " → " + ref, System: systemSubject(sub, ns)})
 			}
-			if sub.Kind == "ServiceAccount" && len(ps) > 0 {
-				k := subjectNamespace(sub, ns) + "/" + sub.Name
-				grants[k] = append(grants[k], granted{binding: object, role: ref, powers: ps, namespace: where})
+			if holders != "" && len(ps) > 0 {
+				g := granted{binding: object, role: ref, powers: ps, namespace: where}
+				if sub.Kind == "Group" {
+					g.group = sub.Name
+				}
+				grants[holders] = append(grants[holders], g)
 			}
 		}
 	}
@@ -209,15 +222,18 @@ func (s *Scanner) Roles(rb RBAC) {
 	for _, b := range rb.RoleBindings {
 		check(b, false)
 	}
-	// The workloads whose pods hold a token that can do much.
-	keys := make([]string, 0, len(grants))
-	for k := range grants {
+	// The workloads whose pods hold a token that can do much: given to
+	// their service account, to those of their namespace, or to all.
+	keys := make([]string, 0, len(s.tokens))
+	for k := range s.tokens {
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
 	for _, k := range keys {
+		ns, _, _ := strings.Cut(k, "/")
+		gs := slices.Concat(grants[k], grants[ns+"/*"], grants["*"])
 		for _, w := range s.tokens[k] {
-			for _, g := range grants[k] {
+			for _, g := range gs {
 				severity := Medium
 				switch {
 				case g.namespace == "" && slices.Contains(g.powers, everything):
@@ -231,9 +247,13 @@ func (s *Scanner) Roles(rb RBAC) {
 				if g.namespace != "" {
 					scope = "in namespace " + g.namespace
 				}
+				through := ""
+				if g.group != "" {
+					through = ", through Group " + g.group
+				}
 				s.add(protocol.SecurityFinding{Check: "powerful-workload", Severity: severity, Namespace: w.namespace,
 					Object: w.object, Detail: "service account " + strings.TrimPrefix(k, w.namespace+"/") + " can " +
-						strings.Join(g.powers, ", ") + " " + scope + " (" + g.binding + " → " + g.role + ")", Windows: w.windows})
+						strings.Join(g.powers, ", ") + " " + scope + " (" + g.binding + " → " + g.role + through + ")", Windows: w.windows})
 			}
 		}
 	}
@@ -284,11 +304,41 @@ func subjectName(s Subject, bindingNS string) string {
 	return s.Kind + " " + s.Name
 }
 
+// tokenHolders tells whose tokens a subject is: namespace/name for a
+// service account (a User system:serviceaccount:namespace:name too),
+// namespace/* for the group of those of a namespace, * for every one
+// (system:serviceaccounts, and system:authenticated, which everyone signed
+// in is in); everyone says it is all of them.
+func tokenHolders(s Subject, bindingNS string) (holders string, everyone bool) {
+	switch {
+	case s.Kind == "ServiceAccount":
+		return subjectNamespace(s, bindingNS) + "/" + s.Name, false
+	case s.Kind == "User":
+		if rest, ok := strings.CutPrefix(s.Name, "system:serviceaccount:"); ok {
+			if ns, name, ok := strings.Cut(rest, ":"); ok && ns != "" && name != "" {
+				return ns + "/" + name, false
+			}
+		}
+	case s.Kind == "Group" && (s.Name == "system:serviceaccounts" || s.Name == "system:authenticated"):
+		return "*", true
+	case s.Kind == "Group":
+		if ns, ok := strings.CutPrefix(s.Name, "system:serviceaccounts:"); ok && ns != "" {
+			return ns + "/*", false
+		}
+	}
+	return "", false
+}
+
 // systemSubject tells the cluster's own: system:masters, system: users,
-// and the service accounts of its namespaces.
+// and the service accounts of its namespaces. The groups of everyone, or
+// of every service account, are no one's own.
 func systemSubject(s Subject, bindingNS string) bool {
-	if s.Kind == "ServiceAccount" {
-		return System(subjectNamespace(s, bindingNS))
+	switch holders, everyone := tokenHolders(s, bindingNS); {
+	case everyone || anonymous(s):
+		return false
+	case holders != "":
+		ns, _, _ := strings.Cut(holders, "/")
+		return System(ns)
 	}
 	return strings.HasPrefix(s.Name, "system:")
 }

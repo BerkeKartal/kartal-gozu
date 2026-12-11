@@ -420,9 +420,110 @@ func TestRolesUnread(t *testing.T) {
 
 func TestCommandLine(t *testing.T) {
 	got := commandLine([]string{"/app", "--db-password=a1", "-token", "b2"}, []string{"--verbose", "--name", "x", "-p", "8080"})
-	want := "/app\n--db-password=a1\ndb-password=a1\n-token\ntoken=b2\nb2\n--verbose\n--name\nx\n-p\n8080\n"
+	want := "/app\n--db-password=a1\n-token\ntoken=b2\nb2\n--verbose\n--name\nx\n-p\n8080\n"
 	if got != want {
 		t.Fatalf("%q", got)
+	}
+}
+
+// A secret in an option or an address is under the name of the variable
+// it is in, and the variable's name is what an alert tells.
+func TestSecretsInValues(t *testing.T) {
+	pw, url := join("Hq7Lm3", "Np9Rt2"), join("Mn8Bv6", "Cx4Za2")
+	p := decode[Pod](t, `{"metadata": {"name": "w", "namespace": "shop"}, "spec": {"containers": [{"name": "c", "image": "x:1",
+		"command": ["java", "-Dspring.datasource.password=`+pw+`", "-jar", "app.jar"],
+		"env": [{"name": "JAVA_OPTS", "value": "-Xmx512m -Dspring.datasource.password=`+pw+` -Dfile.encoding=UTF-8"},
+			{"name": "DATABASE_URL", "value": "postgres://shop:`+url+`@db:5432/shop"}]}]}}`)
+	s := New(Options{})
+	s.Pods([]Pod{p}, nil, nil)
+	rep := s.Report()
+	keys := map[string]string{}
+	for _, f := range rep.Findings {
+		if strings.HasPrefix(f.Check, "secret-in-") {
+			keys[f.Check+" "+f.Key] = f.Title
+		}
+	}
+	want := map[string]string{"secret-in-args spring.datasource.password": "Password", "secret-in-env JAVA_OPTS: spring.datasource.password": "Password",
+		"secret-in-env DATABASE_URL: postgres://shop": "Password in an address"}
+	if fmt.Sprint(keys) != fmt.Sprint(want) {
+		t.Fatalf("%v", keys)
+	}
+	noRaw(t, rep, pw, url)
+}
+
+// kubectl debug adds containers to a pod, not to its workload: a replica
+// with one is checked, though its template was.
+func TestEphemeralContainers(t *testing.T) {
+	plain := `{"containers": [{"name": "app", "image": "x:1"}]}`
+	debugged := `{"containers": [{"name": "app", "image": "x:1"}],
+		"ephemeralContainers": [{"name": "debugger-x", "image": "busybox:1", "securityContext": {"privileged": true}}]}`
+	s := New(Options{})
+	s.Pods([]Pod{decode[Pod](t, replica("web-abc-1", "abc", plain)), decode[Pod](t, replica("web-abc-2", "abc", debugged))}, nil, nil)
+	rep := s.Report()
+	if f := has(t, rep, "privileged", "debugger-x", Critical); f.Object != "Deployment/web" {
+		t.Fatalf("%+v", f)
+	}
+	if rep.Looked["pods"] != 2 || rep.Looked["workloads"] != 1 {
+		t.Fatalf("looked %v", rep.Looked)
+	}
+}
+
+// What is given to everyone signed in, or to every service account, is
+// given to every workload's token: no one's own, and as bad as can be.
+// A CronJob between runs holds its token too, unless it says it does not.
+func TestBroadGroups(t *testing.T) {
+	token := `"volumes": [{"name": "kube-api-access-1", "projected": {"sources": [{"serviceAccountToken": {}}]}}]`
+	pods := []Pod{decode[Pod](t, `{"metadata": {"name": "web-1", "namespace": "shop"}, "spec": {`+token+`, "containers": [{"name": "c", "image": "x:1"}]}}`)}
+	jobs := []CronJob{
+		decode[CronJob](t, `{"metadata": {"name": "nightly", "namespace": "ops"}, "spec": {"jobTemplate": {"spec": {"template": {"spec":
+			{"serviceAccountName": "runner", "containers": [{"name": "r", "image": "x:1"}]}}}}}}`),
+		decode[CronJob](t, `{"metadata": {"name": "tokenless", "namespace": "ops"}, "spec": {"jobTemplate": {"spec": {"template": {"spec":
+			{"serviceAccountName": "runner", "automountServiceAccountToken": false, "containers": [{"name": "r", "image": "x:1"}]}}}}}}`),
+	}
+	rb := RBAC{
+		ClusterRoles: []Role{
+			decode[Role](t, `{"metadata": {"name": "cluster-admin"}, "rules": [{"apiGroups": ["*"], "resources": ["*"], "verbs": ["*"]}]}`),
+			decode[Role](t, `{"metadata": {"name": "secret-reader"}, "rules": [{"apiGroups": [""], "resources": ["secrets"], "verbs": ["get", "list"]}]}`),
+			decode[Role](t, `{"metadata": {"name": "system:basic-user"}, "rules": [{"apiGroups": ["authorization.k8s.io"],
+				"resources": ["selfsubjectaccessreviews"], "verbs": ["create"]}]}`),
+		},
+		ClusterRoleBindings: []RoleBinding{
+			decode[RoleBinding](t, `{"metadata": {"name": "everyone"}, "roleRef": {"kind": "ClusterRole", "name": "cluster-admin"},
+				"subjects": [{"kind": "Group", "name": "system:authenticated"}]}`),
+			decode[RoleBinding](t, `{"metadata": {"name": "basic"}, "roleRef": {"kind": "ClusterRole", "name": "system:basic-user"},
+				"subjects": [{"kind": "Group", "name": "system:authenticated"}]}`),
+			decode[RoleBinding](t, `{"metadata": {"name": "runner"}, "roleRef": {"kind": "ClusterRole", "name": "cluster-admin"},
+				"subjects": [{"kind": "User", "name": "system:serviceaccount:ops:runner"}]}`),
+			decode[RoleBinding](t, `{"metadata": {"name": "nodes"}, "roleRef": {"kind": "ClusterRole", "name": "cluster-admin"},
+				"subjects": [{"kind": "Group", "name": "system:serviceaccounts:kube-system"}]}`),
+		},
+		RoleBindings: []RoleBinding{
+			decode[RoleBinding](t, `{"metadata": {"name": "all-sas", "namespace": "shop"}, "roleRef": {"kind": "ClusterRole", "name": "secret-reader"},
+				"subjects": [{"kind": "Group", "name": "system:serviceaccounts:shop"}]}`),
+		},
+	}
+	s := New(Options{})
+	s.Pods(pods, nil, nil)
+	s.Pods(nil, jobs, nil)
+	s.Roles(rb)
+	var got []string
+	for _, f := range s.Report().Findings {
+		if f.Check == "cluster-admin" || f.Check == "powerful-workload" {
+			got = append(got, fmt.Sprintf("%s %s %s %s %s system=%v", f.Severity, f.Check, f.Namespace, f.Object, f.Detail, f.System))
+		}
+	}
+	sort.Strings(got)
+	want := []string{
+		"CRITICAL cluster-admin  ClusterRoleBinding/everyone Group system:authenticated → ClusterRole/cluster-admin system=false",
+		"CRITICAL powerful-workload ops CronJob/nightly service account runner can do everything in every namespace (ClusterRoleBinding/everyone → ClusterRole/cluster-admin, through Group system:authenticated) system=false",
+		"CRITICAL powerful-workload ops CronJob/nightly service account runner can do everything in every namespace (ClusterRoleBinding/runner → ClusterRole/cluster-admin) system=false",
+		"CRITICAL powerful-workload shop Pod/web-1 service account default can do everything in every namespace (ClusterRoleBinding/everyone → ClusterRole/cluster-admin, through Group system:authenticated) system=false",
+		"HIGH cluster-admin kube-system ClusterRoleBinding/nodes Group system:serviceaccounts:kube-system → ClusterRole/cluster-admin system=true",
+		"HIGH cluster-admin ops ClusterRoleBinding/runner User system:serviceaccount:ops:runner → ClusterRole/cluster-admin system=false",
+		"MEDIUM powerful-workload shop Pod/web-1 service account default can read Secrets in namespace shop (RoleBinding/all-sas → ClusterRole/secret-reader, through Group system:serviceaccounts:shop) system=false",
+	}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("got\n%s", strings.Join(got, "\n"))
 	}
 }
 

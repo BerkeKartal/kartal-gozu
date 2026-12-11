@@ -258,8 +258,9 @@ var rules = []rule{
 		pattern: hinted(`\b(AIza[0-9A-Za-z_\-]{35})\b`, 0, 4+35, "AIza")},
 	{id: "jwt", title: "JSON Web Token", severity: Medium, value: 1, check: jwt,
 		pattern: nearBy(`\b(eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*)`, tokens)},
+	// The user may be left out: redis://:password@host.
 	{id: "url-password", title: "Password in an address", severity: High, value: 2, key: 1,
-		pattern: hinted(`\b([a-zA-Z][a-zA-Z0-9+.\-]{1,20}://[^\s:@/"'<>\\]{1,64}):([^\s@/"'<>\\]{1,128})@([A-Za-z0-9.\-\[\]:_]{1,253})`,
+		pattern: hinted(`\b([a-zA-Z][a-zA-Z0-9+.\-]{1,20}://[^\s:@/"'<>\\]{0,64}):([^\s@/"'<>\\]{1,128})@([A-Za-z0-9.\-\[\]:_]{1,253})`,
 			21, 3+4*64+1+4*128+1+253, "://"),
 		check: func(m *Match) bool { return !placeholder(m.value) }},
 	{id: "jdbc-password", title: "Password in a JDBC address", severity: High, value: 2, key: 1,
@@ -905,11 +906,13 @@ func nonEmpty(s ...string) []string {
 // ---------------------------------------------------------------- values set to names
 
 // A value set to a name: NAME=value or name: value, one per line (.env,
-// properties, YAML); "name": "value" and name="value" anywhere (JSON,
-// JavaScript, XML attributes); <name>value</name> (XML).
+// properties, YAML); -Dname=value and --name=value among other words (a
+// JAVA_OPTS, a command line); "name": "value" and name="value" anywhere
+// (JSON, JavaScript, XML attributes); <name>value</name> (XML).
 var (
-	lineAssign = regexp.MustCompile(`(?m)^[ \t]*(?:export[ \t]+)?([A-Za-z_][A-Za-z0-9_.\-\[\]]{0,100})[ \t]*[=:][ \t]*([^\r\n]{1,300})\r?$`)
-	xmlAssign  = regexp.MustCompile(`<([A-Za-z_][A-Za-z0-9_.:\-]{0,60})>([^<\r\n]{1,256})</([A-Za-z_][A-Za-z0-9_.:\-]{0,60})>`)
+	lineAssign   = regexp.MustCompile(`(?m)^[ \t]*(?:export[ \t]+)?([A-Za-z_][A-Za-z0-9_.\-\[\]]{0,100})[ \t]*[=:][ \t]*([^\r\n]{1,300})\r?$`)
+	optionAssign = regexp.MustCompile(`(?:^|[\s"'])(?:-D|--?)([A-Za-z_][A-Za-z0-9_.\-]{0,100})=([^\s"'\x60]{1,300})`)
+	xmlAssign    = regexp.MustCompile(`<([A-Za-z_][A-Za-z0-9_.:\-]{0,60})>([^<\r\n]{1,256})</([A-Za-z_][A-Za-z0-9_.:\-]{0,60})>`)
 )
 
 // assigned is a value found set to a name.
@@ -925,6 +928,9 @@ func (f *finder) assignments() {
 			v, start := f.text[loc[4]:loc[5]], loc[4]
 			v, start = unquote(v, start)
 			all = append(all, assigned{f.text[loc[2]:loc[3]], v, start, start + len(v)})
+		}
+		for _, loc := range optionAssign.FindAllStringSubmatchIndex(f.text, -1) {
+			all = append(all, assigned{f.text[loc[2]:loc[3]], f.text[loc[4]:loc[5]], loc[4], loc[5]})
 		}
 	}
 	all = append(all, quoted(f.text)...)

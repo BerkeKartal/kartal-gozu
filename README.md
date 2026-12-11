@@ -1161,7 +1161,8 @@ their pods, to which Linux's settings do not apply. It checks:
   HostProcess containers, the node's process IDs, IPC or network,
   directories of the node (`hostPath`: the container runtime's socket, `/`
   or the kubelet's files are critical, read-only ones less so), ports of the
-  node, dangerous capabilities, an unmasked `/proc`, unsafe kernel settings.
+  node, dangerous capabilities, an unmasked `/proc`, unsafe kernel settings;
+  the containers `kubectl debug` added to a pod too.
 - **Whom they run as, and how tightly:** root (`ContainerAdministrator` on
   Windows), privilege escalation, seccomp and AppArmor turned off or not
   set, capabilities not dropped, a writable root filesystem, images without
@@ -1169,16 +1170,20 @@ their pods, to which Linux's settings do not apply. It checks:
   (`ASPNETCORE_ENVIRONMENT=Development`, `NODE_ENV`, Flask's and Django's
   debuggers and the like).
 - **Secrets in the open:** passwords, tokens and keys in environment
-  variables, command lines and ConfigMaps, whole files included (an
-  `appsettings.json` with a connection string, a `.env`, a private key).
+  variables (in an option of a `JAVA_OPTS` too), command lines and
+  ConfigMaps, whole files included (an `appsettings.json` with a connection
+  string, a `.env`, a private key).
 - **What is reachable from outside:** NodePort and LoadBalancer Services
   (and whether a load balancer admits only some addresses), Services with
   `externalIPs`, Ingress hosts without TLS, namespaces without a
   NetworkPolicy or a Pod Security level.
 - **Who may do what:** roles given to anonymous users, `cluster-admin` given
-  to people and service accounts, and workloads whose service account token
-  can read Secrets, start pods or run commands in them, impersonate, or give
-  itself more. The roles of the whole cluster need `rbac-security.yaml`.
+  to people and service accounts (to everyone signed in, `system:authenticated`,
+  or every service account, `system:serviceaccounts`, it is critical), and
+  workloads whose service account token can read Secrets, start pods or run
+  commands in them, impersonate, or give itself more, whether given to the
+  account or to a group it is in. The roles of the whole cluster need
+  `rbac-security.yaml`.
 
 Only findings leave the cluster. A secret found is masked, its first
 characters and its length, and fingerprinted with a key the agent keeps
@@ -1200,8 +1205,9 @@ assistant asks for them with the `security_findings`
 An admin can **accept** a finding, or every finding of its check on the
 object, in its namespace or in the whole cluster, with a reason, and until
 a date if wanted. An accepted finding stays in the list, marked, and raises
-no alert. Acceptances are kept with the UI's settings (`KARTAL_SETTINGS_SECRET`
-or `KARTAL_SETTINGS_FILE`), and in memory without either. Scans, acceptances
+no alert; once the date passes, it raises its alert again. Acceptances are
+kept with the UI's settings (`KARTAL_SETTINGS_SECRET` or
+`KARTAL_SETTINGS_FILE`), and in memory without either. Scans, acceptances
 and their removal are written to the audit log.
 
 A high or critical finding (`KARTAL_SECURITY_ALERT_SEVERITY`) raises a
