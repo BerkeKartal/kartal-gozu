@@ -73,11 +73,11 @@ tunnel), and the server works under any URL path without configuration.
 - **Your Prometheus and Elasticsearch too.** Explore also queries the
   Prometheus and Elasticsearch servers you connect, through a cluster's
   agent when only the cluster reaches them: PromQL next to the store, and
-  documents counted or measured per step, or read as logs. People who see
-  some namespaces see only theirs. And Grafana can read the store as a
-  Prometheus.
-- **Dashboards.** Save charts, numbers, tables, logs and notes on pages that
-  everyone sees, each panel showing what the person looking may see: one
+  documents counted or measured per step, or read as logs. And Grafana can
+  read the store as a Prometheus. The metrics are for the admins of every
+  cluster and namespace only.
+- **Dashboards.** Save charts, numbers, tables, logs and notes on pages, for
+  the admins of every cluster and namespace: one
   time range, variables to pick namespaces or pods, panels moved and resized
   by dragging. Add a chart from Explore in a click, import a Grafana
   dashboard's JSON, or change a dashboard's JSON in place.
@@ -350,7 +350,7 @@ where it was left. A server with a [log store](#logs) has a space for it,
   | Changes | Deployments, StatefulSets, DaemonSets, CronJobs and nodes: that object's timeline |
   | History | Deployments: revisions with images and change cause, and rollback |
   | Metrics | pods and nodes, 1 or 6 hours |
-  | App metrics | pods, and Deployments, StatefulSets and DaemonSets through one of their running pods: the metrics they expose at a port and path (from the `prometheus.io/port` and `prometheus.io/path` annotations, or chosen), and Watch for any of them |
+  | App metrics | pods, and Deployments, StatefulSets and DaemonSets through one of their running pods: the metrics they expose at a port and path (from the `prometheus.io/port` and `prometheus.io/path` annotations, or chosen), and Watch for any of them; for the admins of every cluster and namespace |
   | Console | pods, for admins |
 
   The panel follows the object while it is open. Buttons for actions you may
@@ -500,9 +500,16 @@ token belongs to a user with one of three roles:
 
 | Role | May |
 |---|---|
-| `viewer` | See everything: lists, details, YAML, logs, events, charts, the metrics pods expose and the watched ones, alerts, changes, versions, URL checks |
-| `operator` | Also restart, scale, roll back, delete pods, cordon nodes, run and suspend CronJobs, choose which metrics are watched and collected, read the audit log, and see who made a change |
-| `admin` | Also edit YAML, use the pod console, set up e-mail and URL checks, send test notifications, and set how often metrics are collected, how long they are kept, and delete them |
+| `viewer` | See everything: lists, details, YAML, logs, events, charts of CPU and memory, alerts, changes, versions, URL checks |
+| `operator` | Also restart, scale, roll back, delete pods, cordon nodes, run and suspend CronJobs, read the audit log, and see who made a change |
+| `admin` | Also edit YAML, use the pod console, set up e-mail and URL checks, and send test notifications |
+
+The metrics are for the admins of every cluster and namespace only: the
+dashboards, Explore, the metric store, the data sources, the store's
+Prometheus API, the metrics pods expose and the watched ones. Viewers,
+operators and the admins of some clusters or namespaces see none of them;
+their Metrics space opens on its alerts. CPU and memory on the pages of
+pods, nodes and the cluster stay with everyone who sees them.
 
 ### Where a role applies
 
@@ -1089,13 +1096,8 @@ Sources may sign in with a user name and password, a bearer token or an
 Elasticsearch API key; these are kept with the other settings, and the UI
 never gets them back. **Try** asks the source what it is before it is saved.
 
-Only people who see every cluster and namespace may query a source, unless
-it is tied to a cluster. Then everyone who sees some of that cluster's
-namespaces may, and sees only theirs: every selector of their PromQL also
-asks that the namespace label match one of them, as prom-label-proxy does
-(their queries must be ones Kartal Gözü's own parser reads), and their
-Elasticsearch searches are filtered on the namespace field, such as
-filebeat's `kubernetes.namespace`.
+Like all metrics, the sources are queried by the admins of every cluster and
+namespace only.
 
 ### The store as a Prometheus, for Grafana
 
@@ -1103,9 +1105,10 @@ Below `/prometheus`, the server answers as Prometheus's HTTP API does
 (`query`, `query_range`, `labels`, `label/<name>/values`, `series`,
 `metadata`), so Grafana, or anything else that reads Prometheus, can use the
 store as a Prometheus data source: give it
-`https://kartal.example.org/prometheus` (with your sub-path, if any) and a
-user's token as a bearer token, in a custom `Authorization` header. It sees
-what that user sees.
+`https://kartal.example.org/prometheus` (with your sub-path, if any) and the
+token of an admin of every cluster and namespace as a bearer token, in a
+custom `Authorization` header. Like all metrics, the store answers no one
+else.
 
 ### Dashboards
 
@@ -1143,9 +1146,9 @@ sources, as Grafana's dashboards do:
   *JSON* too, for that panel alone. What a dashboard does not hold is left
   out, and named.
 
-Everyone sees every dashboard; operators make them, and a dashboard is
-changed or removed by whoever made it, or by an admin. Saving a dashboard
-someone else saved meanwhile is refused, and offered as a copy instead.
+Like all metrics, the dashboards are for the admins of every cluster and
+namespace, who make, change and remove them. Saving a dashboard someone
+else saved meanwhile is refused, and offered as a copy instead.
 They are kept with the other settings (`KARTAL_SETTINGS_SECRET` or
 `KARTAL_SETTINGS_FILE`), up to 100 dashboards and 600 KiB in all.
 
@@ -1697,7 +1700,7 @@ Clients set up with JSON take the same address and header:
 | `helm_releases` | viewer | A cluster's Helm releases, without their values |
 | `resource_usage` | viewer | CPU and memory of a cluster, a node or a pod over the last hours |
 | `right_sizing` | viewer | Each workload's use against its requests and limits, and what to set |
-| `query_metrics` | viewer | PromQL over the metric store, now or over the last minutes |
+| `query_metrics` | admin everywhere | PromQL over the metric store, now or over the last minutes |
 | `url_checks` | viewer | The URL checks and their last day |
 | `versions` | viewer | The versions that run (see [Updates & security](#the-web-ui)); vulnerabilities are not looked up by the server |
 | `security_findings` | admin | What the latest [security scan](#security-scans) of a cluster found, the most severe first, optionally of a severity and worse, a check or a namespace; without the cluster's own and the accepted unless asked. Needs the admin role of the whole cluster |
@@ -1788,8 +1791,8 @@ is the least role a call needs. In the table, `{c}` is the cluster name.
 | PUT | `/api/v1/logrules/{id}` | admin | Same body; changes a rule |
 | DELETE | `/api/v1/logrules/{id}` | admin | Removes a rule and its alert |
 | POST | `/api/v1/logrules/try` | admin | Same body; counts the lines once, without saving anything |
-| GET | `/api/v1/clusters/{c}/namespaces/{ns}/pods/{pod}/scrape?port=&path=` | viewer | The metrics a pod exposes, by name, with their samples |
-| GET | `/api/v1/clusters/{c}/metric-sources?namespace=` | viewer | Asks one running pod of each workload, at its likely ports (not those of databases and other servers that do not speak HTTP), whether it exposes metrics; returns where and how many, within 15 seconds |
+| GET | `/api/v1/clusters/{c}/namespaces/{ns}/pods/{pod}/scrape?port=&path=` | admin everywhere | The metrics a pod exposes, by name, with their samples |
+| GET | `/api/v1/clusters/{c}/metric-sources?namespace=` | admin everywhere | Asks one running pod of each workload, at its likely ports (not those of databases and other servers that do not speak HTTP), whether it exposes metrics; returns where and how many, within 15 seconds |
 | GET | `/api/v1/clusters/{c}/routes?namespace=` | viewer | Traefik's IngressRoutes, IngressRouteTCPs and IngressRouteUDPs: hosts, entry points, rules, services and where their certificate comes from |
 | POST | `/api/v1/logs/search` | viewer | Body: `{"from", "to" (Unix nanoseconds as strings; none is the retention and now), "text", "filters": {"pod": [...]}, "levels": ["error"], "limit", "asc", "buckets", "facets", "perStream"}`; within what the user may see: the lines, their streams' labels, the total, a histogram, the counts of each label's values and each stream's |
 | POST | `/api/v1/logs/patterns` | viewer | The same body; the patterns of up to 200,000 of the lines, newest first |
@@ -1805,41 +1808,42 @@ is the least role a call needs. In the table, `{c}` is the cluster name.
 | POST | `/api/v1/clusters/{c}/security/scan` | admin of the whole cluster | Starts a scan; 409 while one runs or when the agent does not scan |
 | POST | `/api/v1/clusters/{c}/security/suppressions` | admin of the whole cluster | Body: `{"check", "namespace", "object", "container", "key", "reason", "until"}`; accepts the findings of the check it matches (an empty field matches all); `check` and `reason` are needed |
 | DELETE | `/api/v1/clusters/{c}/security/suppressions/{id}` | admin of the whole cluster | Takes an acceptance back |
-| GET | `/api/v1/clusters/{c}/watches?namespace=&hours=1..24` | viewer | The watched metrics with their values, averaged down to at most 360 points |
-| POST | `/api/v1/clusters/{c}/namespaces/{ns}/watches` | operator | Body: `{"name", "target", "port", "path", "metric", "labels", "rate", "aggregate", "above", "below"}`; `target` is `Deployment/web` (each of its running pods), a StatefulSet, a DaemonSet or `Pod/web-1`; `aggregate` is `sum`, `avg`, `max` or `min`. A name that another watch of the namespace has gets a number, such as `requests (2)` |
-| PUT | `/api/v1/clusters/{c}/namespaces/{ns}/watches/{id}` | operator | Same body; changes a watch of that namespace |
-| DELETE | `/api/v1/clusters/{c}/namespaces/{ns}/watches/{id}` | operator | Removes a watch, its history and its alert |
-| GET | `/api/v1/store` | viewer | The metric store: its directory, each day's size, today's series, the interval and how long data is kept |
-| GET | `/api/v1/store/metrics?from=&to=&cluster=&namespace=` | viewer | The stored metrics, by name, with their type and number of series, between two moments (Unix milliseconds; the last hour by default) |
-| GET | `/api/v1/store/targets?cluster=&namespace=` | viewer | The collected workloads and how their last reading went |
-| POST | `/api/v1/clusters/{c}/namespaces/{ns}/collect` | operator | Body: `{"target", "port", "path", "include", "exclude"}`; `target` as for watches; `include` and `exclude` are regular expressions for metric names |
-| PUT | `/api/v1/clusters/{c}/namespaces/{ns}/collect/{id}` | operator | Same body; changes what a target collects |
-| DELETE | `/api/v1/clusters/{c}/namespaces/{ns}/collect/{id}` | operator | Stops collecting; what was stored stays |
+| GET | `/api/v1/clusters/{c}/watches?namespace=&hours=1..24` | admin everywhere | The watched metrics with their values, averaged down to at most 360 points |
+| POST | `/api/v1/clusters/{c}/namespaces/{ns}/watches` | admin everywhere | Body: `{"name", "target", "port", "path", "metric", "labels", "rate", "aggregate", "above", "below"}`; `target` is `Deployment/web` (each of its running pods), a StatefulSet, a DaemonSet or `Pod/web-1`; `aggregate` is `sum`, `avg`, `max` or `min`. A name that another watch of the namespace has gets a number, such as `requests (2)` |
+| PUT | `/api/v1/clusters/{c}/namespaces/{ns}/watches/{id}` | admin everywhere | Same body; changes a watch of that namespace |
+| DELETE | `/api/v1/clusters/{c}/namespaces/{ns}/watches/{id}` | admin everywhere | Removes a watch, its history and its alert |
+| GET | `/api/v1/store` | admin everywhere | The metric store: its directory, each day's size, today's series, the interval and how long data is kept |
+| GET | `/api/v1/store/metrics?from=&to=&cluster=&namespace=` | admin everywhere | The stored metrics, by name, with their type and number of series, between two moments (Unix milliseconds; the last hour by default) |
+| GET | `/api/v1/store/targets?cluster=&namespace=` | admin everywhere | The collected workloads and how their last reading went |
+| POST | `/api/v1/clusters/{c}/namespaces/{ns}/collect` | admin everywhere | Body: `{"target", "port", "path", "include", "exclude"}`; `target` as for watches; `include` and `exclude` are regular expressions for metric names |
+| PUT | `/api/v1/clusters/{c}/namespaces/{ns}/collect/{id}` | admin everywhere | Same body; changes what a target collects |
+| DELETE | `/api/v1/clusters/{c}/namespaces/{ns}/collect/{id}` | admin everywhere | Stops collecting; what was stored stays |
 | PUT | `/api/v1/store/config` | admin | Body: `{"interval": seconds, "retentionDays": days}`; 0 days keeps everything until deleted |
 | POST | `/api/v1/store/delete` | admin | Body: `{"from": ms, "to": ms}`; deletes every sample in between, both ends included |
-| GET | `/api/v1/datasources` | viewer | The data sources the user may query |
-| GET | `/api/v1/datasources/{id}/query_range?query=&start=&end=&step=` | viewer | A Prometheus source's query, as the store's |
-| GET | `/api/v1/datasources/{id}/labels`, `/labels/{name}/values`, `/metrics` | viewer | A Prometheus source's label names, a label's values and its metrics, with `?match=`, `from=` and `to=` |
-| POST | `/api/v1/datasources/{id}/series` | viewer | An Elasticsearch source's series. Body: `{"index", "query", "metric", "field", "groupBy", "size", "start", "end", "step"}`; `metric` is `count`, `avg`, `sum`, `min`, `max`, `cardinality` or `p50` to `p99` |
-| POST | `/api/v1/datasources/{id}/logs` | viewer | An Elasticsearch source's newest documents. Body: `{"index", "query", "size", "start", "end", "step"}` |
-| GET | `/api/v1/datasources/{id}/fields?index=` | viewer | An Elasticsearch source's fields, with their types |
+| GET | `/api/v1/datasources` | admin everywhere | The data sources, to query |
+| GET | `/api/v1/datasources/{id}/query_range?query=&start=&end=&step=` | admin everywhere | A Prometheus source's query, as the store's |
+| GET | `/api/v1/datasources/{id}/labels`, `/labels/{name}/values`, `/metrics` | admin everywhere | A Prometheus source's label names, a label's values and its metrics, with `?match=`, `from=` and `to=` |
+| POST | `/api/v1/datasources/{id}/series` | admin everywhere | An Elasticsearch source's series. Body: `{"index", "query", "metric", "field", "groupBy", "size", "start", "end", "step"}`; `metric` is `count`, `avg`, `sum`, `min`, `max`, `cardinality` or `p50` to `p99` |
+| POST | `/api/v1/datasources/{id}/logs` | admin everywhere | An Elasticsearch source's newest documents. Body: `{"index", "query", "size", "start", "end", "step"}` |
+| GET | `/api/v1/datasources/{id}/fields?index=` | admin everywhere | An Elasticsearch source's fields, with their types |
 | GET, POST, PUT, DELETE | `/api/v1/settings/datasources`, `/api/v1/settings/datasources/{id}` | admin | The data sources, without their passwords and tokens (`passwordSet`, `tokenSet`); an empty password or token in a change keeps the saved one |
 | POST | `/api/v1/settings/datasources/test` | admin | Asks a source, as the body sets it up, what it is |
-| GET, POST | `/prometheus/api/v1/query`, `query_range`, `labels`, `series`; GET `label/{name}/values`, `metadata` | viewer | The store, as Prometheus's API answers |
-| GET | `/api/v1/dashboards` | viewer | The dashboards: `{"dashboards": [{"id", "title", "description", "panels", "owner", "updated", "updatedBy"}], "where"}` |
-| GET | `/api/v1/dashboards/{id}` | viewer | A dashboard, with `canEdit`: whether the user may change it |
-| POST | `/api/v1/dashboards` | operator | Saves a new dashboard: `{"title", "description", "range", "refresh", "variables", "panels"}`; the user becomes its owner |
-| PUT, DELETE | `/api/v1/dashboards/{id}` | operator | Changes or removes a dashboard of the user's, or any as an admin. A change carries the `version` it was made on, and is refused with `409` if another was saved since |
-| GET | `/api/v1/store/query_range?query=&start=&end=&step=` | viewer | Evaluates a query at each step (Unix milliseconds; the last hour in about 300 steps by default); returns `{"start", "end", "step", "series": [{"labels", "values"}]}` with a value or `null` at each step |
-| GET | `/api/v1/store/query?query=&time=` | viewer | Evaluates a query at one moment (now by default) |
-| GET | `/api/v1/store/labels?from=&to=&match=` | viewer | The label names of the stored series, of those a selector such as `{namespace="shop"}` picks if given |
-| GET | `/api/v1/store/labels/{name}/values?from=&to=&match=` | viewer | A label's values |
+| GET, POST | `/prometheus/api/v1/query`, `query_range`, `labels`, `series`; GET `label/{name}/values`, `metadata` | admin everywhere | The store, as Prometheus's API answers |
+| GET | `/api/v1/dashboards` | admin everywhere | The dashboards: `{"dashboards": [{"id", "title", "description", "panels", "owner", "updated", "updatedBy"}], "where"}` |
+| GET | `/api/v1/dashboards/{id}` | admin everywhere | A dashboard, with `canEdit`: whether the user may change it |
+| POST | `/api/v1/dashboards` | admin everywhere | Saves a new dashboard: `{"title", "description", "range", "refresh", "variables", "panels"}`; the user becomes its owner |
+| PUT, DELETE | `/api/v1/dashboards/{id}` | admin everywhere | Changes or removes a dashboard. A change carries the `version` it was made on, and is refused with `409` if another was saved since |
+| GET | `/api/v1/store/query_range?query=&start=&end=&step=` | admin everywhere | Evaluates a query at each step (Unix milliseconds; the last hour in about 300 steps by default); returns `{"start", "end", "step", "series": [{"labels", "values"}]}` with a value or `null` at each step |
+| GET | `/api/v1/store/query?query=&time=` | admin everywhere | Evaluates a query at one moment (now by default) |
+| GET | `/api/v1/store/labels?from=&to=&match=` | admin everywhere | The label names of the stored series, of those a selector such as `{namespace="shop"}` picks if given |
+| GET | `/api/v1/store/labels/{name}/values?from=&to=&match=` | admin everywhere | A label's values |
 
 The server's own settings (`alerts/test`, `settings/…`, changes to
-`checks`, `store/config` and `store/delete`) need the admin role everywhere.
+`checks`, `store/config` and `store/delete`) need the admin role everywhere,
+and so do all of the metrics: `store`, `datasources`, `/prometheus`,
+`dashboards`, `watches`, `collect`, `metric-sources` and a pod's `scrape`.
 Every other call needs its role in the cluster and namespace it acts on, and
-lists hold only what the user may see; the metric store shows each user the
-series of the namespaces they may see.
+lists hold only what the user may see.
 
 Lists carry an `ETag` computed from their content. Send it back in
 `If-None-Match` and you get `304 Not Modified` for as long as the content stays

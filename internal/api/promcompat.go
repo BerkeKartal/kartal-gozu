@@ -17,19 +17,19 @@ import (
 
 // routePrometheus serves the metric store with the HTTP API of
 // Prometheus, below /prometheus: Grafana, or any other client of it, can
-// use the store as a Prometheus data source, with a user's token and what
-// that user may see.
+// use the store as a Prometheus data source, with the token of an admin of
+// every cluster and namespace, as all metrics are theirs only.
 func (s *Server) routePrometheus(mux *http.ServeMux) {
 	const p = promRoot
 	for _, m := range []string{"GET ", "POST "} {
-		mux.HandleFunc(m+p+"query", s.require(auth.Viewer, s.promQuery))
-		mux.HandleFunc(m+p+"query_range", s.require(auth.Viewer, s.promQueryRange))
-		mux.HandleFunc(m+p+"labels", s.require(auth.Viewer, s.promLabels))
-		mux.HandleFunc(m+p+"series", s.require(auth.Viewer, s.promSeries))
+		mux.HandleFunc(m+p+"query", s.requireEverywhere(auth.Admin, s.promQuery))
+		mux.HandleFunc(m+p+"query_range", s.requireEverywhere(auth.Admin, s.promQueryRange))
+		mux.HandleFunc(m+p+"labels", s.requireEverywhere(auth.Admin, s.promLabels))
+		mux.HandleFunc(m+p+"series", s.requireEverywhere(auth.Admin, s.promSeries))
 	}
-	mux.HandleFunc("GET "+p+"label/{name}/values", s.require(auth.Viewer, s.promLabelValues))
-	mux.HandleFunc("GET "+p+"metadata", s.require(auth.Viewer, s.promMetadata))
-	mux.HandleFunc("GET "+p+"status/buildinfo", s.require(auth.Viewer, s.promBuildInfo))
+	mux.HandleFunc("GET "+p+"label/{name}/values", s.requireEverywhere(auth.Admin, s.promLabelValues))
+	mux.HandleFunc("GET "+p+"metadata", s.requireEverywhere(auth.Admin, s.promMetadata))
+	mux.HandleFunc("GET "+p+"status/buildinfo", s.requireEverywhere(auth.Admin, s.promBuildInfo))
 }
 
 func promOK(w http.ResponseWriter, data any, warnings []string) {

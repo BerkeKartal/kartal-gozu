@@ -14,9 +14,10 @@ import (
 )
 
 // routeDataSources adds the Prometheus and Elasticsearch servers that
-// Explore queries: admins set them up; everyone queries those they may.
+// Explore queries. Like all metrics, they are for the admins of every
+// cluster and namespace, who set them up and query them.
 func (s *Server) routeDataSources(mux *http.ServeMux) {
-	mux.HandleFunc("GET /api/v1/datasources", s.require(auth.Viewer, s.dataSourceList))
+	mux.HandleFunc("GET /api/v1/datasources", s.requireEverywhere(auth.Admin, s.dataSourceList))
 	const set = "/api/v1/settings/datasources"
 	mux.HandleFunc("GET "+set, s.requireEverywhere(auth.Admin, s.dataSourceSettings))
 	mux.HandleFunc("POST "+set, s.requireEverywhere(auth.Admin, s.addDataSource))
@@ -24,13 +25,13 @@ func (s *Server) routeDataSources(mux *http.ServeMux) {
 	mux.HandleFunc("PUT "+set+"/{id}", s.requireEverywhere(auth.Admin, s.changeDataSource))
 	mux.HandleFunc("DELETE "+set+"/{id}", s.requireEverywhere(auth.Admin, s.removeDataSource))
 	const d = "/api/v1/datasources/{id}"
-	mux.HandleFunc("GET "+d+"/query_range", s.require(auth.Viewer, s.dsQueryRange))
-	mux.HandleFunc("GET "+d+"/labels", s.require(auth.Viewer, s.dsLabels))
-	mux.HandleFunc("GET "+d+"/labels/{name}/values", s.require(auth.Viewer, s.dsLabelValues))
-	mux.HandleFunc("GET "+d+"/metrics", s.require(auth.Viewer, s.dsMetrics))
-	mux.HandleFunc("POST "+d+"/series", s.require(auth.Viewer, s.dsSeries))
-	mux.HandleFunc("POST "+d+"/logs", s.require(auth.Viewer, s.dsLogs))
-	mux.HandleFunc("GET "+d+"/fields", s.require(auth.Viewer, s.dsFields))
+	mux.HandleFunc("GET "+d+"/query_range", s.requireEverywhere(auth.Admin, s.dsQueryRange))
+	mux.HandleFunc("GET "+d+"/labels", s.requireEverywhere(auth.Admin, s.dsLabels))
+	mux.HandleFunc("GET "+d+"/labels/{name}/values", s.requireEverywhere(auth.Admin, s.dsLabelValues))
+	mux.HandleFunc("GET "+d+"/metrics", s.requireEverywhere(auth.Admin, s.dsMetrics))
+	mux.HandleFunc("POST "+d+"/series", s.requireEverywhere(auth.Admin, s.dsSeries))
+	mux.HandleFunc("POST "+d+"/logs", s.requireEverywhere(auth.Admin, s.dsLogs))
+	mux.HandleFunc("GET "+d+"/fields", s.requireEverywhere(auth.Admin, s.dsFields))
 }
 
 // sourceTimeout bounds a query to a source, beyond the agent's own bound.

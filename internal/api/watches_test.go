@@ -16,9 +16,10 @@ import (
 	"github.com/BerkeKartal/kartal-gozu/internal/store"
 )
 
-// Everyone sees the watches of the namespaces they see; operators change
-// those of their own namespaces only.
-func TestWatchesFollowRoles(t *testing.T) {
+// The watches and a pod's own metrics are metrics: for the admins of every
+// cluster and namespace only, not for a viewer of everything nor for an
+// operator of a namespace.
+func TestWatchesAreForAdmins(t *testing.T) {
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	keeper := settings.NewKeeper(context.Background(), settings.Memory{}, log)
 	watches := appmetrics.New(keeper, nil, log)
@@ -47,41 +48,49 @@ func TestWatchesFollowRoles(t *testing.T) {
 		want      int
 	}{
 		{viewerTok, "/api/v1/clusters/prod/namespaces/team-a/watches", 403},
-		{teamTok, "/api/v1/clusters/prod/namespaces/team-b/watches", 403},
+		{teamTok, "/api/v1/clusters/prod/namespaces/team-a/watches", 403},
 		{teamTok, "/api/v1/clusters/nowhere/namespaces/team-a/watches", 403},
 		{adminTok, "/api/v1/clusters/nowhere/namespaces/team-a/watches", 404},
-		{teamTok, "/api/v1/clusters/prod/namespaces/team-a/watches", 201},
+		{adminTok, "/api/v1/clusters/prod/namespaces/team-a/watches", 201},
 		{adminTok, "/api/v1/clusters/prod/namespaces/team-b/watches", 201},
 	} {
 		if rec := do(s, "POST", c.path, c.tok, body); rec.Code != c.want {
 			t.Errorf("%s %s: %d %s", c.tok, c.path, rec.Code, rec.Body)
 		}
 	}
-	list := func(tok string) []appmetrics.Status {
-		var out struct{ Watches []appmetrics.Status }
-		json.Unmarshal(do(s, "GET", "/api/v1/clusters/prod/watches", tok, "").Body.Bytes(), &out)
-		return out.Watches
+	for _, tok := range []string{teamTok, viewerTok} {
+		for _, path := range []string{"/api/v1/clusters/prod/watches", "/api/v1/clusters/prod/metric-sources"} {
+			if rec := do(s, "GET", path, tok, ""); rec.Code != 403 {
+				t.Errorf("%s %s: %d", tok, path, rec.Code)
+			}
+		}
 	}
-	mine := list(teamTok)
-	if len(mine) != 1 || mine[0].Namespace != "team-a" || mine[0].Cluster != "prod" || len(list(adminTok)) != 2 || len(list(viewerTok)) != 2 {
-		t.Fatalf("lists: %+v", mine)
-	}
-	var b appmetrics.Status
-	for _, w := range list(adminTok) {
-		if w.Namespace == "team-b" {
+	var out struct{ Watches []appmetrics.Status }
+	json.Unmarshal(do(s, "GET", "/api/v1/clusters/prod/watches", adminTok, "").Body.Bytes(), &out)
+	var a, b appmetrics.Status
+	for _, w := range out.Watches {
+		switch w.Namespace {
+		case "team-a":
+			a = w
+		case "team-b":
 			b = w
 		}
 	}
-	// The team cannot reach team-b's watch, not even through its own
-	// namespace's path.
-	if rec := do(s, "DELETE", "/api/v1/clusters/prod/namespaces/team-a/watches/"+b.ID, teamTok, ""); rec.Code != 404 {
-		t.Errorf("deleted another namespace's watch: %d", rec.Code)
+	if len(out.Watches) != 2 || a.ID == "" || b.ID == "" || a.Cluster != "prod" {
+		t.Fatalf("list: %+v", out.Watches)
 	}
-	if rec := do(s, "PUT", "/api/v1/clusters/prod/namespaces/team-a/watches/"+mine[0].ID, teamTok,
-		`{"name": "Requests", "target": "Deployment/web", "port": "9100", "metric": "http_requests_total", "rate": true}`); rec.Code != 200 {
+	change := `{"name": "Requests", "target": "Deployment/web", "port": "9100", "metric": "http_requests_total", "rate": true}`
+	if rec := do(s, "PUT", "/api/v1/clusters/prod/namespaces/team-a/watches/"+a.ID, teamTok, change); rec.Code != 403 {
+		t.Errorf("an operator changed a watch: %d", rec.Code)
+	}
+	// A watch is reached through its own namespace's path only.
+	if rec := do(s, "DELETE", "/api/v1/clusters/prod/namespaces/team-a/watches/"+b.ID, adminTok, ""); rec.Code != 404 {
+		t.Errorf("deleted team-b's watch through team-a: %d", rec.Code)
+	}
+	if rec := do(s, "PUT", "/api/v1/clusters/prod/namespaces/team-a/watches/"+a.ID, adminTok, change); rec.Code != 200 {
 		t.Errorf("change: %d %s", rec.Code, rec.Body)
 	}
-	if rec := do(s, "DELETE", "/api/v1/clusters/prod/namespaces/team-a/watches/"+mine[0].ID, teamTok, ""); rec.Code != 200 {
+	if rec := do(s, "DELETE", "/api/v1/clusters/prod/namespaces/team-a/watches/"+a.ID, adminTok, ""); rec.Code != 200 {
 		t.Errorf("remove: %d %s", rec.Code, rec.Body)
 	}
 	var audit []AuditEntry
@@ -94,7 +103,10 @@ func TestWatchesFollowRoles(t *testing.T) {
 		t.Errorf("audit: %s", got)
 	}
 
-	// A pod's page is read through its agent, for viewers too.
+	// A pod's page is read through its agent, for the admins of everything.
+	if rec := do(s, "GET", "/api/v1/clusters/prod/namespaces/team-a/pods/web-1/scrape?port=9100&path=/metrics", viewerTok, ""); rec.Code != 403 {
+		t.Errorf("a viewer read a pod's metrics: %d", rec.Code)
+	}
 	go func() {
 		cmds, _ := st.TakeCommands(context.Background(), "prod", time.Second)
 		for _, c := range cmds {
@@ -103,7 +115,7 @@ func TestWatchesFollowRoles(t *testing.T) {
 			}
 		}
 	}()
-	if rec := do(s, "GET", "/api/v1/clusters/prod/namespaces/team-a/pods/web-1/scrape?port=9100&path=/metrics", viewerTok, ""); rec.Code != 200 ||
+	if rec := do(s, "GET", "/api/v1/clusters/prod/namespaces/team-a/pods/web-1/scrape?port=9100&path=/metrics", adminTok, ""); rec.Code != 200 ||
 		!strings.Contains(rec.Body.String(), "families") {
 		t.Errorf("scrape: %d %s", rec.Code, rec.Body)
 	}

@@ -17,23 +17,22 @@ import (
 )
 
 // routeStore adds the metric store: what it holds, the workloads whose
-// metrics it collects, and deleting a range of it. Viewers see their part;
-// operators choose what is collected in their namespaces; how often, how
-// long and deleting are for admins.
+// metrics it collects, and deleting a range of it. Like all metrics, all of
+// it is for the admins of every cluster and namespace.
 func (s *Server) routeStore(mux *http.ServeMux) {
-	mux.HandleFunc("GET /api/v1/store", s.require(auth.Viewer, s.storeStats))
+	mux.HandleFunc("GET /api/v1/store", s.requireEverywhere(auth.Admin, s.storeStats))
 	mux.HandleFunc("PUT /api/v1/store/config", s.requireEverywhere(auth.Admin, s.storeConfig))
 	mux.HandleFunc("POST /api/v1/store/delete", s.requireEverywhere(auth.Admin, s.storeDelete))
-	mux.HandleFunc("GET /api/v1/store/metrics", s.require(auth.Viewer, s.storeMetrics))
-	mux.HandleFunc("GET /api/v1/store/targets", s.require(auth.Viewer, s.collectList))
-	mux.HandleFunc("GET /api/v1/store/query_range", s.require(auth.Viewer, s.queryRange))
-	mux.HandleFunc("GET /api/v1/store/query", s.require(auth.Viewer, s.queryInstant))
-	mux.HandleFunc("GET /api/v1/store/labels", s.require(auth.Viewer, s.labelNames))
-	mux.HandleFunc("GET /api/v1/store/labels/{name}/values", s.require(auth.Viewer, s.labelValues))
+	mux.HandleFunc("GET /api/v1/store/metrics", s.requireEverywhere(auth.Admin, s.storeMetrics))
+	mux.HandleFunc("GET /api/v1/store/targets", s.requireEverywhere(auth.Admin, s.collectList))
+	mux.HandleFunc("GET /api/v1/store/query_range", s.requireEverywhere(auth.Admin, s.queryRange))
+	mux.HandleFunc("GET /api/v1/store/query", s.requireEverywhere(auth.Admin, s.queryInstant))
+	mux.HandleFunc("GET /api/v1/store/labels", s.requireEverywhere(auth.Admin, s.labelNames))
+	mux.HandleFunc("GET /api/v1/store/labels/{name}/values", s.requireEverywhere(auth.Admin, s.labelValues))
 	const ns = "/api/v1/clusters/{cluster}/namespaces/{ns}/collect"
-	mux.HandleFunc("POST "+ns, s.inCluster(auth.Operator, pathNamespace, s.addCollect))
-	mux.HandleFunc("PUT "+ns+"/{id}", s.inCluster(auth.Operator, pathNamespace, s.changeCollect))
-	mux.HandleFunc("DELETE "+ns+"/{id}", s.inCluster(auth.Operator, pathNamespace, s.removeCollect))
+	mux.HandleFunc("POST "+ns, s.requireEverywhere(auth.Admin, s.addCollect))
+	mux.HandleFunc("PUT "+ns+"/{id}", s.requireEverywhere(auth.Admin, s.changeCollect))
+	mux.HandleFunc("DELETE "+ns+"/{id}", s.requireEverywhere(auth.Admin, s.removeCollect))
 }
 
 const collectFields = `{"target", "port", "path", "include", "exclude"}`

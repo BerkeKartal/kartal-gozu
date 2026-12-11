@@ -192,10 +192,11 @@ func run(listen, adminToken string, namespaces int, withLDAP, withRegistry bool,
 		cfg.Login = auth.Chain{cfg.Accounts, login}
 		cfg.Directory = true
 		// Signing in is needed then; the Prometheus source that is the demo
-		// server itself gets a token of its own, which sees everything.
+		// server itself gets a token of its own, an admin's of everything,
+		// as the metrics are only theirs.
 		if adminToken == "" {
 			selfToken = randomToken()
-			cfg.Users = map[string]auth.User{selfToken: {Name: "prometheus-source", Role: auth.Viewer}}
+			cfg.Users = map[string]auth.User{selfToken: {Name: "prometheus-source", Role: auth.Admin}}
 		}
 	}
 	registryNote := ""
@@ -539,8 +540,7 @@ func sources(cluster string, es []*url.URL) []*url.URL {
 // demoDataSources sets up Explore's data sources: the demo server's own
 // Prometheus API, as a Prometheus elsewhere would be, and the
 // Elasticsearch through the production cluster's agent. Both hold
-// production's data, so people who see only some of its namespaces see
-// only theirs. It gives the Elasticsearch's ID.
+// production's data. It gives the Elasticsearch's ID.
 func demoDataSources(ctx context.Context, keeper *settings.Keeper, serverURL, esURL, token string) (string, error) {
 	prom := settings.DataSource{Name: "Prometheus", Type: settings.SourcePrometheus, URL: serverURL + "/prometheus",
 		Cluster: "production", Interval: 10}

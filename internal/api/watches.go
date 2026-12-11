@@ -15,16 +15,16 @@ import (
 )
 
 // routeWatches adds the metrics that pods expose: a pod's page of them,
-// read live, and the watched ones the server reads on its own. Viewers see
-// them; operators choose what is watched in their namespaces.
+// read live, and the watched ones the server reads on its own. Like all
+// metrics, they are for the admins of every cluster and namespace.
 func (s *Server) routeWatches(mux *http.ServeMux) {
 	const c = "/api/v1/clusters/{cluster}"
-	mux.HandleFunc("GET "+c+"/namespaces/{ns}/pods/{pod}/scrape", s.inCluster(auth.Viewer, pathNamespace, s.scrapePod))
-	mux.HandleFunc("GET "+c+"/metric-sources", s.inCluster(auth.Viewer, queryNamespace, s.metricSources))
-	mux.HandleFunc("GET "+c+"/watches", s.inCluster(auth.Viewer, anywhere, s.watchList))
-	mux.HandleFunc("POST "+c+"/namespaces/{ns}/watches", s.inCluster(auth.Operator, pathNamespace, s.addWatch))
-	mux.HandleFunc("PUT "+c+"/namespaces/{ns}/watches/{id}", s.inCluster(auth.Operator, pathNamespace, s.changeWatch))
-	mux.HandleFunc("DELETE "+c+"/namespaces/{ns}/watches/{id}", s.inCluster(auth.Operator, pathNamespace, s.removeWatch))
+	mux.HandleFunc("GET "+c+"/namespaces/{ns}/pods/{pod}/scrape", s.requireEverywhere(auth.Admin, s.scrapePod))
+	mux.HandleFunc("GET "+c+"/metric-sources", s.requireEverywhere(auth.Admin, s.metricSources))
+	mux.HandleFunc("GET "+c+"/watches", s.requireEverywhere(auth.Admin, s.watchList))
+	mux.HandleFunc("POST "+c+"/namespaces/{ns}/watches", s.requireEverywhere(auth.Admin, s.addWatch))
+	mux.HandleFunc("PUT "+c+"/namespaces/{ns}/watches/{id}", s.requireEverywhere(auth.Admin, s.changeWatch))
+	mux.HandleFunc("DELETE "+c+"/namespaces/{ns}/watches/{id}", s.requireEverywhere(auth.Admin, s.removeWatch))
 }
 
 const watchFields = `{"name", "target", "port", "path", "metric", "labels", "rate", "aggregate", "above", "below"}`

@@ -104,34 +104,32 @@ func TestDataSources(t *testing.T) {
 		t.Errorf("a label name out of the path: %d", rec.Code)
 	}
 
-	// The team sees the source tied to its cluster, not the other one.
+	// The sources are metrics: no one but the admins of every cluster and
+	// namespace lists or queries them, not even a viewer of all of it.
+	for _, tok := range []string{teamTok, viewerTok} {
+		if rec := do(s, "GET", "/api/v1/datasources", tok, ""); rec.Code != 403 {
+			t.Errorf("%s listed the sources: %d", tok, rec.Code)
+		}
+		if rec := do(s, "GET", "/api/v1/datasources/"+id+"/query_range?query=up", tok, ""); rec.Code != 403 {
+			t.Errorf("%s queried a source: %d", tok, rec.Code)
+		}
+		if rec := do(s, "GET", "/api/v1/datasources/"+id+"/labels", tok, ""); rec.Code != 403 {
+			t.Errorf("%s asked a source's labels: %d", tok, rec.Code)
+		}
+	}
 	var list []Public
-	json.Unmarshal(do(s, "GET", "/api/v1/datasources", teamTok, "").Body.Bytes(), &list)
-	if len(list) != 1 || list[0].ID != id || list[0].Interval != 30 {
-		t.Fatalf("the team's sources: %+v", list)
+	json.Unmarshal(do(s, "GET", "/api/v1/datasources", adminTok, "").Body.Bytes(), &list)
+	if len(list) != 2 || list[0].ID != id || list[0].Interval != 30 {
+		t.Fatalf("the sources: %+v", list)
 	}
-	other := set.Sources[1].ID
-	if rec := do(s, "GET", "/api/v1/datasources/"+other+"/query_range?query=up", teamTok, ""); rec.Code != 403 {
-		t.Errorf("the team queried a source for everyone: %d", rec.Code)
-	}
-	// Its queries are kept to its namespace; others' go as written.
-	if rec := do(s, "GET", "/api/v1/datasources/"+id+"/query_range?query=sum(up)&start=60000&end=60000&step=1000", teamTok, ""); rec.Code != 200 {
+	// An admin's queries go as written.
+	if rec := do(s, "GET", "/api/v1/datasources/"+id+"/query_range?query=sum(up)&start=60000&end=60000&step=1000", adminTok, ""); rec.Code != 200 {
 		t.Fatalf("query: %d %s", rec.Code, rec.Body)
 	}
-	if rec := do(s, "GET", "/api/v1/datasources/"+id+"/query_range?query=sum(up)&start=60000&end=60000&step=1000", viewerTok, ""); rec.Code != 200 {
-		t.Fatalf("query: %d %s", rec.Code, rec.Body)
-	}
-	if len(queries) != 2 || queries[0] != `sum (up{namespace=~"team-a"})` || queries[1] != "sum(up)" {
+	if len(queries) != 1 || queries[0] != "sum(up)" {
 		t.Errorf("Prometheus was asked %q", queries)
 	}
-	do(s, "GET", "/api/v1/datasources/"+id+"/labels", teamTok, "")
-	if queries[len(queries)-1] != `{namespace=~"team-a"}` {
-		t.Errorf("labels for the team matched %q", queries[len(queries)-1])
-	}
-	if rec := do(s, "GET", "/api/v1/datasources/"+id+"/query_range?query=rate(x[5m:1m])", teamTok, ""); rec.Code != 400 {
-		t.Errorf("a query that cannot be kept to the namespace: %d", rec.Code)
-	}
-	if rec := do(s, "POST", "/api/v1/datasources/"+id+"/series", viewerTok, `{}`); rec.Code != 400 {
+	if rec := do(s, "POST", "/api/v1/datasources/"+id+"/series", adminTok, `{}`); rec.Code != 400 {
 		t.Errorf("an Elasticsearch query to Prometheus: %d", rec.Code)
 	}
 	if !strings.Contains(strings.Join(auths, ","), "Basic dTpzZWNyZXQ=") {
@@ -140,7 +138,7 @@ func TestDataSources(t *testing.T) {
 	if rec := do(s, "DELETE", "/api/v1/settings/datasources/"+id, adminTok, ""); rec.Code != 200 {
 		t.Errorf("remove: %d", rec.Code)
 	}
-	if rec := do(s, "GET", "/api/v1/datasources/"+id+"/query_range?query=up", viewerTok, ""); rec.Code != 404 {
+	if rec := do(s, "GET", "/api/v1/datasources/"+id+"/query_range?query=up", adminTok, ""); rec.Code != 404 {
 		t.Errorf("a removed source answered: %d", rec.Code)
 	}
 }

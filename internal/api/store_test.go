@@ -17,10 +17,10 @@ import (
 	"github.com/BerkeKartal/kartal-gozu/internal/tsdb"
 )
 
-// Everyone sees the stored metrics and targets of the namespaces they see;
-// operators choose the targets of their own namespaces; only admins set
-// how long data is kept and delete it.
-func TestStoreFollowsRoles(t *testing.T) {
+// The store is metrics: only the admins of every cluster and namespace see
+// what it holds, choose what it collects, set how long it keeps data and
+// delete it; a viewer of everything, or an operator of a namespace, not.
+func TestStoreIsForAdmins(t *testing.T) {
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	keeper := settings.NewKeeper(context.Background(), settings.Memory{}, log)
 	dir := t.TempDir()
@@ -52,17 +52,27 @@ func TestStoreFollowsRoles(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	series := func(tok string) int {
+	series := func(tok string) (int, int) {
 		rec := do(s, "GET", "/api/v1/store/metrics", tok, "")
 		var out []tsdb.MetricInfo
 		json.Unmarshal(rec.Body.Bytes(), &out)
 		if rec.Code != 200 || len(out) == 0 {
-			return 0
+			return rec.Code, 0
 		}
-		return out[0].Series
+		return rec.Code, out[0].Series
 	}
-	if a, v := series(teamTok), series(viewerTok); a != 1 || v != 2 {
-		t.Errorf("series seen: team %d, viewer %d; want 1 and 2", a, v)
+	for _, tok := range []string{teamTok, viewerTok} {
+		if code, _ := series(tok); code != 403 {
+			t.Errorf("%s read the stored metrics: %d", tok, code)
+		}
+		for _, path := range []string{"/api/v1/store", "/api/v1/store/targets?cluster=prod"} {
+			if rec := do(s, "GET", path, tok, ""); rec.Code != 403 {
+				t.Errorf("%s %s: %d", tok, path, rec.Code)
+			}
+		}
+	}
+	if code, n := series(adminTok); code != 200 || n != 2 {
+		t.Errorf("series the admin sees: %d %d, want 2", code, n)
 	}
 
 	body := `{"target": "Deployment/web", "port": "9100", "cluster": "elsewhere"}`
@@ -71,33 +81,33 @@ func TestStoreFollowsRoles(t *testing.T) {
 		want      int
 	}{
 		{viewerTok, "/api/v1/clusters/prod/namespaces/team-a/collect", 403},
-		{teamTok, "/api/v1/clusters/prod/namespaces/team-b/collect", 403},
+		{teamTok, "/api/v1/clusters/prod/namespaces/team-a/collect", 403},
 		{adminTok, "/api/v1/clusters/nowhere/namespaces/team-a/collect", 404},
-		{teamTok, "/api/v1/clusters/prod/namespaces/team-a/collect", 201},
-		{teamTok, "/api/v1/clusters/prod/namespaces/team-a/collect", 400}, // the same pages again
+		{adminTok, "/api/v1/clusters/prod/namespaces/team-a/collect", 201},
+		{adminTok, "/api/v1/clusters/prod/namespaces/team-a/collect", 400}, // the same pages again
 		{adminTok, "/api/v1/clusters/prod/namespaces/team-b/collect", 201},
 	} {
 		if rec := do(s, "POST", c.path, c.tok, body); rec.Code != c.want {
 			t.Errorf("%s %s: %d %s", c.tok, c.path, rec.Code, rec.Body)
 		}
 	}
-	list := func(tok string) []collect.Status {
-		var out []collect.Status
-		json.Unmarshal(do(s, "GET", "/api/v1/store/targets?cluster=prod", tok, "").Body.Bytes(), &out)
-		return out
+	var all []collect.Status
+	json.Unmarshal(do(s, "GET", "/api/v1/store/targets?cluster=prod", adminTok, "").Body.Bytes(), &all)
+	if len(all) != 2 || all[0].Namespace != "team-a" || all[0].Path != "/metrics" {
+		t.Fatalf("targets: %+v", all)
 	}
-	mine, all := list(teamTok), list(adminTok)
-	if len(mine) != 1 || mine[0].Namespace != "team-a" || mine[0].Path != "/metrics" || len(all) != 2 {
-		t.Fatalf("lists: %+v, %+v", mine, all)
+	a, b := all[0], all[1]
+	if rec := do(s, "DELETE", "/api/v1/clusters/prod/namespaces/team-a/collect/"+a.ID, teamTok, ""); rec.Code != 403 {
+		t.Errorf("an operator removed a target: %d", rec.Code)
 	}
-	other := all[1]
-	if rec := do(s, "DELETE", "/api/v1/clusters/prod/namespaces/team-a/collect/"+other.ID, teamTok, ""); rec.Code != 404 {
-		t.Errorf("removed another namespace's target: %d", rec.Code)
+	// A target is reached through its own namespace's path only.
+	if rec := do(s, "DELETE", "/api/v1/clusters/prod/namespaces/team-a/collect/"+b.ID, adminTok, ""); rec.Code != 404 {
+		t.Errorf("removed team-b's target through team-a: %d", rec.Code)
 	}
-	if rec := do(s, "PUT", "/api/v1/clusters/prod/namespaces/team-a/collect/"+mine[0].ID, teamTok, `{"target": "Deployment/web", "port": "8080"}`); rec.Code != 200 {
+	if rec := do(s, "PUT", "/api/v1/clusters/prod/namespaces/team-a/collect/"+a.ID, adminTok, `{"target": "Deployment/web", "port": "8080"}`); rec.Code != 200 {
 		t.Errorf("change: %d %s", rec.Code, rec.Body)
 	}
-	if rec := do(s, "DELETE", "/api/v1/clusters/prod/namespaces/team-a/collect/"+mine[0].ID, teamTok, ""); rec.Code != 200 {
+	if rec := do(s, "DELETE", "/api/v1/clusters/prod/namespaces/team-a/collect/"+a.ID, adminTok, ""); rec.Code != 200 {
 		t.Errorf("remove: %d %s", rec.Code, rec.Body)
 	}
 
@@ -117,18 +127,13 @@ func TestStoreFollowsRoles(t *testing.T) {
 			t.Errorf("%s %s %s: %d %s", c.tok, c.method, c.body, rec.Code, rec.Body)
 		}
 	}
-	if v := series(viewerTok); v != 0 {
-		t.Errorf("%d series left after deleting everything", v)
+	if _, n := series(adminTok); n != 0 {
+		t.Errorf("%d series left after deleting everything", n)
 	}
 	var stats collect.Stats
-	json.Unmarshal(do(s, "GET", "/api/v1/store", viewerTok, "").Body.Bytes(), &stats)
+	json.Unmarshal(do(s, "GET", "/api/v1/store", adminTok, "").Body.Bytes(), &stats)
 	if stats.Interval != 60 || stats.RetentionDays != 30 || stats.Targets != 1 || stats.Dir != dir {
 		t.Errorf("stats %+v", stats)
-	}
-	// The team sees no target of team-b.
-	json.Unmarshal(do(s, "GET", "/api/v1/store", teamTok, "").Body.Bytes(), &stats)
-	if stats.Targets != 0 {
-		t.Errorf("the team counts %d targets, want 0", stats.Targets)
 	}
 }
 
@@ -141,8 +146,8 @@ func TestStoreOffWithoutDirectory(t *testing.T) {
 	}
 }
 
-// Queries see only the series of the namespaces a user sees.
-func TestStoreQueriesFollowRoles(t *testing.T) {
+// Queries are for the admins of everything, and see all series.
+func TestStoreQueries(t *testing.T) {
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	keeper := settings.NewKeeper(context.Background(), settings.Memory{}, log)
 	dir := t.TempDir()
@@ -170,33 +175,33 @@ func TestStoreQueriesFollowRoles(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	sum := func(tok string) float64 {
-		rec := do(s, "GET", fmt.Sprintf("/api/v1/store/query?query=sum(mem)&time=%d", now.UnixMilli()), tok, "")
-		var res struct {
-			Series []struct{ Values []float64 }
+	query := fmt.Sprintf("/api/v1/store/query?query=sum(mem)&time=%d", now.UnixMilli())
+	rangeQuery := fmt.Sprintf("/api/v1/store/query_range?query=mem&start=%d&end=%d&step=15000", now.Add(-5*time.Minute).UnixMilli(), now.UnixMilli())
+	for _, path := range []string{query, rangeQuery, "/api/v1/store/labels", "/api/v1/store/labels/namespace/values?match=mem"} {
+		if rec := do(s, "GET", path, teamTok, ""); rec.Code != 403 {
+			t.Errorf("the team's %s: %d", path, rec.Code)
 		}
-		if err := json.Unmarshal(rec.Body.Bytes(), &res); err != nil || rec.Code != 200 || len(res.Series) != 1 {
-			t.Fatalf("query as %s: %d %s", tok, rec.Code, rec.Body)
-		}
-		return res.Series[0].Values[0]
 	}
-	if a, all := sum(teamTok), sum(adminTok); a != 100 || all != 200 {
-		t.Errorf("sum(mem): team %v, admin %v; want 100 and 200", a, all)
+	rec := do(s, "GET", query, adminTok, "")
+	var res struct {
+		Series []struct{ Values []float64 }
 	}
-	rec := do(s, "GET", fmt.Sprintf("/api/v1/store/query_range?query=mem&start=%d&end=%d&step=15000", now.Add(-5*time.Minute).UnixMilli(), now.UnixMilli()), teamTok, "")
-	if rec.Code != 200 {
+	if err := json.Unmarshal(rec.Body.Bytes(), &res); err != nil || rec.Code != 200 || len(res.Series) != 1 || res.Series[0].Values[0] != 200 {
+		t.Fatalf("sum(mem): %d %s, want 200", rec.Code, rec.Body)
+	}
+	if rec := do(s, "GET", rangeQuery, adminTok, ""); rec.Code != 200 {
 		t.Errorf("range query: %d %s", rec.Code, rec.Body)
 	}
 	for _, bad := range []string{"/api/v1/store/query?query=sum(", "/api/v1/store/query", "/api/v1/store/query_range?query=mem&step=x",
 		"/api/v1/store/query_range?query=mem&start=0&end=9223372036854775807&step=1"} {
-		if rec := do(s, "GET", bad, teamTok, ""); rec.Code != 400 {
+		if rec := do(s, "GET", bad, adminTok, ""); rec.Code != 400 {
 			t.Errorf("%s: %d", bad, rec.Code)
 		}
 	}
 	var values []string
-	json.Unmarshal(do(s, "GET", "/api/v1/store/labels/namespace/values?match=mem", teamTok, "").Body.Bytes(), &values)
-	if len(values) != 1 || values[0] != "team-a" {
-		t.Errorf("namespaces the team sees: %v", values)
+	json.Unmarshal(do(s, "GET", "/api/v1/store/labels/namespace/values?match=mem", adminTok, "").Body.Bytes(), &values)
+	if strings.Join(values, ",") != "team-a,team-b" {
+		t.Errorf("namespaces: %v", values)
 	}
 	var names []string
 	json.Unmarshal(do(s, "GET", "/api/v1/store/labels", adminTok, "").Body.Bytes(), &names)

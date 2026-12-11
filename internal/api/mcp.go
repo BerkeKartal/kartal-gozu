@@ -249,7 +249,10 @@ type tool struct {
 	name, title, doc string
 	role             auth.Role
 	// registry says the role is one in the image registry.
-	registry                      bool
+	registry bool
+	// everywhere says the role is needed over every cluster and namespace,
+	// as for the metrics.
+	everywhere                    bool
 	args                          []toolArg
 	readOnly, destructive, repeat bool
 	// call is the REST call the arguments make; an error is the caller's.
@@ -387,6 +390,9 @@ func (s *Server) callTool(r *http.Request, t *tool, raw map[string]any) toolResu
 				return toolFailed("this server has no image registry")
 			}
 			return toolFailed("this needs the " + t.role.String() + " role in the image registry; you have " + u.RegistryRole().String())
+		}
+		if t.everywhere {
+			return toolFailed("this needs the " + t.role.String() + " role over every cluster and namespace; you have " + u.Everywhere().String() + " there")
 		}
 		return toolFailed("this needs the " + t.role.String() + " role; you have " + u.ClusterRole().String())
 	}
@@ -731,8 +737,9 @@ var mcpTools = []tool{
 		},
 	},
 	{
-		name: "query_metrics", title: "Query the metric store", role: auth.Viewer, readOnly: true, repeat: true,
-		doc: "Runs a PromQL query over the metrics Kartal Gözü collects from the apps (its own metric store, not a Prometheus of the cluster). " +
+		name: "query_metrics", title: "Query the metric store", role: auth.Admin, everywhere: true, readOnly: true, repeat: true,
+		doc: "Runs a PromQL query over the metrics Kartal Gözü collects from the apps (its own metric store, not a Prometheus of the cluster); " +
+			"for the admins of every cluster and namespace only. " +
 			"Without minutes, the value now; with minutes, the values over that many last minutes.",
 		args: []toolArg{{name: "query", typ: "string", doc: "A PromQL query, such as rate(http_requests_total{namespace=\"shop\"}[5m]).", required: true},
 			{name: "minutes", typ: "integer", doc: "Over how many of the last minutes.", min: 1, max: 1440}},

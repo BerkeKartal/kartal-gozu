@@ -19,6 +19,9 @@ func (s *Server) toolFor(u auth.User, t *tool) bool {
 	if t.registry {
 		return s.cfg.RegistryURL != "" && u.RegistryRole() >= t.role
 	}
+	if t.everywhere {
+		return u.Everywhere() >= t.role
+	}
 	return u.ClusterRole() >= t.role
 }
 

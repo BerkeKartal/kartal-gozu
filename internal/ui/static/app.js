@@ -57,6 +57,9 @@ const VIEW_KIND = { deployments: 'Deployment', statefulsets: 'StatefulSet', daem
 // #/ asks which one to open. A server with an image registry has a third
 // space for it (registry.js).
 const OBSERVE_VIEWS = new Set(['dashboards', 'explore', 'appmetrics', 'alerts', 'uptime']);
+// The metrics are for the admins of every cluster and namespace only, as
+// the server has it: the dashboards, Explore and what apps expose.
+const METRIC_VIEWS = new Set(['dashboards', 'explore', 'appmetrics']);
 const REGISTRY_SET = new Set(REGISTRY_VIEWS);
 // The stored logs (logs.js), of no one cluster.
 const LOGS_SET = new Set(LOG_VIEWS);
@@ -562,7 +565,7 @@ const STRINGS = {
     dsNone: 'No data source yet.', dsAdd: 'Add a source', dsNew: 'New data source', dsEdit: 'Edit data source', dsName: 'Name', dsType: 'Type',
     dsURL: 'Address', dsURLHelp: 'The base the API is under, such as http://prometheus-server.monitoring.svc:9090 or https://elastic.example.org:9200.',
     dsVia: 'Asked by', dsViaServer: 'the Kartal Gözü server', dsViaAgent: 'the agent of {0}', dsViaHelp: 'An agent reaches what only its cluster does.',
-    dsCluster: 'Data of cluster', dsClusterNone: 'none: only people who see everything', dsClusterHelp: 'Tied to a cluster, people who see some of its namespaces see their data only.',
+    dsCluster: 'Data of cluster', dsClusterNone: 'none', dsClusterHelp: 'The cluster the data is of. Like all metrics, the sources are queried by the admins of every cluster and namespace only.',
     dsNsLabel: 'Namespace label or field', dsNsHelp: 'What tells the namespaces apart: namespace in Prometheus, kubernetes.namespace in filebeat’s documents.',
     dsAuth: 'Authentication', 'dsAuth.none': 'none', 'dsAuth.basic': 'user name and password', 'dsAuth.bearer': 'bearer token', 'dsAuth.apikey': 'API key (Elasticsearch)',
     dsUser: 'User name', dsPassword: 'Password', dsToken: 'Token or key', dsKeep: 'saved; type to change it', dsInsecure: 'Do not verify its certificate',
@@ -1497,7 +1500,7 @@ const STRINGS = {
     dsNone: 'Henüz veri kaynağı yok.', dsAdd: 'Kaynak ekle', dsNew: 'Yeni veri kaynağı', dsEdit: 'Veri kaynağını düzenle', dsName: 'Ad', dsType: 'Tür',
     dsURL: 'Adres', dsURLHelp: 'API’nin altında bulunduğu adres, örneğin http://prometheus-server.monitoring.svc:9090 ya da https://elastic.example.org:9200.',
     dsVia: 'Soran', dsViaServer: 'Kartal Gözü sunucusu', dsViaAgent: '{0} agent’ı', dsViaHelp: 'Agent, yalnızca kendi cluster’ının ulaştığı yere ulaşır.',
-    dsCluster: 'Verisi şu cluster’ın', dsClusterNone: 'hiçbiri: yalnızca her şeyi görenler', dsClusterHelp: 'Bir cluster’a bağlanırsa, onun bazı namespace’lerini görenler yalnızca o namespace’lerin verisini görür.',
+    dsCluster: 'Verisi şu cluster’ın', dsClusterNone: 'hiçbiri', dsClusterHelp: 'Verinin ait olduğu cluster. Tüm metrikler gibi kaynakları da yalnızca her cluster ve namespace’te admin olanlar sorgular.',
     dsNsLabel: 'Namespace etiketi ya da alanı', dsNsHelp: 'Namespace’leri ayıran şey: Prometheus’ta namespace, filebeat belgelerinde kubernetes.namespace.',
     dsAuth: 'Kimlik doğrulama', 'dsAuth.none': 'yok', 'dsAuth.basic': 'kullanıcı adı ve şifre', 'dsAuth.bearer': 'bearer token', 'dsAuth.apikey': 'API anahtarı (Elasticsearch)',
     dsUser: 'Kullanıcı adı', dsPassword: 'Şifre', dsToken: 'Token ya da anahtar', dsKeep: 'kayıtlı; değiştirmek için yazın', dsInsecure: 'Sertifikasını doğrulama',
@@ -2904,6 +2907,8 @@ function lastView(space) {
   if (VIEWS.includes(v) && spaceOf(v) === space && !REGISTRY_PAGES.has(v) && (!state.me || viewAllowed(v))) return v;
   // The admin space of a registry admin is its robot accounts.
   if (space === 'admin' && state.me) return ADMIN_VIEWS.find(viewAllowed) || SPACE_HOME.admin;
+  // Those who may not see the metrics open it on its alerts.
+  if (space === 'observe' && state.me && !viewAllowed(SPACE_HOME.observe)) return [...OBSERVE_VIEWS].find(viewAllowed) || SPACE_HOME.observe;
   return SPACE_HOME[space];
 }
 
@@ -2948,7 +2953,7 @@ function renderChooser() {
     h('p', { class: 'muted' }, t('chooseSpace')),
     h('div', { class: 'space-cards' },
       card('cluster', '⎈', ['overview', 'workloads', 'nodes', 'changes']),
-      card('observe', '∿', ['dashboards', 'explore', 'appmetrics', 'alerts']),
+      card('observe', '∿', ['dashboards', 'explore', 'appmetrics', 'alerts', 'uptime'].filter(id => !me || viewAllowed(id)).slice(0, 4)),
       me && me.logs ? card('logs', '☰', ['logsearch', 'logpatterns', 'logpods', 'logsources']) : null,
       me && me.registry ? card('registry', '⬡', ['registry', 'reg.cardRepos', 'reg.cardPull', 'regrunning']) : null,
       me && ADMIN_VIEWS.some(viewAllowed) ? card('admin', '⚿', ADMIN_VIEWS.filter(viewAllowed)) : null));
@@ -3283,9 +3288,15 @@ function setNavEditing(on) {
   renderNav();
 }
 
+// metricsAllowed tells whether the user may see the metrics: an admin of
+// every cluster and namespace.
+function metricsAllowed() {
+  return !!state.me && state.me.everywhere === 'admin';
+}
+
 // viewAllowed tells whether the user may open a view: the audit log is for
 // operators; nodes are the whole cluster's; users are for admins of all of
-// it, on a server that keeps them.
+// it, on a server that keeps them, and so are the metrics.
 function viewAllowed(id) {
   const me = state.me;
   if (id === 'robots') return !!me && !!me.registry && !!me.registryAdmin;
@@ -3296,6 +3307,7 @@ function viewAllowed(id) {
     return !!me && !!me.registry && !REGISTRY_PAGES.has(id) && (!['reglogs', 'regjobs', 'regreplication', 'regsources', 'regstores'].includes(id) || !!me.registryAdmin);
   }
   if (me && me.role === 'none') return false;
+  if (METRIC_VIEWS.has(id)) return metricsAllowed();
   if (LOGS_SET.has(id)) return !!me && !!me.logs;
   return (id !== 'audit' || roleAtLeast('operator')) && ((id !== 'nodes' && id !== 'placement') || roleIn('') > 0) &&
     ((id !== 'netcheck' && id !== 'security') || canIn('admin', ''));
@@ -4755,7 +4767,7 @@ async function removeLogRule(r) {
 function alertObject(a) {
   if (a.cluster !== state.cluster) return a.object;
   // A watched metric's alert leads to its chart.
-  if (a.kind === 'MetricLimit') return h('a', { class: 'ns-link', href: routeHash({ view: 'appmetrics', ns: a.namespace, q: a.object }) }, a.object);
+  if (a.kind === 'MetricLimit') return metricsAllowed() ? h('a', { class: 'ns-link', href: routeHash({ view: 'appmetrics', ns: a.namespace, q: a.object }) }, a.object) : a.object;
   // A security finding's alert leads to what the scan found there, for
   // those who may see it: the admins of the whole cluster.
   if (a.kind === 'SecurityFinding') {
@@ -7156,7 +7168,7 @@ async function loadStore(signal) {
 function storeKnown(then) {
   if (state.storeOn !== undefined || state.storeAsked) return;
   state.storeAsked = true;
-  api('store').then(() => { state.storeOn = true; }, e => { state.storeOn = e.status === 404 ? false : undefined; })
+  api('store').then(() => { state.storeOn = true; }, e => { state.storeOn = e.status === 404 || e.status === 403 ? false : undefined; })
     .finally(() => { state.storeAsked = false; then(); });
 }
 
@@ -10516,7 +10528,7 @@ function tabsFor(kind) {
   if (kind === 'Deployment') tabs.push('history');
   const c = currentCluster();
   if ((kind === 'Pod' || kind === 'Node') && c && c.metricsAvailable) tabs.push('metrics');
-  if (['Pod', 'Deployment', 'StatefulSet', 'DaemonSet'].includes(kind)) tabs.push('scrape');
+  if (['Pod', 'Deployment', 'StatefulSet', 'DaemonSet'].includes(kind) && metricsAllowed()) tabs.push('scrape');
   if (kind === 'Pod' && canIn('admin', detail.ref ? detail.ref.ns : '')) tabs.push('console');
   if (COMPARE_KINDS.includes(kind)) tabs.push('compare');
   return tabs;

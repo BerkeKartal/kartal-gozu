@@ -20,7 +20,8 @@ import (
 )
 
 // The store answers as a Prometheus: the data source client, which talks
-// to real ones, reads it with a user's token and sees what the user may.
+// to real ones, reads it with the token of an admin of everything, and no
+// one else's.
 func TestPrometheusAPI(t *testing.T) {
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	keeper := settings.NewKeeper(context.Background(), settings.Memory{}, log)
@@ -59,18 +60,23 @@ func TestPrometheusAPI(t *testing.T) {
 		return settings.DataSource{Type: "prometheus", URL: srv.URL + "/prometheus", Auth: "bearer", Token: tok}
 	}
 	start, end := now.Add(-5*time.Minute).UnixMilli(), now.Add(-time.Minute).UnixMilli()
-	for tok, want := range map[string]float64{adminTok: 2, teamTok: 1} {
-		res, err := c.PromRange(ctx, as(tok), `sum(rate(http_requests_total[5m]))`, start, end, 60_000)
-		if err != nil {
-			t.Fatalf("%s: %v", tok, err)
-		}
-		if len(res.Series) != 1 || len(res.Series[0].Values.V) != 5 || res.Series[0].Values.V[4] != want {
-			t.Errorf("%s: %+v", tok, res.Series)
-		}
+	got, err := c.PromRange(ctx, as(adminTok), `sum(rate(http_requests_total[5m]))`, start, end, 60_000)
+	if err != nil {
+		t.Fatal(err)
 	}
-	values, err := c.PromLabelValues(ctx, as(teamTok), "namespace", "", start, end)
-	if err != nil || strings.Join(values, ",") != "team-a" {
-		t.Errorf("namespaces the team sees: %v %v", values, err)
+	if len(got.Series) != 1 || len(got.Series[0].Values.V) != 5 || got.Series[0].Values.V[4] != 2 {
+		t.Errorf("admin: %+v", got.Series)
+	}
+	// A team's token, such as one given to a Grafana, is refused.
+	if _, err := c.PromRange(ctx, as(teamTok), `sum(rate(http_requests_total[5m]))`, start, end, 60_000); err == nil || !strings.Contains(err.Error(), "403") {
+		t.Errorf("the team's query: %v", err)
+	}
+	if _, err := c.PromLabelValues(ctx, as(teamTok), "namespace", "", start, end); err == nil {
+		t.Error("the team read the namespaces")
+	}
+	values, err := c.PromLabelValues(ctx, as(adminTok), "namespace", "", start, end)
+	if err != nil || strings.Join(values, ",") != "team-a,team-b" {
+		t.Errorf("namespaces: %v %v", values, err)
 	}
 	metrics, err := c.PromMetrics(ctx, as(adminTok), "", start, end)
 	if err != nil || len(metrics) != 1 || metrics[0].Type != "counter" {
@@ -99,9 +105,12 @@ func TestPrometheusAPI(t *testing.T) {
 			t.Errorf("%s: %d %s", q, rec.Code, rec.Body)
 		}
 	}
-	rec := do(s, "GET", "/prometheus/api/v1/series?match[]=http_requests_total&start="+seconds(now.Add(-time.Hour))+"&end="+seconds(now), teamTok, "")
-	if rec.Code != 200 || strings.Contains(rec.Body.String(), "team-b") || !strings.Contains(rec.Body.String(), "team-a") {
+	series := "/prometheus/api/v1/series?match[]=http_requests_total&start=" + seconds(now.Add(-time.Hour)) + "&end=" + seconds(now)
+	if rec := do(s, "GET", series, teamTok, ""); rec.Code != 403 {
 		t.Errorf("series for the team: %d %s", rec.Code, rec.Body)
+	}
+	if rec := do(s, "GET", series, adminTok, ""); rec.Code != 200 || !strings.Contains(rec.Body.String(), "team-a") || !strings.Contains(rec.Body.String(), "team-b") {
+		t.Errorf("series: %d %s", rec.Code, rec.Body)
 	}
 }
 

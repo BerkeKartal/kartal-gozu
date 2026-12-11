@@ -479,8 +479,10 @@ func (s *Server) signedIn(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-// requireEverywhere is for the server's own settings: they need the role
-// over every cluster and namespace.
+// requireEverywhere is for the server's own settings, and for the metrics
+// (the store, dashboards, data sources, what pods expose): they need the
+// role over every cluster and namespace. Only the admins of everything see
+// metrics, whatever part of a cluster anyone else may see.
 func (s *Server) requireEverywhere(role auth.Role, next http.HandlerFunc) http.HandlerFunc {
 	return s.require(auth.Viewer, func(w http.ResponseWriter, r *http.Request) {
 		if userOf(r).Everywhere() < role {

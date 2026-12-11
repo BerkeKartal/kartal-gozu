@@ -12,15 +12,15 @@ import (
 	"github.com/BerkeKartal/kartal-gozu/internal/settings"
 )
 
-// routeDashboards adds the saved dashboards: everyone sees them, each panel
-// showing what the person looking may see; operators make them, and those
-// who made one, or admins, change it.
+// routeDashboards adds the saved dashboards. Like all metrics, they are for
+// the admins of every cluster and namespace (see requireEverywhere), who
+// make them and change them.
 func (s *Server) routeDashboards(mux *http.ServeMux) {
-	mux.HandleFunc("GET /api/v1/dashboards", s.require(auth.Viewer, s.dashboardList))
-	mux.HandleFunc("GET /api/v1/dashboards/{id}", s.require(auth.Viewer, s.dashboardGet))
-	mux.HandleFunc("POST /api/v1/dashboards", s.require(auth.Operator, s.dashboardAdd))
-	mux.HandleFunc("PUT /api/v1/dashboards/{id}", s.require(auth.Operator, s.dashboardSave))
-	mux.HandleFunc("DELETE /api/v1/dashboards/{id}", s.require(auth.Operator, s.dashboardRemove))
+	mux.HandleFunc("GET /api/v1/dashboards", s.requireEverywhere(auth.Admin, s.dashboardList))
+	mux.HandleFunc("GET /api/v1/dashboards/{id}", s.requireEverywhere(auth.Admin, s.dashboardGet))
+	mux.HandleFunc("POST /api/v1/dashboards", s.requireEverywhere(auth.Admin, s.dashboardAdd))
+	mux.HandleFunc("PUT /api/v1/dashboards/{id}", s.requireEverywhere(auth.Admin, s.dashboardSave))
+	mux.HandleFunc("DELETE /api/v1/dashboards/{id}", s.requireEverywhere(auth.Admin, s.dashboardRemove))
 }
 
 func (s *Server) dashboards(w http.ResponseWriter) *dashboard.Manager {

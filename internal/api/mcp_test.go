@@ -23,9 +23,16 @@ const teamOperatorTok = "team-operator-token-0123456789"
 
 // newMCPServer is the role server's users, an operator of namespace a only,
 // and a snapshot of cluster demo.
+// mcpTeamAdminTok is an admin of namespace a only.
+const mcpTeamAdminTok = "team-admin-mcp-token-0123456789"
+
 func newMCPServer(t *testing.T) (*store.Store, *Server) {
 	t.Helper()
 	grant, err := auth.ParseGrant("operator@demo/a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	adminOfA, err := auth.ParseGrant("admin@demo/a")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -36,6 +43,7 @@ func newMCPServer(t *testing.T) (*store.Store, *Server) {
 			viewerTok:       {Name: "ekip", Role: auth.Viewer},
 			operatorTok:     {Name: "nobet", Role: auth.Operator},
 			teamOperatorTok: auth.User{Name: "takim"}.Add(grant),
+			mcpTeamAdminTok: auth.User{Name: "takim-admin"}.Add(adminOfA),
 		},
 		AdminToken: adminTok, StaleAfter: time.Minute, MaxPollWait: time.Second, CommandTimeout: 2 * time.Second,
 		Version: "7804c92",
@@ -194,11 +202,19 @@ func TestMCPToolsByRole(t *testing.T) {
 		return out
 	}
 	viewer, operator := names(viewerTok), names(operatorTok)
-	if !viewer["list_clusters"] || !viewer["pod_logs"] || viewer["restart_workload"] || viewer["audit_log"] {
+	if !viewer["list_clusters"] || !viewer["pod_logs"] || viewer["restart_workload"] || viewer["audit_log"] || viewer["query_metrics"] {
 		t.Errorf("viewer's tools: %v", viewer)
 	}
-	if !operator["restart_workload"] || !operator["delete_pod"] || !operator["audit_log"] || operator["exec_in_pod"] || operator["edit_resource"] {
+	if !operator["restart_workload"] || !operator["delete_pod"] || !operator["audit_log"] || operator["exec_in_pod"] || operator["edit_resource"] || operator["query_metrics"] {
 		t.Errorf("operator's tools: %v", operator)
+	}
+	// The metric store is for the admins of every cluster and namespace,
+	// not for the admin of one namespace, who has the console there.
+	if teamAdmin := names(mcpTeamAdminTok); !teamAdmin["exec_in_pod"] || teamAdmin["query_metrics"] {
+		t.Errorf("a namespace admin's tools: %v", teamAdmin)
+	}
+	if text, failed := call(t, s, mcpTeamAdminTok, "query_metrics", map[string]any{"query": "up"}); !failed || !strings.Contains(text, "over every cluster and namespace") {
+		t.Errorf("a namespace admin queried the metrics: %q", text)
 	}
 	// The console and the YAML editor are an admin's, as in the UI. The
 	// registry's tools are not there: this server has no registry.
@@ -208,7 +224,7 @@ func TestMCPToolsByRole(t *testing.T) {
 			clusterTools++
 		}
 	}
-	if admin := names(adminTok); !admin["exec_in_pod"] || !admin["edit_resource"] || len(admin) != clusterTools || admin["list_registry_projects"] {
+	if admin := names(adminTok); !admin["exec_in_pod"] || !admin["edit_resource"] || !admin["query_metrics"] || len(admin) != clusterTools || admin["list_registry_projects"] {
 		t.Errorf("admin's tools: %v", admin)
 	}
 	for _, tl := range []string{"exec_in_pod", "edit_resource"} {
