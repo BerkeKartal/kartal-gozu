@@ -970,7 +970,7 @@ func (f *finder) assignments() {
 				}
 			}
 		}
-		if kind == "" || placeholder(a.value) || pathOrCount(kind, a.value) {
+		if kind == "" || placeholder(a.value) || pathOrCount(kind, a.value) || (!strict && f.psqlVariable(a)) {
 			continue
 		}
 		m := Match{Key: a.key, start: a.start, end: a.end, value: a.value}
@@ -1012,6 +1012,12 @@ var (
 	// YAML.
 	yamlNamed = hinted(`(?m)^[ \t]{0,40}-?[ \t]{0,10}name:[ \t]{0,10}["']?([A-Za-z_][A-Za-z0-9_.\-]{0,100})["']?[ \t]{0,10}\r?\n[ \t]{0,40}value:[ \t]{0,10}([^\r\n]{1,300})\r?$`,
 		51, 5+10+1+101+1+10+2+40+6+10+4*300+1, "name:")
+	// "credentials": [{"type": "password", "value": "..."}]: a user's
+	// password in the open, in a Keycloak realm to import.
+	credentialAfter = hinted(`"type"\s{0,10}:\s{0,10}"password"\s{0,100},\s{0,100}"value"\s{0,10}:\s{0,10}"([^"\\]{1,256})"`,
+		6+21, 10+201+7+21+258, `"password"`)
+	credentialBefore = hinted(`"value"\s{0,10}:\s{0,10}"([^"\\]{1,256})"\s{0,100},\s{0,100}"type"\s{0,10}:\s{0,10}"password"`,
+		7+21+258+201+6+21, 10, `"password"`)
 )
 
 // namedValues finds the values whose names are in a field next to them.
@@ -1022,6 +1028,11 @@ func (f *finder) namedValues() []assigned {
 	}
 	if f.opt.Context == Code {
 		return all
+	}
+	for _, p := range []*pattern{&credentialAfter, &credentialBefore} {
+		for _, loc := range p.find(f) {
+			all = append(all, assigned{"password", f.text[loc[2]:loc[3]], loc[2], loc[3]})
+		}
 	}
 	for _, loc := range xmlNamed.find(f) {
 		attrs := f.text[loc[2]:loc[3]]
@@ -1216,6 +1227,21 @@ func quoted(text string) []assigned {
 	}
 	return out
 }
+
+// psqlVariable tells a variable of psql put in quotes, read as a value in
+// quotes: CREATE ROLE app LOGIN PASSWORD :'app_password' of an init script
+// that runs psql -v app_password="$APP_PASSWORD". The value is a name, set
+// elsewhere; a space comes before the colon and none after it, which
+// "name": "value" and name: 'value' do not have.
+func (f *finder) psqlVariable(a assigned) bool {
+	s := a.start
+	if s < 3 || f.text[s-1] != '\'' || f.text[s-2] != ':' || (f.text[s-3] != ' ' && f.text[s-3] != '\t') {
+		return false
+	}
+	return psqlName.MatchString(a.value)
+}
+
+var psqlName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,62}$`)
 
 // keyByte tells the characters of names, and keyStart those names start with.
 func keyByte(c byte) bool  { return keyStart(c) || isDigit(c) || c == '.' || c == '-' }

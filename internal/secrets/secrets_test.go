@@ -447,3 +447,49 @@ func TestReferences(t *testing.T) {
 		t.Errorf("without names: %+v", ms)
 	}
 }
+
+func TestKeycloakCredentials(t *testing.T) {
+	realm := `{"realm": "shop", "users": [
+  {"username": "ann", "credentials": [{"type": "password", "value": "ann_` + `dev", "temporary": false}]},
+  {"username": "bob", "credentials": [{
+                "value": "Hq7Lm3` + `Np9Rt2",
+                "type": "password"}]},
+  {"username": "cem", "credentials": [{"type": "password", "value": "${CEM_PASSWORD}"}]},
+  {"username": "dan", "credentials": [{"type": "otp", "value": "Kd8Pq2` + `Wz5Xr7"}]}
+]}`
+	var ms []Match
+	for _, m := range Find(realm, Options{Context: Config}) {
+		if m.Rule != "user-name" {
+			ms = append(ms, m)
+		}
+	}
+	if len(ms) != 2 || ms[0].Rule != "password" || ms[0].Line != 2 || ms[1].Line != 4 {
+		t.Errorf("%+v", ms)
+	}
+	if ms := Find(realm, Options{Context: Code}); len(ms) != 0 {
+		t.Errorf("code: %+v", ms)
+	}
+}
+
+func TestPsqlVariables(t *testing.T) {
+	script := "psql -v ON_ERROR_STOP=1 -v app_password=\"$APP_PASSWORD\" <<'SQL'\n" +
+		"CREATE ROLE app LOGIN PASSWORD :'app_password';\n" +
+		"ALTER ROLE owner PASSWORD\t:'owner_password';\nSQL\n"
+	if ms := Find(script, Options{Context: Config}); len(ms) != 0 {
+		t.Errorf("%+v", ms)
+	}
+	// What only looks like one is still read: a password that is no name,
+	// a colon with a space after it, code.
+	for _, c := range []struct {
+		text string
+		ctx  Context
+	}{
+		{"password :'Hq7Lm3!" + "Np9Rt2'\n", Config},
+		{"password: 'hq7_lm3" + "np9rt2'\n", Config},
+		{"const c = {password :'Hq7Lm3" + "Np9Rt2x'};\n", Code},
+	} {
+		if ms := Find(c.text, Options{Context: c.ctx}); len(ms) != 1 {
+			t.Errorf("%q: %+v", c.text, ms)
+		}
+	}
+}
