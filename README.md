@@ -1927,3 +1927,6 @@ end to end.
 Copyright 2026 Ozan Berke Kartal
 
 Licensed under the [Apache License 2.0](LICENSE).
+
+The web UI comes with its typefaces, Mona Sans and JetBrains Mono, which are
+under the SIL Open Font License 1.1: see [internal/ui/fonts](internal/ui/fonts).

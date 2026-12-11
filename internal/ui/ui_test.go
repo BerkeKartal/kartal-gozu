@@ -119,9 +119,26 @@ func TestAssets(t *testing.T) {
 		}
 	}
 
-	// The page uses the system's typefaces: it names no font to fetch.
-	if strings.Contains(string(assets["app.css"].body), "@font-face") {
-		t.Error("app.css asks for a font of its own")
+	// Every typeface app.css names is embedded, served as a font and allowed
+	// by the page's policy, and no font is embedded that app.css leaves out.
+	if !strings.Contains(policy, "font-src 'self'") {
+		t.Errorf("policy %q does not allow the page's fonts", policy)
+	}
+	fonts := regexp.MustCompile(`url\("([^"]+\.woff2)"\)`).FindAllStringSubmatch(string(assets["app.css"].body), -1)
+	if len(fonts) == 0 {
+		t.Error("app.css names no fonts")
+	}
+	named := map[string]bool{}
+	for _, m := range fonts {
+		named[m[1]] = true
+		if rec := get(h, "/_ui/"+m[1]); rec.Code != http.StatusOK || rec.Header().Get("Content-Type") != "font/woff2" {
+			t.Errorf("%s: %d %q", m[1], rec.Code, rec.Header().Get("Content-Type"))
+		}
+	}
+	for name := range assets {
+		if strings.HasSuffix(name, ".woff2") && !named[name] {
+			t.Errorf("%s is embedded but app.css does not use it", name)
+		}
 	}
 
 	rec := get(h, "/_ui/app.js", "Accept-Encoding", "gzip")

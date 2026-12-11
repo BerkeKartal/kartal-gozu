@@ -1,10 +1,20 @@
+/* Text comes in Mona Sans, names and code in JetBrains Mono. Both come with
+   the page and are never fetched from elsewhere (the SIL Open Font License
+   1.1, whose texts are in internal/ui/fonts). Both take as much room as the
+   system's faces they replaced, so that tables keep their names and images
+   to one line: Mona Sans is drawn at 95% of its normal width, whatever width
+   a rule asks for, and JetBrains Mono at 92% of the size a rule asks for. */
+@font-face { font-family: "Mona Sans"; font-weight: 200 900; font-stretch: 95%; font-display: swap; src: url("mona-sans-latin-vf.woff2") format("woff2"); unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
+@font-face { font-family: "Mona Sans"; font-weight: 200 900; font-stretch: 95%; font-display: swap; src: url("mona-sans-latin-ext-vf.woff2") format("woff2"); unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF; }
+@font-face { font-family: "JetBrains Mono"; font-weight: 100 800; size-adjust: 92%; font-display: swap; src: url("jetbrains-mono-latin-vf.woff2") format("woff2"); unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
+@font-face { font-family: "JetBrains Mono"; font-weight: 100 800; size-adjust: 92%; font-display: swap; src: url("jetbrains-mono-latin-ext-vf.woff2") format("woff2"); unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF; }
+
 :root {
   color-scheme: dark;
-  /* The system's own typefaces: nothing to fetch, and text looks as in the
-     rest of the machine. Headings are the same face, larger and heavier. */
-  --font-ui: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  /* Headings are the same face, larger and heavier. */
+  --font-ui: "Mona Sans", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   --font-head: var(--font-ui);
-  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   --bg: #091012;
   --panel: #0e171a;
   --panel-2: #132024;
