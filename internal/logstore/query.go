@@ -307,8 +307,12 @@ func (h *lineHeap) beyond(t int64) bool {
 var histogramSteps = []time.Duration{time.Second, 5 * time.Second, 10 * time.Second, 30 * time.Second, time.Minute,
 	5 * time.Minute, 10 * time.Minute, 30 * time.Minute, time.Hour, 3 * time.Hour, 6 * time.Hour, 12 * time.Hour, 24 * time.Hour}
 
+// maxBars is the most bars a histogram is asked for: a second's bars over
+// a year would take gigabytes.
+const maxBars = 1000
+
 func newHistogram(from, to int64, bars int) *Histogram {
-	want := (to - from) / int64(max(bars, 1))
+	want := (to - from) / int64(min(max(bars, 1), maxBars))
 	step := int64(histogramSteps[len(histogramSteps)-1])
 	for _, s := range histogramSteps {
 		if int64(s) >= want {

@@ -16,6 +16,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 var t0 = time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC)
@@ -454,6 +455,27 @@ func TestIngest(t *testing.T) {
 	if third.Time != t0.UnixNano() {
 		t.Errorf("no time is now: %+v", third)
 	}
+	// A file of a long path, and a host with a control character, in the
+	// same push as another file: every line is kept, the labels made sane.
+	long := "/srv/" + strings.Repeat("deep/", 60) + "app-1.log"
+	mixed := map[string]any{"streams": []any{
+		map[string]any{"labels": map[string]string{"host": "h\x01", "file": long}, "entries": []any{map[string]any{"t": at(30), "m": "from the long one"}}},
+		map[string]any{"labels": map[string]string{"host": "h", "file": "/var/log/short.log"}, "entries": []any{map[string]any{"t": at(31), "m": "from the short one"}}},
+	}}
+	if rec := push("token-of-prod-0123", mixed, false); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"accepted":2`) {
+		t.Fatalf("a long label: %d %s", rec.Code, rec.Body)
+	}
+	r = search(t, s, Query{From: Nanos(at(30)), To: Nanos(at(40)), Asc: true})
+	if len(r.Lines) != 2 {
+		t.Fatalf("lines: %v", texts(r))
+	}
+	ls := r.Streams[r.Lines[0].Stream]
+	if n := utf8.RuneCountInString(ls.File); n != maxLabelLen || !strings.HasPrefix(ls.File, "/srv/deep/") || !strings.HasSuffix(ls.File, "/app-1.log") || !strings.Contains(ls.File, "…") {
+		t.Errorf("the long file: %d %q", n, ls.File)
+	}
+	if ls.Host != "h�" {
+		t.Errorf("the host: %q", ls.Host)
+	}
 }
 
 func TestAdmin(t *testing.T) {
@@ -540,6 +562,106 @@ func TestQueryTimes(t *testing.T) {
 	}
 }
 
+// However many bars a search asks for, its histogram has about a thousand
+// at most: a second's bars over the week kept would be 604,800.
+func TestHistogramBars(t *testing.T) {
+	c := &clock{now: t0}
+	s := open(t, t.TempDir(), c, Options{})
+	shop(t, s)
+	c.now = t0.Add(time.Minute)
+	r := search(t, s, Query{Buckets: 1 << 30})
+	if n := len(r.Histogram.Counts); n > 2000 {
+		t.Errorf("%d bars", n)
+	}
+	var lines int64
+	for _, b := range r.Histogram.Counts {
+		for _, n := range b {
+			lines += n
+		}
+	}
+	if lines != 6 {
+		t.Errorf("%d lines in the bars", lines)
+	}
+}
+
+// A search that took an hour's chunks as it was compacted reads them all
+// the same: the old file stays open a while.
+func TestSearchWhileCompacting(t *testing.T) {
+	dir := t.TempDir()
+	c := &clock{now: t0}
+	s := open(t, dir, c, Options{})
+	for i := 0; i < 6; i++ {
+		c.now = t0.Add(time.Duration(i) * 10 * time.Minute)
+		s.Append("prod", []Push{{Labels: Labels{Pod: "p"}, Entries: []Entry{{Time: c.now.UnixNano(), Text: "line " + strconv.Itoa(i)}}}})
+		s.Flush(true)
+	}
+	// Three hours later, another hour is being written.
+	c.now = t0.Add(3 * time.Hour)
+	s.Append("prod", []Push{{Labels: Labels{Pod: "p"}, Entries: []Entry{{Time: c.now.UnixNano(), Text: "later"}}}})
+	s.Flush(true)
+	q := Query{Everything: true, From: Nanos(t0.UnixNano()), To: Nanos(t0.Add(time.Hour).UnixNano())}
+	p, err := s.plan(q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cands := s.candidates(q, p, false)
+	if len(cands) != 6 {
+		t.Fatalf("candidates: %d", len(cands))
+	}
+	if n, err := s.Compact(); n != 1 || err != nil {
+		t.Fatalf("compact: %d %v", n, err)
+	}
+	for i := range cands {
+		if _, err := cands[i].read(); err != nil {
+			t.Errorf("chunk %d: %v", i, err)
+		}
+	}
+	if len(s.retired) != 1 {
+		t.Fatalf("retired: %d", len(s.retired))
+	}
+	// Closed once no search can still read it.
+	c.now = c.now.Add(retireAfter)
+	s.Compact()
+	if len(s.retired) != 0 {
+		t.Errorf("still open: %d", len(s.retired))
+	}
+	if got := search(t, s, q); got.Total != 6 {
+		t.Errorf("after: %d lines", got.Total)
+	}
+}
+
+// Lines that could not be written stay in memory, every stream's, for the
+// next flush.
+func TestFlushKeepsWhatItCouldNotWrite(t *testing.T) {
+	dir := t.TempDir()
+	c := &clock{now: t0}
+	s := open(t, dir, c, Options{})
+	var pushes []Push
+	for _, pod := range []string{"a", "b", "c"} {
+		pushes = append(pushes, Push{Labels: Labels{Pod: pod}, Entries: []Entry{{Time: at(1), Text: "from " + pod}}})
+	}
+	s.Append("prod", pushes)
+	// The segments' directory cannot be written into.
+	segs := filepath.Join(dir, "segments")
+	if err := os.RemoveAll(segs); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(segs, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Flush(true); err == nil {
+		t.Fatal("flushed into a file")
+	}
+	os.Remove(segs)
+	os.Mkdir(segs, 0o755)
+	if err := s.Flush(true); err != nil {
+		t.Fatal(err)
+	}
+	if got := search(t, s, Query{From: Nanos(at(0)), To: Nanos(at(10))}); got.Total != 3 {
+		t.Errorf("kept %d lines: %v", got.Total, texts(got))
+	}
+}
+
 func TestCompact(t *testing.T) {
 	dir := t.TempDir()
 	c := &clock{now: t0}
@@ -617,10 +739,10 @@ func TestCompact(t *testing.T) {
 		}
 	}
 	hour := t0.Format("2006010215")
+	s.Close()
 	if _, err := os.Stat(filepath.Join(dir, "segments", hour+".seg")); !os.IsNotExist(err) {
 		t.Errorf("the hour before compacting is still there: %v", err)
 	}
-	s.Close()
 	// A crash before the old files went: both are there; the compacted
 	// ones win, and nothing is twice.
 	for _, ext := range []string{".seg", ".idx"} {

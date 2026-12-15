@@ -115,7 +115,22 @@ type Store struct {
 	head    map[uint32]*chunkBuf
 	closed  bool
 	sources map[string]*SourceStats
+	// retired are the data files of hours compacted since, which searches
+	// that began before may still read: they close a while later.
+	retired []retiredFile
 }
+
+// retiredFile is a data file a compaction replaced, and the files that
+// could not be removed while it was open (Windows removes no open file).
+type retiredFile struct {
+	f     *os.File
+	at    time.Time
+	paths []string
+}
+
+// retireAfter is how long a replaced data file stays open: longer than a
+// search runs.
+const retireAfter = searchTimeout + 35*time.Second
 
 // Stream is one source of lines: its ID and labels.
 type Stream struct {
@@ -533,8 +548,11 @@ func (s *Store) Flush(all bool) error {
 		if !all && now.Sub(buf.since) < s.opt.FlushAfter {
 			continue
 		}
-		if err := s.flushLocked(buf, now); err != nil && first == nil {
-			first = err
+		// Lines that could not be written wait for the next time.
+		if err := s.flushLocked(buf, now); err != nil {
+			if first == nil {
+				first = err
+			}
 			continue
 		}
 		delete(s.head, id)
@@ -560,7 +578,15 @@ func (s *Store) flushLocked(buf *chunkBuf, now time.Time) error {
 	}
 	var m [metaSize]byte
 	c.marshal(m[:])
-	if _, err := g.idx.Write(m[:]); err != nil {
+	if n, err := g.idx.Write(m[:]); err != nil {
+		// Half an entry would shift every one after it: it goes, and the
+		// next goes where it was.
+		if n > 0 {
+			whole := int64(len(g.chunks) * metaSize)
+			if g.idx.Truncate(whole) == nil {
+				g.idx.Seek(whole, io.SeekStart)
+			}
+		}
 		return fmt.Errorf("logstore: writing an index: %w", err)
 	}
 	g.size += int64(c.Len)
@@ -684,6 +710,7 @@ func (s *Store) closeFiles() {
 	if s.sw != nil {
 		s.sw.Close()
 	}
+	s.closeRetired(true)
 }
 
 // Stats say what the store holds.
@@ -767,6 +794,9 @@ const (
 // not been. It returns how many it did.
 func (s *Store) Compact() (int, error) {
 	cutoff := s.opt.Now().Add(-2 * time.Hour).UTC().Format("2006010215")
+	s.mu.Lock()
+	s.closeRetired(false)
+	s.mu.Unlock()
 	s.mu.RLock()
 	var todo []*segment
 	for _, g := range s.segs {
@@ -902,10 +932,35 @@ func (s *Store) compact(g *segment) error {
 	for _, c := range metas {
 		g.addMeta(c)
 	}
-	old.Close()
-	os.Remove(filepath.Join(dir, g.hour+".seg"))
-	os.Remove(filepath.Join(dir, g.hour+".idx"))
+	// A search that took the hour's chunks before reads them from the old
+	// file still: it is closed later.
+	r := retiredFile{f: old, at: s.opt.Now()}
+	for _, p := range []string{filepath.Join(dir, g.hour+".seg"), filepath.Join(dir, g.hour+".idx")} {
+		if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
+			r.paths = append(r.paths, p)
+		}
+	}
+	s.retired = append(s.retired, r)
 	return nil
+}
+
+// closeRetired closes the replaced data files no search reads any more, or
+// all of them; the lock is held.
+func (s *Store) closeRetired(all bool) {
+	now := s.opt.Now()
+	kept := s.retired[:0]
+	for _, r := range s.retired {
+		if !all && now.Sub(r.at) < retireAfter {
+			kept = append(kept, r)
+			continue
+		}
+		r.f.Close()
+		for _, p := range r.paths {
+			os.Remove(p)
+		}
+	}
+	clear(s.retired[len(kept):])
+	s.retired = kept
 }
 
 // errDamaged is a chunk whose bytes are not what were written.

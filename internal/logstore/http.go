@@ -168,8 +168,9 @@ func readBody(w http.ResponseWriter, r *http.Request) ([]byte, error) {
 	return b, nil
 }
 
-// convert checks a push and makes it the store's: known labels of a sane
-// length, lines cut at 64 KiB, the level found where it was left out.
+// convert checks a push and makes it the store's: known labels, made sane
+// (labelValue), lines cut at 64 KiB, the level found where it was left
+// out.
 func convert(pb PushBody, now time.Time) ([]Push, error) {
 	out := make([]Push, 0, len(pb.Streams))
 	soon := now.Add(10 * time.Minute).UnixNano()
@@ -179,9 +180,7 @@ func convert(pb PushBody, now time.Time) ([]Push, error) {
 			if !pushLabels[k] {
 				return nil, errors.New("a stream has the label " + strconv.Quote(k) + "; the labels are namespace, pod, container, workload, node, host and file")
 			}
-			if utf8.RuneCountInString(v) > maxLabelLen || strings.IndexFunc(v, unicode.IsControl) >= 0 {
-				return nil, errors.New("the label " + k + " is longer than 253 characters or has control characters")
-			}
+			v = labelValue(v)
 			switch k {
 			case "namespace":
 				l.Namespace = v
@@ -219,6 +218,27 @@ func convert(pb PushBody, now time.Time) ([]Push, error) {
 		out = append(out, p)
 	}
 	return out, nil
+}
+
+// labelValue is a label's value with its control characters replaced and,
+// past 253 characters, cut in the middle, where a long path's start and
+// its file name stay: refused, a push would lose every other stream's
+// lines with it.
+func labelValue(v string) string {
+	if strings.IndexFunc(v, unicode.IsControl) >= 0 {
+		v = strings.Map(func(r rune) rune {
+			if unicode.IsControl(r) {
+				return utf8.RuneError
+			}
+			return r
+		}, v)
+	}
+	if utf8.RuneCountInString(v) <= maxLabelLen {
+		return v
+	}
+	r := []rune(v)
+	head := (maxLabelLen - 1) / 2
+	return string(r[:head]) + "…" + string(r[len(r)-(maxLabelLen-1-head):])
 }
 
 // cut shortens a text to at most n bytes, at a character's edge.
