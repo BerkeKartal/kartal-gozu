@@ -95,8 +95,9 @@ type Options struct {
 	// scanner sends, which answers to it may well repeat.
 	Ignore []string
 	// Name tells the values that are names of things whole, such as those
-	// of the cluster's Secrets: a setting set to one names it, it holds no
-	// secret (KARTAL_SETTINGS_SECRET=kartal-server-settings).
+	// of the cluster's Secrets: a setting about a secret set to one names
+	// it, it holds no secret (KARTAL_SETTINGS_SECRET=kartal-server-settings).
+	// A password is never taken for a name.
 	Name func(value string) bool
 	// Max is how many matches at most are returned (100 when zero).
 	Max int
@@ -550,7 +551,10 @@ func (f *finder) add(m Match, specific bool) {
 			return
 		}
 	}
-	if f.opt.Name != nil && f.opt.Name(m.value) {
+	// Only a setting about a secret names one (TLS_SECRET=shop-tls); a
+	// password the same as a Secret's name is a weak one
+	// (POSTGRES_PASSWORD=postgres beside the Secret postgres).
+	if f.opt.Name != nil && m.Rule == "secret" && f.opt.Name(m.value) {
 		return
 	}
 	if m.Masked == "" {
@@ -996,6 +1000,11 @@ func (f *finder) assignments() {
 	}
 }
 
+// credentialFields are up to three fields of a Keycloak credential with a
+// plain value ("temporary": false, "userLabel": "..."), 366 characters at
+// most each.
+const credentialFields = `(?:\s{0,100},\s{0,100}"[A-Za-z]{1,40}"\s{0,10}:\s{0,10}(?:true|false|null|-?\d{1,20}|"[^"\\]{0,100}")){0,3}`
+
 // Values whose name is in a field next to them, not before them.
 var (
 	// <add key="SmtpPassword" value="..."/> of web.config and app.config,
@@ -1013,11 +1022,22 @@ var (
 	yamlNamed = hinted(`(?m)^[ \t]{0,40}-?[ \t]{0,10}name:[ \t]{0,10}["']?([A-Za-z_][A-Za-z0-9_.\-]{0,100})["']?[ \t]{0,10}\r?\n[ \t]{0,40}value:[ \t]{0,10}([^\r\n]{1,300})\r?$`,
 		51, 5+10+1+101+1+10+2+40+6+10+4*300+1, "name:")
 	// "credentials": [{"type": "password", "value": "..."}]: a user's
-	// password in the open, in a Keycloak realm to import.
-	credentialAfter = hinted(`"type"\s{0,10}:\s{0,10}"password"\s{0,100},\s{0,100}"value"\s{0,10}:\s{0,10}"([^"\\]{1,256})"`,
-		6+21, 10+201+7+21+258, `"password"`)
-	credentialBefore = hinted(`"value"\s{0,10}:\s{0,10}"([^"\\]{1,256})"\s{0,100},\s{0,100}"type"\s{0,10}:\s{0,10}"password"`,
-		7+21+258+201+6+21, 10, `"password"`)
+	// password in the open, in a Keycloak realm to import. Up to three of
+	// the credential's other fields may stand between the two, as in a
+	// realm sorted by key ("type", "userLabel", "value").
+	credentialAfter = hinted(`"type"\s{0,10}:\s{0,10}"password"`+credentialFields+`\s{0,100},\s{0,100}"value"\s{0,10}:\s{0,10}"((?:[^"\\]|\\.){1,256})"`,
+		6+21, 10+3*366+201+7+21+514, `"password"`)
+	credentialBefore = hinted(`"value"\s{0,10}:\s{0,10}"((?:[^"\\]|\\.){1,256})"`+credentialFields+`\s{0,100},\s{0,100}"type"\s{0,10}:\s{0,10}"password"`,
+		7+21+514+3*366+201+6+21, 10, `"password"`)
+	// CREATE ROLE app LOGIN PASSWORD '...' (PostgreSQL), CREATE USER
+	// 'app'@'%' IDENTIFIED BY '...' (MySQL) of a database's init script:
+	// a password with no name and no = before it. A quote is doubled in
+	// it, or escaped by a backslash (MySQL).
+	sqlPassword = folded(`(?i)\b(?:create|alter)\s{1,10}(?:role|user|login)\b[^;]{0,200}?\b(?:password|identified(?:\s{1,10}with\s{1,10}[a-z0-9_]{1,64})?\s{1,10}by)\s{1,10}'((?:[^'\\\r\n]|''|\\[^\r\n]){1,256})'`,
+		1, 6+10+5+200+110+10+514, "create", "alter")
+	// \set app_password '...' of a psql script.
+	psqlSet = hinted(`(?m)^[ \t]{0,40}\\set[ \t]{1,10}([A-Za-z_][A-Za-z0-9_]{0,62})[ \t]{1,10}'((?:[^'\\\r\n]|''|\\[^\r\n]){1,256})'`,
+		41, 4+10+63+10+514, `\set`)
 )
 
 // namedValues finds the values whose names are in a field next to them.
@@ -1033,6 +1053,12 @@ func (f *finder) namedValues() []assigned {
 		for _, loc := range p.find(f) {
 			all = append(all, assigned{"password", f.text[loc[2]:loc[3]], loc[2], loc[3]})
 		}
+	}
+	for _, loc := range sqlPassword.find(f) {
+		all = append(all, assigned{"PASSWORD", f.text[loc[2]:loc[3]], loc[2], loc[3]})
+	}
+	for _, loc := range psqlSet.find(f) {
+		all = append(all, assigned{f.text[loc[2]:loc[3]], f.text[loc[4]:loc[5]], loc[4], loc[5]})
 	}
 	for _, loc := range xmlNamed.find(f) {
 		attrs := f.text[loc[2]:loc[3]]
@@ -1415,8 +1441,10 @@ func looksSecret(v string) bool {
 	return Entropy(v) >= 2.5
 }
 
-// passwordHash tells whether a value set as a password is a hash of one.
-var hashRE = regexp.MustCompile(`^(?:\$2[abxy]?\$\d{2}\$[./A-Za-z0-9]{53}|\$(?:1|5|6|argon2i|argon2id|argon2d|pbkdf2[-a-z0-9]*|scrypt)\$\S{8,}|\{S?SHA(?:256|512)?\}\S{8,}|[a-fA-F0-9]{32}|[a-fA-F0-9]{40}|[a-fA-F0-9]{64}|[a-fA-F0-9]{128})$`)
+// passwordHash tells whether a value set as a password is a hash of one:
+// crypt(3) and LDAP schemes, PostgreSQL's SCRAM-SHA-256 and md5 (as
+// pg_dumpall writes roles), MySQL's *<SHA-1 of SHA-1>, and bare hex digests.
+var hashRE = regexp.MustCompile(`^(?:\$2[abxy]?\$\d{2}\$[./A-Za-z0-9]{53}|\$(?:1|5|6|argon2i|argon2id|argon2d|pbkdf2[-a-z0-9]*|scrypt)\$\S{8,}|\{S?SHA(?:256|512)?\}\S{8,}|SCRAM-SHA-256\$\d{1,7}:[A-Za-z0-9+/=]{8,}\$[A-Za-z0-9+/=]{20,}:[A-Za-z0-9+/=]{20,}|md5[a-f0-9]{32}|\*[A-F0-9]{40}|[a-fA-F0-9]{32}|[a-fA-F0-9]{40}|[a-fA-F0-9]{64}|[a-fA-F0-9]{128})$`)
 
 func passwordHash(v string) bool { return hashRE.MatchString(v) }
 

@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -150,6 +151,58 @@ func TestTailerJoinsAndFollows(t *testing.T) {
 		t.Errorf("rotated: %q", got)
 	}
 	tl2.Close()
+}
+
+// A big file rotated before it was read through is read on a batch at a
+// time, as any other: one batch of all of it may be more than kartal-logs
+// takes, and dropped whole.
+func TestTailerDrainsARotatedFileInBatches(t *testing.T) {
+	dir := t.TempDir()
+	c := &clock{now: time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC)}
+	log := filepath.Join(dir, "app.log")
+	const n = 20000
+	var sb strings.Builder
+	for i := 0; i < n; i++ {
+		sb.WriteString("line " + strconv.Itoa(100000+i) + " " + strings.Repeat("x", 90) + "\n")
+	}
+	write(t, log, sb.String())
+	src := Source{Path: log, Format: formatPlain, Labels: map[string]string{"host": "h1"}}
+	tl := &Tailer{Find: func() []Source { return []Source{src} }, Now: c.Now, Loc: time.UTC}
+	defer tl.Close()
+	const max = 128 << 10
+	var got []string
+	read := func() int {
+		b := tl.Read(max)
+		if b.Bytes > 1<<20 {
+			t.Fatalf("a batch of %d lines, %d bytes", b.Lines, b.Bytes)
+		}
+		tl.Commit(b)
+		for _, st := range b.Streams {
+			for _, e := range st.Entries {
+				got = append(got, e.Text)
+			}
+		}
+		return b.Lines
+	}
+	read()
+	os.Rename(log, log+".1")
+	write(t, log, "first of the new\n")
+	for i := 0; i < 200; i++ {
+		if read() == 0 {
+			c.now = c.now.Add(settle + time.Second)
+			if read() == 0 {
+				break
+			}
+		}
+	}
+	if len(got) != n+1 || got[n] != "first of the new" {
+		t.Fatalf("%d lines, the last %q", len(got), got[len(got)-1])
+	}
+	for i, l := range got[:n] {
+		if !strings.HasPrefix(l, "line "+strconv.Itoa(100000+i)+" ") {
+			t.Fatalf("line %d: %.20q", i, l)
+		}
+	}
 }
 
 func TestTailerFilesOfAServer(t *testing.T) {

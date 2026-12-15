@@ -160,7 +160,46 @@ var secretRules = []secretRule{
 			{ID: "kartal-not-a-secret", Description: "a value no secret looks like",
 				Regex: envName + `[ \t]*[=:][ \t]*["']?(?:[0-9:.]+|` + semver + `|true|false|null|none|yes|no)["']?$`}},
 	},
+	{
+		ID: "kartal-keycloak-password", Category: SecretCategory, Severity: High,
+		Title: "User's password in a Keycloak realm",
+		Path:  `(?i)\.json$`, Keywords: []string{"password"},
+		// "credentials": [{"type": "password", "value": "…"}] of a realm
+		// Keycloak imports when it starts, other fields of the credential
+		// between the two too (a realm sorted by key).
+		Regex:           `"type"\s*:\s*"password"` + credentialFields + `\s*,\s*"value"\s*:\s*"(?P<secret>(?:[^"\\]|\\.){1,256})"`,
+		SecretGroupName: "secret",
+		AllowRules: []allowRule{thirdParty,
+			{ID: "kartal-stand-in", Description: "a value filled in later", Regex: `"value"\s*:\s*"` + standIn}},
+	},
+	{
+		ID: "kartal-keycloak-password-first", Category: SecretCategory, Severity: High,
+		Title: "User's password in a Keycloak realm",
+		Path:  `(?i)\.json$`, Keywords: []string{"password"},
+		// [{"value": "…", "type": "password"}]: the same with the value first.
+		Regex:           `"value"\s*:\s*"(?P<secret>(?:[^"\\]|\\.){1,256})"` + credentialFields + `\s*,\s*"type"\s*:\s*"password"`,
+		SecretGroupName: "secret",
+		AllowRules: []allowRule{thirdParty,
+			{ID: "kartal-stand-in", Description: "a value filled in later", Regex: `"value"\s*:\s*"` + standIn}},
+	},
+	{
+		ID: "kartal-sql-password", Category: SecretCategory, Severity: High,
+		Title: "Password in a database script",
+		Path:  `(?i)\.(?:sql|psql|sh)$`, Keywords: []string{"password", "identified"},
+		// CREATE ROLE app LOGIN PASSWORD '…' (PostgreSQL), CREATE USER
+		// 'app'@'%' IDENTIFIED BY '…' (MySQL), as an init script has them;
+		// a quote is doubled in the password, or escaped (MySQL).
+		Regex: `(?i)\b(?:create|alter)\s+(?:role|user|login)\b[^;]{0,200}?\b(?:password|identified(?:\s+with\s+[a-z0-9_]+)?\s+by)\s+` +
+			`'(?P<secret>(?:[^'\\\r\n]|''|\\[^\r\n]){1,256})'`,
+		SecretGroupName: "secret",
+		AllowRules: []allowRule{thirdParty,
+			{ID: "kartal-stand-in", Description: "a value filled in later", Regex: `(?i)(?:password|by)\s+'` + standIn}},
+	},
 }
+
+// credentialFields are up to three fields of a Keycloak credential with a
+// plain value ("temporary": false, "userLabel": "…").
+const credentialFields = `(?:\s*,\s*"[A-Za-z]{1,40}"\s*:\s*(?:true|false|null|-?\d{1,20}|"[^"\\]{0,100}")){0,3}`
 
 // semver is a version or a range of them, as a package.json or a
 // pubspec.yaml gives a dependency: ^2.0.1, ~1.4, 3.x, 1.0.0-rc.1.

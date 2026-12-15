@@ -695,6 +695,7 @@ const STRINGS = {
     'reg.tab.repos': 'Repositories', 'reg.tab.members': 'Members',
     'reg.tab.webhooks': 'Webhooks',
     'reg.hooks.hint': 'A webhook sends this project’s events to an address as they happen: to ArgoCD Image Updater, a CI, a chat. Its address, headers and secret are kept sealed.',
+    'reg.hooks.adminOnly': 'The registry’s admins add, change, test and delete them.',
     'reg.hooks.add': 'Add a webhook',
     'reg.hooks.none': 'No webhooks yet.',
     'reg.hooks.new': 'New webhook',
@@ -1630,6 +1631,7 @@ const STRINGS = {
     'reg.tab.repos': 'Repolar', 'reg.tab.members': 'Üyeler',
     'reg.tab.webhooks': 'Webhook’lar',
     'reg.hooks.hint': 'Webhook, bu projede olanları olur olmaz bir adrese gönderir: ArgoCD Image Updater’a, bir CI’a, bir sohbete. Adresi, başlıkları ve sırrı şifreli saklanır.',
+    'reg.hooks.adminOnly': 'Webhook’ları registry’nin admin’leri ekler, değiştirir, dener ve siler.',
     'reg.hooks.add': 'Webhook ekle',
     'reg.hooks.none': 'Henüz webhook yok.',
     'reg.hooks.new': 'Yeni webhook',
@@ -6060,15 +6062,18 @@ async function secUnaccept(x) {
   if (state.view === 'security') refresh();
 }
 
+// csvCell is a text as a cell of a CSV file. One that starts as a formula
+// would in a spreadsheet starts with an apostrophe instead.
+function csvCell(v) {
+  let s = v == null ? '' : String(v);
+  if (/^[=+\-@\t\r]/.test(s)) s = "'" + s;
+  return /[",\n\r;]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+}
+
 // secCSV downloads the findings the filters leave, all of them, as a table
-// to hand on: secrets only masked, as on the page. A cell that starts as a
-// formula would in a spreadsheet starts with an apostrophe instead.
+// to hand on: secrets only masked, as on the page.
 function secCSV(data, rows, accepted) {
-  const cell = v => {
-    let s = v == null ? '' : String(v);
-    if (/^[=+\-@\t\r]/.test(s)) s = "'" + s;
-    return /[",\n\r;]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
-  };
+  const cell = csvCell;
   const cols = ['severity', 'check', 'finding', 'namespace', 'object', 'container', 'key', 'masked', 'fingerprint', 'line', 'excerpt', 'detail',
     'system', 'windows', 'accepted', 'acceptedBy'];
   const lines = [cols.join(',')];
@@ -8628,8 +8633,8 @@ function exploreTable(list, format, letters = true) {
 function exploreCSV(list) {
   const last = ex.last;
   if (!last || !list.length) return;
-  const esc = v => (/[",\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v);
-  const lines = ['time,' + list.map(s => esc(s.name)).join(',')];
+  // The series' names are labels the pods chose; the values are numbers.
+  const lines = ['time,' + list.map(s => csvCell(s.name)).join(',')];
   const n = Math.round((last.to - last.from) / last.step) + 1;
   for (let i = 0; i < n; i++) {
     lines.push(new Date(last.from + i * last.step).toISOString() + ',' + list.map(s => (s.values[i] == null ? '' : String(s.values[i]))).join(','));

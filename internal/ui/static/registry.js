@@ -546,9 +546,11 @@ function webhooksTab(ui, data) {
       ui.toast(e.message, true);
     }
   };
+  // The project's admins see them; the registry's set and change them.
+  const admin = !!(data.info && data.info.admin);
   const head = ui.panel(null, h('div', { class: 'issue' },
-    h('div', { class: 'what' }, h('div', { class: 'detail' }, t('reg.hooks.hint'))),
-    h('div', { class: 'actions' }, button('+ ' + t('reg.hooks.add'), () => webhookDialog(ui, p, null), 'primary'))));
+    h('div', { class: 'what' }, h('div', { class: 'detail' }, t('reg.hooks.hint'), admin ? null : ' ' + t('reg.hooks.adminOnly'))),
+    admin ? h('div', { class: 'actions' }, button('+ ' + t('reg.hooks.add'), () => webhookDialog(ui, p, null), 'primary')) : null));
   if (!hooks.length) return [head, ui.emptyState(t('reg.hooks.none'))];
   const table = h('div', { class: 'table-wrap' }, h('table', null,
     h('thead', null, h('tr', null, [t('reg.col.name'), t('reg.hooks.address'), t('reg.hooks.format'), t('reg.hooks.events'), t('reg.hooks.last'), ''].map(x => h('th', null, x)))),
@@ -560,10 +562,10 @@ function webhooksTab(ui, data) {
       h('td', null, w.events.map(e => h('span', { class: 'label-chip' }, t('reg.hooks.ev.' + e)))),
       h('td', null, hookStatus(ui, w.last), w.failures > 1 ? h('div', { class: 'status-bad small-text' }, t('reg.hooks.failing', w.failures)) : null),
       h('td', null, h('div', { class: 'actions' },
-        button(t('reg.hooks.test'), () => test(w)),
+        admin ? button(t('reg.hooks.test'), () => test(w)) : null,
         button(t('reg.hooks.deliveries'), () => deliveriesDialog(ui, p, w)),
-        button(t('edit'), () => webhookDialog(ui, p, w)),
-        button(t('reg.hooks.delete'), () => remove(w), 'danger'))))))));
+        admin ? button(t('edit'), () => webhookDialog(ui, p, w)) : null,
+        admin ? button(t('reg.hooks.delete'), () => remove(w), 'danger') : null)))))));
   return [head, ui.panel(null, table)];
 }
 

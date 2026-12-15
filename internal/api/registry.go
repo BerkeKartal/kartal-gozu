@@ -810,11 +810,16 @@ func (s *Server) registryRules(w http.ResponseWriter, r *http.Request) {
 }
 
 // registryWebhooks are a project's webhooks: what they send where, a test
-// of one, and its last deliveries. They are the project's admins' (and the
-// registry's): an address and its headers reach into the network.
+// of one, and its last deliveries. The project's admins see them; only the
+// registry's set, change, test and delete them: a webhook posts from inside
+// the network to any address, and its deliveries show the start of what
+// the address answered.
 func (s *Server) registryWebhooks(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
 	if !s.mayIn(w, r, name, auth.Admin) {
+		return
+	}
+	if r.Method != http.MethodGet && !s.registryAdminOnly(w, r) {
 		return
 	}
 	var body any

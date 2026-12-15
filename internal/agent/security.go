@@ -73,22 +73,26 @@ func (e *Executor) securityScan(ctx context.Context) (string, error) {
 		}
 	}
 
+	// The Secrets' names, not their contents (metadata only), of every
+	// namespace before any is scanned: a variable set to one, or to
+	// namespace/name of one in a namespace scanned later, names it and holds
+	// no secret. An agent that may not list Secrets scans without them.
+	for _, ns := range names {
+		metas, err := kube.ListMeta(ctx, e.Kube, "/api/v1/namespaces/"+kube.Seg(ns)+"/secrets", 0)
+		if kube.IsForbidden(err) {
+			break
+		}
+		secretNames := make([]string, 0, len(metas))
+		for _, m := range metas {
+			secretNames = append(secretNames, m.Name)
+		}
+		s.SecretNames(ns, secretNames)
+	}
+
 	pods := map[string]int{}
-	cronJobsSkipped, configMapsSkipped, secretNamesRefused := false, false, false
+	cronJobsSkipped, configMapsSkipped := false, false
 	for _, ns := range names {
 		base := "/namespaces/" + kube.Seg(ns)
-		// The Secrets' names, not their contents (metadata only): a
-		// variable set to one names it and holds no secret. An agent that
-		// may not list Secrets scans without them.
-		if !secretNamesRefused {
-			metas, err := kube.ListMeta(ctx, e.Kube, "/api/v1"+base+"/secrets", 0)
-			secretNamesRefused = kube.IsForbidden(err)
-			secretNames := make([]string, 0, len(metas))
-			for _, m := range metas {
-				secretNames = append(secretNames, m.Name)
-			}
-			s.SecretNames(ns, secretNames)
-		}
 		ps, err := kube.ListAll[posture.Pod](ctx, e.Kube, "/api/v1"+base+"/pods", nil)
 		if err != nil {
 			return "", fmt.Errorf("pods of %s: %w", ns, err)

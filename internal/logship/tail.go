@@ -223,8 +223,12 @@ func (t *Tailer) readFile(fw *follow, b *Batch, max int, now time.Time) {
 		cur, _ := fw.f.Stat()
 		switch {
 		case cur != nil && !os.SameFile(cur, fi):
-			// Rotated: read the old file to its end, then the new one.
-			t.drain(fw, b, now)
+			// Rotated: read the old file to its end, a batch at a time as
+			// any other (one of all of it may be more than kartal-logs
+			// takes), then the new one.
+			if !t.drain(fw, b, max, now) {
+				return
+			}
 			if f, err := openShared(fw.src.Path); err == nil {
 				fw.f.Close()
 				fw.f, fw.id, fw.off, fw.rest = f, fileID(fi), 0, nil
@@ -247,15 +251,21 @@ func (t *Tailer) readFile(fw *follow, b *Batch, max int, now time.Time) {
 	}
 }
 
-// drain reads an old file to its end.
-func (t *Tailer) drain(fw *follow, b *Batch, now time.Time) {
-	for t.readSome(fw, b, now) > 0 {
+// drain reads on an old file, as much as the batch takes; it tells
+// whether the file was read to its end, and all of it handled.
+func (t *Tailer) drain(fw *follow, b *Batch, max int, now time.Time) bool {
+	for b.Bytes < max {
+		if t.readSome(fw, b, now) > 0 {
+			continue
+		}
+		if len(fw.rest) > 0 {
+			t.line(fw, fw.rest, fw.off-int64(len(fw.rest)), b, now)
+			fw.rest = nil
+		}
+		t.flushPending(fw, b)
+		return true
 	}
-	if len(fw.rest) > 0 {
-		t.line(fw, fw.rest, fw.off-int64(len(fw.rest)), b, now)
-		fw.rest = nil
-	}
-	t.flushPending(fw, b)
+	return false
 }
 
 // readSome reads one chunk of a file and handles its whole lines.

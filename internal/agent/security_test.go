@@ -420,12 +420,21 @@ func TestSecurityScanSecretNames(t *testing.T) {
 		return false
 	}
 	api := securityCluster()
-	if rep := securityScan(t, api, &Executor{AllowSecurity: true}); named(rep) {
+	// Set to namespace/name of a Secret of a namespace scanned later.
+	kubeLists(api.lists).add("/api/v1", "configmaps", "empty", `{"metadata": {"name": "registry", "namespace": "empty"},
+		"data": {"REGISTRY_SECRET": "shop/web-settings"}}`)
+	rep := securityScan(t, api, &Executor{AllowSecurity: true})
+	if named(rep) {
 		t.Error("SETTINGS_SECRET=web-settings taken for a secret")
+	}
+	for _, f := range rep.Findings {
+		if strings.Contains(f.Key, "REGISTRY_SECRET") {
+			t.Errorf("REGISTRY_SECRET=shop/web-settings taken for a secret: %+v", f)
+		}
 	}
 	api = securityCluster()
 	api.forbid = func(p string) bool { return strings.HasSuffix(p, "/secrets") }
-	rep := securityScan(t, api, &Executor{AllowSecurity: true})
+	rep = securityScan(t, api, &Executor{AllowSecurity: true})
 	if !named(rep) {
 		t.Error("without the Secrets' names, SETTINGS_SECRET is no finding")
 	}

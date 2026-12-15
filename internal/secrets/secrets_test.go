@@ -446,6 +446,52 @@ func TestReferences(t *testing.T) {
 	if ms := Find(text, Options{Context: Config}); len(ms) != 2 {
 		t.Errorf("without names: %+v", ms)
 	}
+	// A password the same as a Secret's name is a weak one, not a name.
+	name = func(v string) bool { return v == "postgres" || v == "shop-tls" }
+	for _, s := range []string{"POSTGRES_PASSWORD=postgres\n", "auth:\n  password: postgres\n"} {
+		if ms := Find(s, Options{Context: Config, Name: name}); len(ms) != 1 || ms[0].Rule != "password" {
+			t.Errorf("%q: %+v", s, ms)
+		}
+	}
+	for _, s := range []string{"TLS_SECRET=shop-tls\n", "existingSecret: postgres\n"} {
+		if ms := Find(s, Options{Context: Config, Name: name}); len(ms) != 0 {
+			t.Errorf("%q: %+v", s, ms)
+		}
+	}
+}
+
+func TestSQLPasswords(t *testing.T) {
+	pw := "Hq7Lm3" + "Np9Rt2"
+	for _, s := range []string{
+		"CREATE ROLE app LOGIN PASSWORD '" + pw + "';\n",
+		"create user app with encrypted password '" + pw + "';\n",
+		"ALTER ROLE app\n  WITH LOGIN\n  PASSWORD '" + pw + "';\n",
+		"CREATE USER 'app'@'%' IDENTIFIED BY '" + pw + "';\n",
+		"ALTER USER 'app'@'%' IDENTIFIED WITH mysql_native_password BY '" + pw + "';\n",
+		"CREATE USER 'app'@'%' IDENTIFIED BY 'Hq7\\'Lm3" + "Np9Rt2';\n",
+		"\\set app_password '" + pw + "'\nCREATE ROLE app LOGIN PASSWORD :'app_password';\n",
+	} {
+		ms := Find(s, Options{Context: Config})
+		if len(ms) != 1 || ms[0].Rule != "password" {
+			t.Errorf("%q: %+v", s, ms)
+		}
+	}
+	for _, s := range []string{
+		"CREATE ROLE app LOGIN PASSWORD '${APP_PASSWORD}';\n",
+		"CREATE ROLE app LOGIN PASSWORD :'app_password';\n",
+		"ALTER ROLE app PASSWORD NULL;\n",
+		"\\set schema 'shop'\n",
+		"echo \"Type the password 'twice'\"\n",
+	} {
+		if ms := Find(s, Options{Context: Config}); len(ms) != 0 {
+			t.Errorf("%q: %+v", s, ms)
+		}
+	}
+	// SCRAM and md5 hashes are hashes.
+	ms := Find("ALTER ROLE app PASSWORD 'SCRAM-SHA-256$4096:c2FsdHNhbHQ=$"+"a2V5a2V5a2V5a2V5a2V5a2V5a2V5a2V5a2V5a2V5a2U=:"+"c2Vyc2Vyc2Vyc2Vyc2Vyc2Vyc2Vyc2Vyc2Vyc2Vyc2U=';\n", Options{Context: Config})
+	if len(ms) != 1 || ms[0].Rule != "password-hash" {
+		t.Errorf("hash: %+v", ms)
+	}
 }
 
 func TestKeycloakCredentials(t *testing.T) {
@@ -455,6 +501,9 @@ func TestKeycloakCredentials(t *testing.T) {
                 "value": "Hq7Lm3` + `Np9Rt2",
                 "type": "password"}]},
   {"username": "cem", "credentials": [{"type": "password", "value": "${CEM_PASSWORD}"}]},
+  {"username": "eda", "credentials": [{"type": "password", "value": "Kd8\"Pq2` + `Wz5Xr7"}]},
+  {"username": "fay", "credentials": [{"temporary": false, "type": "password", "userLabel": "My password", "value": "Zt4Wq` + `8Mn2Kp6"}]},
+  {"username": "gul", "credentials": [{"value": "Rb5Yc` + `7Vn3Ld", "temporary": true, "type": "password"}]},
   {"username": "dan", "credentials": [{"type": "otp", "value": "Kd8Pq2` + `Wz5Xr7"}]}
 ]}`
 	var ms []Match
@@ -463,8 +512,15 @@ func TestKeycloakCredentials(t *testing.T) {
 			ms = append(ms, m)
 		}
 	}
-	if len(ms) != 2 || ms[0].Rule != "password" || ms[0].Line != 2 || ms[1].Line != 4 {
-		t.Errorf("%+v", ms)
+	var lines []int
+	for _, m := range ms {
+		if m.Rule != "password" {
+			t.Errorf("%+v", m)
+		}
+		lines = append(lines, m.Line)
+	}
+	if fmt.Sprint(lines) != "[2 4 7 8 9]" {
+		t.Errorf("lines %v: %+v", lines, ms)
 	}
 	if ms := Find(realm, Options{Context: Code}); len(ms) != 0 {
 		t.Errorf("code: %+v", ms)

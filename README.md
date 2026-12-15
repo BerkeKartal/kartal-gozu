@@ -1176,11 +1176,15 @@ their pods, to which Linux's settings do not apply. It checks:
   variables (in an option of a `JAVA_OPTS` too), command lines and
   ConfigMaps, whole files included (an `appsettings.json` with a connection
   string, a `.env`, a private key, the users' passwords of a Keycloak realm
-  to import). A value that names a Secret of the
+  to import, a database script's `CREATE ROLE … PASSWORD '…'`,
+  `IDENTIFIED BY '…'` or psql `\set`). A setting that names a Secret of the
   cluster (`KARTAL_SETTINGS_SECRET=kartal-server-settings`, when the agent
-  may list Secrets, whose names alone it reads) or where to get one from
-  (Argo CD Image Updater's `pullsecret:`, `env:` and `ext:`) is none, and
-  so is a variable of psql (`PASSWORD :'app_password'` of an init script).
+  may list Secrets, whose names alone it reads; by its name in the same
+  namespace, or by `namespace/name` in any) or where
+  to get one from (Argo CD Image Updater's `pullsecret:`, `env:` and
+  `ext:`) is none, and so is a variable of psql (`PASSWORD :'app_password'`
+  of an init script); a password the same as a Secret's name
+  (`POSTGRES_PASSWORD=postgres`) is still one, and a weak one.
 - **What is reachable from outside:** NodePort and LoadBalancer Services
   (and whether a load balancer admits only some addresses), Services with
   `externalIPs`, Ingress hosts without TLS, namespaces without a
@@ -1423,7 +1427,9 @@ users, passwords, directory and roles the rest has.
   above all: a connection string's `Password=`, an `appsettings.json`'s
   `"SmtpPassword"` or `"ClientSecret"`, a `web.config`'s `appSettings` and
   `machineKey`, a `.env`, an `application.properties` or a YAML file's
-  `password:`. Values filled in later (`${X}`, `#{X}#`, `__X__`,
+  `password:`, the users' passwords of a Keycloak realm to import and a
+  database script's `CREATE ROLE … PASSWORD '…'` or `IDENTIFIED BY '…'`.
+  Values filled in later (`${X}`, `#{X}#`, `__X__`,
   `%X%`), settings about a secret rather than holding one (`token-uri`,
   `password-encoder`, `secretName`), versions of packages, the keys Next.js
   makes for its preview mode, the system's `nsswitch.conf` and the files
@@ -1558,9 +1564,9 @@ many images is read once.
 
 ### Webhooks
 
-A project's admins (and the registry's) give it webhooks, on its
-**Webhooks** tab: each sends the project's events to an address as they
-happen, in the format of what takes them.
+The registry's admins give a project webhooks, on its **Webhooks** tab,
+which the project's admins see too: each sends the project's events to
+an address as they happen, in the format of what takes them.
 
 | Format | For |
 |---|---|
@@ -1587,7 +1593,9 @@ that ended; not a dry run). Patterns of repositories (within the project:
   the key of the sources' passwords; the UI shows the address without its
   secrets (`https://hooks.slack.com/services/…`), and an error names only
   its host. A webhook reaches whatever the registry reaches, the cluster's
-  services too, which is why only admins set them.
+  services too, and its deliveries show the start of what the address
+  answered, which is why only the registry's admins set, change, test and
+  delete them; a project's admins see them and their deliveries.
 - **Deliveries** are retried while the address is down or answers 5xx, 408
   or 429: 4 tries, over about 6 minutes; an address that refuses one (4xx)
   is not tried again, and no redirect is followed. A webhook's last 50

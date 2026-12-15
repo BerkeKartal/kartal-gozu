@@ -309,6 +309,42 @@ func TestSystemFiles(t *testing.T) {
 
 // A dependency's version is no secret, and neither are the keys Next.js
 // makes for its preview mode; a secret next to them still is.
+func TestDatabaseAndRealmFiles(t *testing.T) {
+	pw, pw2, pw3, client := "Sql"+"Pa55w0rd!x", "Zt4Wq"+"8Mn2Kp6", "Rb5Yc"+"7Vn3Ld", "cl1ent-"+"S3cretValue"
+	realm := `{"realm": "shop", "clients": [{"clientId": "api", "secret": "` + client + `"}],
+  "users": [
+    {"username": "ann", "credentials": [
+        {
+          "type": "password",
+          "value": "` + pw + `",
+          "temporary": false
+        }]},
+    {"username": "bob", "credentials": [{"type": "password", "value": "${BOB_PASSWORD}"}]},
+    {"username": "cem", "credentials": [{"temporary": false, "type": "password", "userLabel": "My password", "value": "` + pw2 + `"}]},
+    {"username": "dan", "credentials": [{"value": "` + pw3 + `", "temporary": true, "type": "password"}]},
+    {"username": "eda", "credentials": [{"value": "${EDA_PASSWORD}", "type": "password"}]}]}`
+	for _, c := range []struct {
+		path, content string
+		want          []string
+	}{
+		{"opt/keycloak/data/import/shop-realm.json", realm,
+			[]string{"json-secret=" + client, "keycloak-password-first=" + pw3, "keycloak-password=" + pw, "keycloak-password=" + pw2}},
+		{"docker-entrypoint-initdb.d/10-roles.sql", "CREATE ROLE app LOGIN PASSWORD '" + pw + "';\nCREATE ROLE ro LOGIN PASSWORD '${RO_PASSWORD}';\n",
+			[]string{"sql-password=" + pw}},
+		{"docker-entrypoint-initdb.d/20-users.sh", "mysql <<'SQL'\nCREATE USER 'app'@'%'\n  IDENTIFIED WITH mysql_native_password BY '" + pw + "';\nSQL\n",
+			[]string{"sql-password=" + pw}},
+		{"docker-entrypoint-initdb.d/21-users.sql", "CREATE USER 'ro'@'%' IDENTIFIED BY 'Ro\\'" + pw2 + "';\n",
+			[]string{"sql-password=Ro\\'" + pw2}},
+		// psql's variables: the password comes from the environment.
+		{"docker-entrypoint-initdb.d/30-psql.sh", "psql -v app_password=\"$APP_PASSWORD\" <<'SQL'\nCREATE ROLE app LOGIN PASSWORD :'app_password';\nSQL\n", nil},
+		{"usr/lib/node_modules/pg/test/setup.sql", "CREATE USER test PASSWORD '" + pw + "';\n", nil},
+	} {
+		if got := findAll(t, c.path, c.content); strings.Join(got, " ") != strings.Join(c.want, " ") {
+			t.Errorf("%s:\n got %q\nwant %q", c.path, got, c.want)
+		}
+	}
+}
+
 func TestFrameworkFiles(t *testing.T) {
 	pw := "Sql" + "Pa55w0rd!x"
 	pkg := `{"dependencies": {"otp-password-input": "^2.0.1", "react-otp-password": "~1.4", "password-validator": "5.3.0",
