@@ -664,7 +664,10 @@ default), kept in the server's memory; signing out ends it at once. Tokens
 from `KARTAL_USERS` keep working next to directory sign-in, for scripts. Five
 failed attempts for a name within 15 minutes, or 30 within a minute in all,
 make the server turn further attempts away for a while; every attempt is in
-the audit log. A restart of the server ends every session.
+the audit log. The image registry's robot accounts, and a session's token
+given to it as the password, are not limited: their secrets are random and
+too long to guess, and someone guessing passwords cannot so stop CI's pushes
+and the nodes' pulls. A restart of the server ends every session.
 
 What a role allows is still limited by what each cluster's agent allows: a
 button the agent would refuse is shown disabled.

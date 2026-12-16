@@ -97,10 +97,31 @@ func (s *Server) registrySecret(r *http.Request) bool {
 // (of KARTAL_USERS, the admin token, or a session) given as the password,
 // or a name and password, as the UI's sign-in takes them. The status says
 // why not: 401 for wrong credentials, 429 for too many, other for trouble.
+//
+// A robot's secret and a session's token are 256 random bits, which no one
+// guesses: they are checked before the limits on wrong passwords, and a
+// wrong one is not counted. Someone guessing people's passwords, who keeps
+// the whole server's limit full, would otherwise stop CI's pushes and the
+// nodes' pulls of private images along with the people's sign-ins.
 func (s *Server) registryUser(ctx context.Context, username, password string) (auth.User, int) {
 	username = strings.TrimSpace(username)
 	if password == "" {
 		return auth.User{}, http.StatusUnauthorized
+	}
+	if strings.HasPrefix(username, accounts.RobotPrefix) {
+		if s.cfg.Accounts == nil {
+			return auth.User{}, http.StatusUnauthorized
+		}
+		u, ok := s.cfg.Accounts.CheckRobot(username, password)
+		if !ok {
+			return auth.User{}, http.StatusUnauthorized
+		}
+		return u, http.StatusOK
+	}
+	if s.sessions != nil && strings.HasPrefix(password, "kgs_") {
+		if u, ok := s.sessions.Lookup(password); ok && (strings.EqualFold(username, u.Name) || username == "token") {
+			return u, http.StatusOK
+		}
 	}
 	name := accountKey(username)
 	now := s.now()
@@ -111,20 +132,10 @@ func (s *Server) registryUser(ctx context.Context, username, password string) (a
 		s.throttle.failed(name, now)
 		return auth.User{}, http.StatusUnauthorized
 	}
-	if strings.HasPrefix(username, accounts.RobotPrefix) {
-		if s.cfg.Accounts == nil {
-			return fail()
-		}
-		u, ok := s.cfg.Accounts.CheckRobot(username, password)
-		if !ok {
-			return fail()
-		}
-		s.throttle.succeeded(name)
-		return u, http.StatusOK
-	}
-	// A token as the password. An open server (no users at all) lets anyone
-	// in as an admin, which must not reach the registry.
-	if !s.users.Open() || (s.sessions != nil && strings.HasPrefix(password, "kgs_")) {
+	// A token of KARTAL_USERS, or the admin token, as the password: people
+	// choose these, so they count as passwords. An open server (no users at
+	// all) lets anyone in as an admin, which must not reach the registry.
+	if !s.users.Open() {
 		if u, ok := s.lookup(password); ok && (strings.EqualFold(username, u.Name) || username == "token") {
 			s.throttle.succeeded(name)
 			return u, http.StatusOK

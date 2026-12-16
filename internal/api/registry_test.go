@@ -258,6 +258,72 @@ func TestRegistryThroughTheServer(t *testing.T) {
 	}
 }
 
+// Someone guessing people's passwords fills the server's limit on wrong
+// ones. Robots and sessions, whose secrets no one guesses, still sign in to
+// the registry, and their wrong secrets fill no limit.
+func TestRegistrySignInWhileGuessing(t *testing.T) {
+	e := newRegEnv(t)
+	if code, b := e.call("POST", "/api/v1/registry/projects", bossTok, `{"name":"team-a"}`); code != 201 {
+		t.Fatalf("make a project: %d %s", code, b)
+	}
+	code, b := e.call("POST", "/api/v1/registry/robots", bossTok, `{"name":"ci","grants":["operator@registry:team-a"]}`)
+	var made struct {
+		Secret string `json:"secret"`
+	}
+	if json.Unmarshal(b, &made); code != 201 || made.Secret == "" {
+		t.Fatalf("make a robot: %d %s", code, b)
+	}
+	password := "sifre-" + "ayse-2026"
+	signIn := `{"username":"ayse","password":"` + password + `"}`
+	if code, b := e.call("POST", "/api/v1/users", bossTok, `{"name":"ayse","grants":["operator@registry:team-a"],"password":"`+password+`"}`); code != 201 {
+		t.Fatalf("add ayse: %d %s", code, b)
+	}
+	code, b = e.call("POST", "/api/v1/login", "", signIn)
+	var session struct {
+		Token string `json:"token"`
+	}
+	if json.Unmarshal(b, &session); code != 200 || session.Token == "" {
+		t.Fatalf("ayse signs in: %d %s", code, b)
+	}
+
+	// Wrong robot secrets, more than every limit, lock no one out.
+	for i := 0; i < allFailures+nameFailures; i++ {
+		if _, code := e.token("robot$ci", "kgr_"+strconv.Itoa(i), "repository:team-a/web:pull"); code != 401 {
+			t.Errorf("wrong robot secret %d: %d", i+1, code)
+			break
+		}
+	}
+	if code, b := e.call("POST", "/api/v1/login", "", signIn); code != 200 {
+		t.Fatalf("ayse signs in after wrong robot secrets: %d %s", code, b)
+	}
+
+	// Someone guesses the passwords of many names, the robot's among them.
+	now := time.Now()
+	for i := 0; i < allFailures; i++ {
+		e.srv.throttle.failed(accountKey("guess-"+strconv.Itoa(i)), now)
+	}
+	for i := 0; i < nameFailures; i++ {
+		e.srv.throttle.failed(accountKey("robot$ci"), now)
+	}
+	if code, _ := e.call("POST", "/api/v1/login", "", signIn); code != 429 {
+		t.Errorf("a password while the limit is full: %d", code)
+	}
+	if _, code := e.token("ayse", password, "repository:team-a/web:pull"); code == 200 {
+		t.Error("a password signed in to the registry while the limit is full")
+	}
+	for _, c := range []struct{ user, secret string }{{"robot$ci", made.Secret}, {"ayse", session.Token}, {"token", session.Token}} {
+		if tok, code := e.token(c.user, c.secret, "repository:team-a/web:pull,push"); code != 200 || tok == "" {
+			t.Errorf("%s while the limit is full: %d", c.user, code)
+		}
+	}
+	if _, code := e.token("robot$ci", "kgr_wrong", "repository:team-a/web:pull"); code != 401 {
+		t.Errorf("a wrong robot secret while the limit is full: %d", code)
+	}
+	if _, code := e.token("someone", session.Token, "repository:team-a/web:pull"); code == 200 {
+		t.Error("a session's token signed in under another name")
+	}
+}
+
 // A project's admins set its immutable tags; its quota is the registry's
 // admins' to give.
 func TestRegistryProjectRules(t *testing.T) {
