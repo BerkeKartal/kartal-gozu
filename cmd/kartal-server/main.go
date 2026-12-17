@@ -24,6 +24,7 @@ import (
 	"github.com/BerkeKartal/kartal-gozu/internal/alert"
 	"github.com/BerkeKartal/kartal-gozu/internal/api"
 	"github.com/BerkeKartal/kartal-gozu/internal/appmetrics"
+	"github.com/BerkeKartal/kartal-gozu/internal/apptarget"
 	"github.com/BerkeKartal/kartal-gozu/internal/auth"
 	"github.com/BerkeKartal/kartal-gozu/internal/collect"
 	"github.com/BerkeKartal/kartal-gozu/internal/config"
@@ -271,6 +272,7 @@ func run(log *slog.Logger) error {
 		Suppressions:      suppressions,
 		SecurityScanEvery: securityEvery,
 		SecurityAlert:     securityAlert,
+		AppTargets:        apptarget.New(keeper),
 		LogRules:          logRules,
 		SessionTTL:        sessionTTL,
 		Version:           version,

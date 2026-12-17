@@ -21,17 +21,17 @@ const TOKEN_KEY = 'kartal.token';
 const VIEWS = ['overview', 'pods', 'deployments', 'statefulsets', 'daemonsets', 'jobs', 'cronjobs', 'workloads',
   'netmap', 'services', 'ingresses', 'configmaps', 'secrets', 'certificates', 'volumeclaims', 'helm', 'nodes', 'namespaces', 'events',
   'alerts', 'appmetrics', 'explore', 'dashboards', 'uptime', 'changes', 'releases', 'audit', 'users', 'resources',
-  'placement', 'netcheck', 'security', 'sizing', 'probes', 'rollouts', 'updates', ...REGISTRY_VIEWS, ...LOG_VIEWS, 'groups', 'access', 'sessions', 'adminlog'];
+  'placement', 'netcheck', 'security', 'appscan', 'sizing', 'probes', 'rollouts', 'updates', ...REGISTRY_VIEWS, ...LOG_VIEWS, 'groups', 'access', 'sessions', 'adminlog'];
 // Views that are not about one namespace.
 const CLUSTER_SCOPED = new Set(['nodes', 'namespaces', 'alerts', 'uptime', 'releases', 'audit', 'explore', 'dashboards', 'users',
-  'placement', 'netcheck', 'security', 'updates', ...REGISTRY_VIEWS, ...LOG_VIEWS, 'groups', 'access', 'sessions', 'adminlog']);
+  'placement', 'netcheck', 'security', 'appscan', 'updates', ...REGISTRY_VIEWS, ...LOG_VIEWS, 'groups', 'access', 'sessions', 'adminlog']);
 // Views that show every cluster at once.
 const ALL_CLUSTERS = new Set(['alerts', 'releases', 'audit', 'explore', 'dashboards', 'updates']);
 // Views of the server itself: the addresses it checks, its users.
 const SERVER_VIEWS = new Set(['uptime', 'users']);
 // Views whose data the agent fetches live, or that are large and change
 // seldom (a security scan's report); they reload on demand only.
-const LIVE_VIEWS = new Set(['resources', 'helm', 'explore', 'dashboards', 'netcheck', 'security', ...LOG_VIEWS]);
+const LIVE_VIEWS = new Set(['resources', 'helm', 'explore', 'dashboards', 'netcheck', 'security', 'appscan', ...LOG_VIEWS]);
 const WORKLOAD_KINDS = new Set(['Deployment', 'StatefulSet', 'DaemonSet']);
 const KIND_VIEW = {
   Pod: 'pods', Deployment: 'deployments', StatefulSet: 'statefulsets', DaemonSet: 'daemonsets',
@@ -89,7 +89,7 @@ const NAV = [
   { group: 'grpConfig', items: ['configmaps', 'secrets', 'certificates'] },
   { group: 'grpStorage', items: ['volumeclaims'] },
   { group: 'grpApps', items: ['helm', 'releases', 'rollouts', 'sizing', 'probes'] },
-  { group: 'grpCluster', items: ['nodes', 'namespaces', 'events', 'placement', 'netcheck', 'security'] },
+  { group: 'grpCluster', items: ['nodes', 'namespaces', 'events', 'placement', 'netcheck', 'security', 'appscan'] },
   { group: 'grpOps', items: ['changes', 'audit', 'updates'] },
   { items: ['resources'] },
   { items: ['dashboards', 'explore', 'appmetrics', 'alerts', 'uptime'] },
@@ -302,6 +302,173 @@ const STRINGS = {
     'secHelp.anonymous-access': 'This role is given to users who have not signed in: anyone who reaches the API server has it. Remove the binding.',
     'secHelp.cluster-admin': 'cluster-admin may do anything in every namespace. Give people and service accounts roles that fit what they do.',
     'secHelp.powerful-workload': 'The pods of this workload hold the token of a service account that can do much: whoever takes one of its containers over can do as much. Give the account a smaller role, or set automountServiceAccountToken: false if it does not call the API.',
+    appscan: 'App scan',
+    appHint: 'Looks at an app as a browser would: its headers, cookies and certificate, files left in the open, secrets and personal data in its pages, and, with users’ tokens, what it answers without signing in. Through the cluster’s agent, a few requests a second.',
+    appOff: 'This cluster’s agent does not scan apps: set KARTAL_APP_SCAN=true on it to allow it.',
+    appAdd: 'Add an app', appNewTitle: 'Add an app to scan', appEditTitle: 'Change the app', appSave: 'Save',
+    appSaved: 'Saved.', appRemoved: 'Removed.', appRemove: 'Remove', appRemoveTitle: 'Remove the app',
+    appRemoveConfirm: 'Its findings and its users’ tokens are forgotten.',
+    appStarted: 'The scan started: it may take some minutes.', appScanBtn: 'Scan', appEditBtn: 'Change',
+    appNone: 'No apps yet: add one to scan it.',
+    'app.col.name': 'App', 'app.col.where': 'Address', 'app.col.users': 'Users', 'app.col.last': 'Last scan', 'app.col.found': 'Found',
+    appAnyone: 'only anyone', appNoToken: 'no token', appActiveBadge: 'active', appEvery: 'every {0}', appManual: 'by hand',
+    appRunning: 'scanning', appNever: 'Not scanned yet.', appClean: 'nothing found',
+    appKind: 'Reached as', 'appKind.service': 'Service', 'appKind.pod': 'Pod', 'appKind.url': 'Address (URL)',
+    appName: 'Name', appNameHelp: 'Letters, digits, . _ -', appURL: 'Address', appNamespace: 'Namespace',
+    'appObject.service': 'Service', 'appObject.pod': 'Pod', appPort: 'Port', appHTTPS: 'It speaks HTTPS',
+    appPaths: 'Paths to start from', appPathsHelp: 'One a line; the scan also follows links, robots.txt, sitemap.xml and OpenAPI documents.',
+    appExclude: 'Paths not to touch', appExcludeHelp: 'One a line; addresses with words such as logout or delete are never asked for.',
+    appUsers: 'Users', appUsersHelp: 'Up to 5 users and the header their token goes in (Authorization: Bearer …, or Cookie: session=…). Use test users: the scan asks for what they may see. Tokens are kept on the server and never shown again.',
+    appUserName: 'User', appHeader: 'Header', appToken: 'Token', appKeep: 'kept; leave empty', appAddUser: 'Add a user',
+    appActive: 'Active checks',
+    appActiveHelp: 'Also sends harmless test values to the app: a changed or unsigned token, a made-up tag, a quote, an outside address to redirect to, the token in the address (which the app may log). Only for apps you are allowed to test this way.',
+    appMaxRequests: 'Most requests', appPerSecond: 'Requests a second', appEveryHours: 'Every (hours)', appEveryHelp: '0: only by hand',
+    appFindingsOf: 'Findings of {0}', appScanning: 'Being scanned, since {0} ago{1}.',
+    appLooked: '{0} requests, {1} addresses, in {2}.', appNothing: 'The scan found nothing.',
+    appWhole: 'the whole app', appCount: 'and {0} addresses like it', appAs: 'as {0}',
+    appScopePath: 'at {0} of this app', appScopeApp: 'all of {0}’s of this check', appScopeAll: 'everywhere, in every app of the cluster',
+    'appCheck.app-no-https': 'Served over plain HTTP',
+    'appCheck.app-http-not-redirected': 'Plain HTTP not sent on to HTTPS',
+    'appCheck.app-no-hsts': 'No Strict-Transport-Security header',
+    'appCheck.app-hsts-short': 'Strict-Transport-Security for less than 180 days',
+    'appCheck.app-cert-expired': 'Certificate expired',
+    'appCheck.app-cert-expiring': 'Certificate expires soon',
+    'appCheck.app-cert-untrusted': 'Certificate not trusted',
+    'appCheck.app-cert-name': 'Certificate for another name',
+    'appCheck.app-old-tls': 'Accepts TLS 1.0 or 1.1',
+    'appCheck.app-no-csp': 'No Content-Security-Policy',
+    'appCheck.app-csp-unsafe': 'Content-Security-Policy allows inline scripts',
+    'appCheck.app-no-nosniff': 'No X-Content-Type-Options: nosniff',
+    'appCheck.app-clickjacking': 'Other sites may frame its pages',
+    'appCheck.app-cookie-httponly': 'Session cookie readable by scripts',
+    'appCheck.app-cookie-secure': 'Session cookie also sent over plain HTTP',
+    'appCheck.app-cookie-samesite': 'Session cookie without SameSite',
+    'appCheck.app-cors-credentials': 'Any site may read its answers as the signed-in user',
+    'appCheck.app-cors-reflects': 'Answers any site\'s cross-origin requests',
+    'appCheck.app-version': 'Software version told',
+    'appCheck.app-error-details': 'Error details shown',
+    'appCheck.app-dir-listing': 'Directory listing',
+    'appCheck.app-source-map': 'Source maps published',
+    'appCheck.app-secret': 'Secret in an answer',
+    'appCheck.app-personal-data': 'Personal data shown to anyone',
+    'appCheck.app-password-over-http': 'Password form over plain HTTP',
+    'appCheck.app-api-description': 'API description published',
+    'appCheck.app-env-file': '.env file published',
+    'appCheck.app-git': 'Git repository published',
+    'appCheck.app-config-file': 'Configuration file published',
+    'appCheck.app-backup': 'Backup or database dump published',
+    'appCheck.app-credentials-file': 'Credentials file published',
+    'appCheck.app-actuator': 'Spring Boot Actuator open',
+    'appCheck.app-actuator-env': 'Actuator shows the environment and settings',
+    'appCheck.app-heapdump': 'Memory dump can be downloaded',
+    'appCheck.app-http-trace': 'Recent requests shown, with their headers',
+    'appCheck.app-debug-page': 'Debug or status page open',
+    'appCheck.app-error-log': 'Error log open',
+    'appCheck.app-graphql-introspection': 'GraphQL schema open to anyone',
+    'appCheck.app-metrics-open': 'Metrics open to anyone',
+    'appCheck.app-admin-console': 'Admin console or database open',
+    'appCheck.app-ds-store': '.DS_Store published',
+    'appCheck.app-no-auth': 'Answers without signing in what needs it',
+    'appCheck.app-jwt-none': 'Token not signed (alg none)',
+    'appCheck.app-jwt-no-expiry': 'Token never expires',
+    'appCheck.app-jwt-long': 'Token valid for more than a day',
+    'appCheck.app-jwt-secret-claim': 'Secret inside the token',
+    'appCheck.app-jwt-signature-unchecked': 'Token with a changed signature accepted',
+    'appCheck.app-jwt-alg-none-accepted': 'Unsigned token accepted',
+    'appCheck.app-token-in-query': 'Token accepted in the address',
+    'appCheck.app-reflected-input': 'Input shown back unencoded',
+    'appCheck.app-sql-error': 'SQL error on a quote',
+    'appCheck.app-open-redirect': 'Redirects to any site',
+    'appHelp.app-no-https': 'What users send, passwords and session cookies included, crosses the network readable. Serve it over HTTPS (an Ingress with a tls section; cert-manager makes certificates).',
+    'appHelp.app-http-not-redirected': 'Users who type the address without https stay on plain HTTP. Send them on to HTTPS with a 301 or 308 (most ingress controllers do it once tls is set).',
+    'appHelp.app-no-hsts': 'Without Strict-Transport-Security a browser may be led to the plain-HTTP address first, where the session can be taken. Send Strict-Transport-Security: max-age=31536000.',
+    'appHelp.app-hsts-short': 'A short max-age lets browsers forget to use HTTPS soon. Use at least 180 days, better a year.',
+    'appHelp.app-cert-expired': 'Browsers refuse the app. Renew the certificate; with cert-manager, see why it did not renew.',
+    'appHelp.app-cert-expiring': 'Renew it before it ends; with cert-manager, see why it has not renewed yet.',
+    'appHelp.app-cert-untrusted': 'No known authority issued the certificate: browsers warn, and users learn to click warnings away. Use one from a known authority, or the company’s own, set up on its computers.',
+    'appHelp.app-cert-name': 'The certificate is for other names than the app’s address: browsers warn. Add the address to the certificate.',
+    'appHelp.app-old-tls': 'TLS 1.0 and 1.1 have known weaknesses and no current browser needs them. Allow TLS 1.2 and 1.3 only.',
+    'appHelp.app-no-csp': 'A Content-Security-Policy tells browsers which scripts a page may run: it blunts cross-site scripting. Start with default-src \'self\' and loosen what the app needs.',
+    'appHelp.app-csp-unsafe': '\'unsafe-inline\' lets injected scripts run, which is what the policy is for. Move scripts to files, or use nonces or hashes.',
+    'appHelp.app-no-nosniff': 'Without nosniff a browser may run an answer as a script although it is sent as something else. Send X-Content-Type-Options: nosniff.',
+    'appHelp.app-clickjacking': 'Another site can show the app in a hidden frame and have users click in it. Send Content-Security-Policy: frame-ancestors \'self\' (or X-Frame-Options: DENY).',
+    'appHelp.app-cookie-httponly': 'Scripts, an injected one included, can read the session cookie and take the session. Set HttpOnly on it.',
+    'appHelp.app-cookie-secure': 'Without Secure the browser sends the session cookie over plain HTTP too, where it can be read. Set Secure on it.',
+    'appHelp.app-cookie-samesite': 'Without SameSite older browsers send the cookie with requests other sites make (cross-site request forgery). Set SameSite=Lax or Strict.',
+    'appHelp.app-cors-credentials': 'The app lets any site read its answers with the user’s cookies: a page the user opens can read their data. Allow only the app’s own origins.',
+    'appHelp.app-cors-reflects': 'The app allows any origin. Without cookies this matters less, but allow only the origins that need it.',
+    'appHelp.app-version': 'The exact version tells attackers which known holes to try. Hide it (Server, X-Powered-By, X-AspNet-Version), and keep the software up to date.',
+    'appHelp.app-error-details': 'Stack traces and error pages show code, paths, versions and sometimes settings. Show a plain error page in production; log the details.',
+    'appHelp.app-dir-listing': 'A listing shows every file of the folder, ones not meant to be found too. Turn directory listing off.',
+    'appHelp.app-source-map': 'Source maps give back the app’s original source code, comments included. Do not publish them in production, or keep them behind sign-in.',
+    'appHelp.app-secret': 'A password, key or token is in an answer anyone or a user is sent. Take it out of the page or file, and change it, since it has been seen.',
+    'appHelp.app-personal-data': 'Personal data (national IDs, card numbers, IBANs, emails, phone numbers) is shown without signing in. Put it behind sign-in, or show it masked.',
+    'appHelp.app-password-over-http': 'A password form on a plain-HTTP page sends passwords readable. Serve the page and its form over HTTPS.',
+    'appHelp.app-api-description': 'An OpenAPI or Swagger description lists every endpoint of the API. Fine for public APIs; otherwise keep it behind sign-in, or out of production.',
+    'appHelp.app-env-file': 'A .env file holds the app’s settings, often its passwords and keys. Keep it out of the published folder, and change what was in it.',
+    'appHelp.app-git': 'With .git anyone can download the source code and its whole history, secrets once committed included. Keep .git out of the published folder.',
+    'appHelp.app-config-file': 'A configuration file (appsettings.json, web.config, application.yml …) is served: connection strings and keys may be in it. Keep it out of the published folder; change its secrets.',
+    'appHelp.app-backup': 'A backup or database dump is served: anyone can download the data. Remove it from the published folder.',
+    'appHelp.app-credentials-file': 'A credentials file (a private key, .aws/credentials, .docker/config.json, .npmrc, .htpasswd …) is served. Remove it, and replace the credentials: they must count as stolen.',
+    'appHelp.app-actuator': 'Spring Boot Actuator endpoints are open to anyone. Expose only health (management.endpoints.web.exposure.include=health), or put them behind sign-in on another port.',
+    'appHelp.app-actuator-env': 'The Actuator shows the app’s environment and settings, with what Spring does not mask. Do not expose env and configprops.',
+    'appHelp.app-heapdump': 'A memory dump holds everything the app had in memory: passwords, tokens, users’ data. Do not expose heapdump. The scan did not download it.',
+    'appHelp.app-http-trace': 'The last requests are shown with their headers: their cookies and tokens let anyone take users’ sessions. Do not expose httpexchanges or httptrace.',
+    'appHelp.app-debug-page': 'A debug or status page shows the app’s insides, and some (Werkzeug, H2) run code. Turn it off in production, or put it behind sign-in.',
+    'appHelp.app-error-log': 'The error log is open: errors carry paths, queries and sometimes data. Put it behind sign-in.',
+    'appHelp.app-graphql-introspection': 'Anyone can ask for the whole GraphQL schema. Turn introspection off in production unless the API is public.',
+    'appHelp.app-metrics-open': 'The app’s metrics are reachable from outside the cluster: they tell what runs and how busy it is. Serve them only inside the cluster.',
+    'appHelp.app-admin-console': 'An admin console or database answers anyone. Put it behind sign-in, or do not expose it.',
+    'appHelp.app-ds-store': 'A macOS .DS_Store file names the files of the folder. Remove it.',
+    'appHelp.app-no-auth': 'An address answers anyone with what a signed-in user got, while others ask anyone to sign in. If it is meant to be private, check the user on it too.',
+    'appHelp.app-jwt-none': 'The token is not signed: anyone can make one. Sign tokens, and refuse alg none.',
+    'appHelp.app-jwt-no-expiry': 'A token without exp works for ever once stolen. Give tokens a short life and refresh them.',
+    'appHelp.app-jwt-long': 'A long-lived token stays useful to a thief for long. Keep access tokens to minutes or hours; refresh them.',
+    'appHelp.app-jwt-secret-claim': 'A JWT’s payload is only encoded: whoever has the token reads it. Do not put secrets in it.',
+    'appHelp.app-jwt-signature-unchecked': 'The app took a token whose signature was changed: it does not check signatures, and anyone can be anyone. Check the signature, with a fixed algorithm, on every request.',
+    'appHelp.app-jwt-alg-none-accepted': 'The app took a token without a signature (alg none): anyone can make tokens. Accept only the algorithm you sign with.',
+    'appHelp.app-token-in-query': 'The app takes the token in the address too, which logs, proxies and browsers’ histories keep. Take it only in a header. The scan sent it there once: it may be in the app’s logs now.',
+    'appHelp.app-reflected-input': 'A value sent in the address came back in the page as markup: a crafted link could run scripts as the user (cross-site scripting). Encode what is shown back; add a Content-Security-Policy.',
+    'appHelp.app-sql-error': 'A quote added to a value made the database fail: the value may go into SQL unescaped (SQL injection). Use parameterized queries.',
+    'appHelp.app-open-redirect': 'The app sends users to any address given to it: links that seem to be the app’s can lead to a phishing page. Redirect only to the app’s own paths, or to a list.',
+    'appDetail.a token whose signature was changed was answered as the right one: anyone can make tokens': 'a token whose signature was changed was answered as the right one: anyone can make tokens',
+    'appDetail.a token without a signature (alg none) was answered as the right one: anyone can make tokens': 'a token without a signature (alg none) was answered as the right one: anyone can make tokens',
+    'appDetail.the token is taken from ?access_token= too: logs and browsers\' histories keep addresses': 'the token is taken from ?access_token= too: logs and browsers\' histories keep addresses',
+    'appDetail.it sends to any address given: links that seem to be the app\'s lead elsewhere': 'it sends to any address given: links that seem to be the app\'s lead elsewhere',
+    'appDetail.a made-up tag sent in it came back as a tag: a link could run scripts in the app\'s pages': 'a made-up tag sent in it came back as a tag: a link could run scripts in the app\'s pages',
+    'appDetail.a quote added to it made the database fail: what is sent may be run as SQL': 'a quote added to it made the database fail: what is sent may be run as SQL',
+    'appDetail.it has no exp: one stolen works for ever': 'it has no exp: one stolen works for ever',
+    'appDetail.the token\'s payload is only encoded: anyone who has the token reads it': 'the token\'s payload is only encoded: anyone who has the token reads it',
+    'appDetail.script-src allows \'unsafe-inline\' without a nonce or a hash': 'script-src allows \'unsafe-inline\' without a nonce or a hash',
+    'appDetail.Access-Control-Allow-Origin repeats any Origin, with Access-Control-Allow-Credentials: true': 'Access-Control-Allow-Origin repeats any Origin, with Access-Control-Allow-Credentials: true',
+    'appDetail.Access-Control-Allow-Origin repeats any Origin': 'Access-Control-Allow-Origin repeats any Origin',
+    'appDetail.the Actuator names heapdump; it was not downloaded': 'the Actuator names heapdump; it was not downloaded',
+    'appDetail.anyone can download the code and its history': 'anyone can download the code and its history',
+    'appDetail.it names the files of the folder': 'it names the files of the folder',
+    'appDetail.password hashes, which can be guessed at': 'password hashes, which can be guessed at',
+    'appDetail.Elasticsearch, open to anyone': 'Elasticsearch, open to anyone',
+    'appDetail.Go expvar: the command line and memory': 'Go expvar: the command line and memory',
+    'appDetail.Go pprof: profiles and goroutines': 'Go pprof: profiles and goroutines',
+    'appDetail.H2 database console': 'H2 database console',
+    'appDetail.Werkzeug debugger console: it runs code': 'Werkzeug debugger console: it runs code',
+    'appDetail.Apache server information': 'Apache server information',
+    'appDetail.Apache server status': 'Apache server status',
+    'appDetail.nginx status': 'nginx status',
+    'appNote.budget': 'the scan made the {0} requests it may: what was left was not looked at; allow more, or name the paths to look at',
+    'appNote.compared': 'only the first {0} of the addresses signed-in users were answered were asked for again as anyone',
+    'appNote.refused': 'the app refused {0}’s token (401): it may be wrong or have expired',
+    'appNote.anyone': 'the app answered {0} as it answers anyone: its token may be wrong, or nothing the scan found needs signing in',
+    'appNote.crawl': 'the crawl stopped with {0} addresses not looked at, to keep requests for the checks after it: allow more requests, or name the paths to look at',
+    'appNote.proxy': 'the certificate and the TLS versions were not checked: the app is reached through a proxy',
+    'appNote.noAuth': 'anyone is answered {0} with the same {1} bytes as {2}, while other addresses ask anyone to sign in',
+    'appNote.redirect': '{0} answers {1} over plain HTTP instead of sending on to HTTPS',
+    'appNote.ended': 'it ended on {0}',
+    'appNote.ends': 'it ends on {0}',
+    'appNote.validDays': 'it is valid for {0} days',
+    'appNote.accepts': 'it accepts {0}',
+    'appNote.certFor': 'it is for {0}, not {1}',
+    'appNote.authority': 'no known authority issued it ({0}); browsers warn, unless it is the company’s own, set up on its computers',
+    'appNote.endpoints': 'endpoints: {0}',
     npHint: 'The connection was dropped on the way: a NetworkPolicy may keep the API server out.', npLook: 'Check NetworkPolicies',
     npTitle: 'Who may reach {0} on port {1}', npPod: 'Pod {0}', npNoPod: 'No running pod of this workload was found.',
     'np.none': 'No NetworkPolicy limits who reaches this pod. Look elsewhere: a firewall on the node, or whether the pod listens on port {0}.',
@@ -453,7 +620,7 @@ const STRINGS = {
     'alert.RegistryJobFailed': 'Image registry job failed', 'alert.RegistryDamaged': 'Image registry blobs damaged',
     'alert.RegistryQuota': 'Image registry project near its quota',
     'alert.RegistryVulnerableRunning': 'Vulnerable image running', 'alert.RegistryStoreFull': 'Image registry blob store filling up',
-    'alert.RegistryStoreProblem': 'Image registry blob store not answering', 'alert.SecurityFinding': 'Security finding',
+    'alert.RegistryStoreProblem': 'Image registry blob store not answering', 'alert.SecurityFinding': 'Security finding', 'alert.AppFinding': 'App scan finding',
     updates: 'Updates & security',
     updHint: 'What runs, and what is newer. Your browser asks GitHub and OSV.dev, the open source vulnerability database, itself: the server may have no way out to the internet. Only the repository’s name and the version numbers are sent.',
     updOff: 'Looking up what is newer is turned off on this server (KARTAL_VERSION_LOOKUPS=false): the versions are only compared with each other.',
@@ -1235,6 +1402,173 @@ const STRINGS = {
     'secHelp.anonymous-access': 'Bu rol oturum açmamış kullanıcılara verilmiş: API sunucusuna ulaşabilen herkes ona sahip. Bağlamayı (binding) kaldırın.',
     'secHelp.cluster-admin': 'cluster-admin her namespace’te her şeyi yapabilir. Kişilere ve servis hesaplarına yaptıkları işe uyan roller verin.',
     'secHelp.powerful-workload': 'Bu iş yükünün pod’ları çok şey yapabilen bir servis hesabının token’ını taşıyor: konteynerlerinden birini ele geçiren de o kadarını yapabilir. Hesaba daha küçük bir rol verin; API’yi çağırmıyorsa automountServiceAccountToken: false yapın.',
+    appscan: 'Uygulama taraması',
+    appHint: 'Uygulamaya bir tarayıcı gibi bakar: başlıkları, çerezleri ve sertifikası, açıkta bırakılmış dosyalar, sayfalarındaki gizli bilgiler ve kişisel veriler; kullanıcı token’larıyla da oturum açmadan neyi yanıtladığı. Kümenin agent’ı üzerinden, saniyede birkaç istekle.',
+    appOff: 'Bu kümenin agent’ı uygulama taramıyor: izin vermek için agent’ta KARTAL_APP_SCAN=true ayarlayın.',
+    appAdd: 'Uygulama ekle', appNewTitle: 'Taranacak uygulama ekle', appEditTitle: 'Uygulamayı değiştir', appSave: 'Kaydet',
+    appSaved: 'Kaydedildi.', appRemoved: 'Kaldırıldı.', appRemove: 'Kaldır', appRemoveTitle: 'Uygulamayı kaldır',
+    appRemoveConfirm: 'Bulguları ve kullanıcılarının token’ları unutulur.',
+    appStarted: 'Tarama başladı: birkaç dakika sürebilir.', appScanBtn: 'Tara', appEditBtn: 'Değiştir',
+    appNone: 'Henüz uygulama yok: taramak için bir tane ekleyin.',
+    'app.col.name': 'Uygulama', 'app.col.where': 'Adres', 'app.col.users': 'Kullanıcılar', 'app.col.last': 'Son tarama', 'app.col.found': 'Bulunan',
+    appAnyone: 'yalnızca herkes', appNoToken: 'token yok', appActiveBadge: 'aktif', appEvery: 'her {0}', appManual: 'elle',
+    appRunning: 'taranıyor', appNever: 'Henüz taranmadı.', appClean: 'bir şey bulunmadı',
+    appKind: 'Erişim', 'appKind.service': 'Service', 'appKind.pod': 'Pod', 'appKind.url': 'Adres (URL)',
+    appName: 'Ad', appNameHelp: 'Harf, rakam, . _ -', appURL: 'Adres', appNamespace: 'Namespace',
+    'appObject.service': 'Service', 'appObject.pod': 'Pod', appPort: 'Port', appHTTPS: 'HTTPS konuşuyor',
+    appPaths: 'Başlanacak yollar', appPathsHelp: 'Satır başına bir tane; tarama bağlantıları, robots.txt, sitemap.xml ve OpenAPI belgelerini de izler.',
+    appExclude: 'Dokunulmayacak yollar', appExcludeHelp: 'Satır başına bir tane; logout ya da delete gibi kelimeler içeren adresler hiç istenmez.',
+    appUsers: 'Kullanıcılar', appUsersHelp: 'En çok 5 kullanıcı ve token’larının gittiği başlık (Authorization: Bearer … ya da Cookie: session=…). Test kullanıcıları kullanın: tarama onların görebildiğini ister. Token’lar sunucuda saklanır ve bir daha gösterilmez.',
+    appUserName: 'Kullanıcı', appHeader: 'Başlık', appToken: 'Token', appKeep: 'saklı; boş bırakın', appAddUser: 'Kullanıcı ekle',
+    appActive: 'Aktif kontroller',
+    appActiveHelp: 'Uygulamaya zararsız test değerleri de gönderir: değiştirilmiş ya da imzasız bir token, uydurma bir etiket, bir tırnak, yönlendirilecek dış bir adres, adreste token (uygulama bunu loglayabilir). Yalnızca bu şekilde test etme izniniz olan uygulamalar için.',
+    appMaxRequests: 'En çok istek', appPerSecond: 'Saniyede istek', appEveryHours: 'Sıklık (saat)', appEveryHelp: '0: yalnızca elle',
+    appFindingsOf: '{0} bulguları', appScanning: '{0} önceden beri taranıyor{1}.',
+    appLooked: '{0} istek, {1} adres, {2} içinde.', appNothing: 'Tarama bir şey bulmadı.',
+    appWhole: 'uygulamanın tamamı', appCount: 've buna benzer {0} adres', appAs: '{0} olarak',
+    appScopePath: 'bu uygulamanın {0} yolunda', appScopeApp: '{0} uygulamasının bu kontroldeki tümü', appScopeAll: 'her yerde, kümenin tüm uygulamalarında',
+    'appCheck.app-no-https': 'Düz HTTP ile sunuluyor',
+    'appCheck.app-http-not-redirected': 'Düz HTTP, HTTPS’e yönlendirilmiyor',
+    'appCheck.app-no-hsts': 'Strict-Transport-Security başlığı yok',
+    'appCheck.app-hsts-short': 'Strict-Transport-Security 180 günden kısa',
+    'appCheck.app-cert-expired': 'Sertifikanın süresi dolmuş',
+    'appCheck.app-cert-expiring': 'Sertifikanın süresi yakında doluyor',
+    'appCheck.app-cert-untrusted': 'Sertifikaya güvenilmiyor',
+    'appCheck.app-cert-name': 'Sertifika başka bir ad için',
+    'appCheck.app-old-tls': 'TLS 1.0 ya da 1.1 kabul ediyor',
+    'appCheck.app-no-csp': 'Content-Security-Policy yok',
+    'appCheck.app-csp-unsafe': 'Content-Security-Policy satır içi betiklere izin veriyor',
+    'appCheck.app-no-nosniff': 'X-Content-Type-Options: nosniff yok',
+    'appCheck.app-clickjacking': 'Başka siteler sayfalarını çerçeveye alabilir',
+    'appCheck.app-cookie-httponly': 'Oturum çerezi betiklerce okunabiliyor',
+    'appCheck.app-cookie-secure': 'Oturum çerezi düz HTTP üzerinden de gönderiliyor',
+    'appCheck.app-cookie-samesite': 'Oturum çerezinde SameSite yok',
+    'appCheck.app-cors-credentials': 'Her site yanıtlarını oturum açmış kullanıcı olarak okuyabilir',
+    'appCheck.app-cors-reflects': 'Her sitenin cross-origin isteklerine yanıt veriyor',
+    'appCheck.app-version': 'Yazılım sürümünü söylüyor',
+    'appCheck.app-error-details': 'Hata ayrıntıları gösteriliyor',
+    'appCheck.app-dir-listing': 'Dizin listeleme',
+    'appCheck.app-source-map': 'Source map’ler yayında',
+    'appCheck.app-secret': 'Yanıtta gizli bilgi',
+    'appCheck.app-personal-data': 'Kişisel veri herkese gösteriliyor',
+    'appCheck.app-password-over-http': 'Düz HTTP üzerinde parola formu',
+    'appCheck.app-api-description': 'API tanımı yayında',
+    'appCheck.app-env-file': '.env dosyası yayında',
+    'appCheck.app-git': 'Git deposu yayında',
+    'appCheck.app-config-file': 'Yapılandırma dosyası yayında',
+    'appCheck.app-backup': 'Yedek ya da veritabanı dökümü yayında',
+    'appCheck.app-credentials-file': 'Kimlik bilgisi dosyası yayında',
+    'appCheck.app-actuator': 'Spring Boot Actuator açık',
+    'appCheck.app-actuator-env': 'Actuator ortamı ve ayarları gösteriyor',
+    'appCheck.app-heapdump': 'Bellek dökümü indirilebiliyor',
+    'appCheck.app-http-trace': 'Son istekler başlıklarıyla birlikte gösteriliyor',
+    'appCheck.app-debug-page': 'Debug ya da durum sayfası açık',
+    'appCheck.app-error-log': 'Hata logu açık',
+    'appCheck.app-graphql-introspection': 'GraphQL şeması herkese açık',
+    'appCheck.app-metrics-open': 'Metrikler herkese açık',
+    'appCheck.app-admin-console': 'Yönetim konsolu ya da veritabanı açık',
+    'appCheck.app-ds-store': '.DS_Store yayında',
+    'appCheck.app-no-auth': 'Oturum gerektireni oturum açmadan yanıtlıyor',
+    'appCheck.app-jwt-none': 'Token imzasız (alg none)',
+    'appCheck.app-jwt-no-expiry': 'Token’ın süresi hiç dolmuyor',
+    'appCheck.app-jwt-long': 'Token bir günden uzun geçerli',
+    'appCheck.app-jwt-secret-claim': 'Token’ın içinde gizli bilgi',
+    'appCheck.app-jwt-signature-unchecked': 'İmzası değiştirilmiş token kabul edildi',
+    'appCheck.app-jwt-alg-none-accepted': 'İmzasız token kabul edildi',
+    'appCheck.app-token-in-query': 'Token adreste kabul ediliyor',
+    'appCheck.app-reflected-input': 'Girdi kodlanmadan geri gösteriliyor',
+    'appCheck.app-sql-error': 'Tırnakla SQL hatası',
+    'appCheck.app-open-redirect': 'Her siteye yönlendiriyor',
+    'appHelp.app-no-https': 'Kullanıcıların gönderdiği her şey, parolalar ve oturum çerezleri dahil, ağda okunabilir gider. HTTPS ile sunun (tls bölümü olan bir Ingress; sertifikaları cert-manager yapar).',
+    'appHelp.app-http-not-redirected': 'Adresi https olmadan yazan kullanıcılar düz HTTP’de kalır. 301 ya da 308 ile HTTPS’e gönderin (çoğu ingress controller tls ayarlanınca bunu yapar).',
+    'appHelp.app-no-hsts': 'Strict-Transport-Security olmadan tarayıcı önce düz HTTP adresine yönlendirilebilir; oturum orada çalınabilir. Strict-Transport-Security: max-age=31536000 gönderin.',
+    'appHelp.app-hsts-short': 'Kısa bir max-age tarayıcıların HTTPS kullanmayı çabuk unutmasına yol açar. En az 180 gün, tercihen bir yıl kullanın.',
+    'appHelp.app-cert-expired': 'Tarayıcılar uygulamayı reddeder. Sertifikayı yenileyin; cert-manager kullanılıyorsa neden yenilemediğine bakın.',
+    'appHelp.app-cert-expiring': 'Süresi dolmadan yenileyin; cert-manager kullanılıyorsa neden henüz yenilemediğine bakın.',
+    'appHelp.app-cert-untrusted': 'Sertifikayı bilinen bir otorite vermemiş: tarayıcılar uyarır ve kullanıcılar uyarıları geçmeye alışır. Bilinen bir otoriteden ya da şirketin kendi bilgisayarlarına kurulu kendi otoritesinden alın.',
+    'appHelp.app-cert-name': 'Sertifika uygulamanın adresinden başka adlar için: tarayıcılar uyarır. Adresi sertifikaya ekleyin.',
+    'appHelp.app-old-tls': 'TLS 1.0 ve 1.1’in bilinen zayıflıkları var ve güncel hiçbir tarayıcı onlara ihtiyaç duymaz. Yalnızca TLS 1.2 ve 1.3’e izin verin.',
+    'appHelp.app-no-csp': 'Content-Security-Policy tarayıcıya bir sayfanın hangi betikleri çalıştırabileceğini söyler: cross-site scripting’i köreltir. default-src \'self\' ile başlayıp uygulamanın ihtiyacı kadar gevşetin.',
+    'appHelp.app-csp-unsafe': '\'unsafe-inline\' enjekte edilen betiklerin çalışmasına izin verir, ki politika tam bunun için vardır. Betikleri dosyalara taşıyın ya da nonce veya hash kullanın.',
+    'appHelp.app-no-nosniff': 'nosniff olmadan tarayıcı başka bir türde gönderilen bir yanıtı betik olarak çalıştırabilir. X-Content-Type-Options: nosniff gönderin.',
+    'appHelp.app-clickjacking': 'Başka bir site uygulamayı gizli bir çerçevede gösterip kullanıcılara orada tıklatabilir. Content-Security-Policy: frame-ancestors \'self\' (ya da X-Frame-Options: DENY) gönderin.',
+    'appHelp.app-cookie-httponly': 'Betikler, enjekte edilmiş olan dahil, oturum çerezini okuyup oturumu ele geçirebilir. Çereze HttpOnly koyun.',
+    'appHelp.app-cookie-secure': 'Secure olmadan tarayıcı oturum çerezini düz HTTP üzerinden de gönderir; orada okunabilir. Çereze Secure koyun.',
+    'appHelp.app-cookie-samesite': 'SameSite olmadan eski tarayıcılar çerezi başka sitelerin yaptığı isteklerle de gönderir (cross-site request forgery). SameSite=Lax ya da Strict koyun.',
+    'appHelp.app-cors-credentials': 'Uygulama her sitenin, kullanıcının çerezleriyle yanıtlarını okumasına izin veriyor: kullanıcının açtığı bir sayfa onun verilerini okuyabilir. Yalnızca uygulamanın kendi origin’lerine izin verin.',
+    'appHelp.app-cors-reflects': 'Uygulama her origin’e izin veriyor. Çerez olmadan daha az önemli, ama yalnızca gereken origin’lere izin verin.',
+    'appHelp.app-version': 'Tam sürüm saldırganlara hangi bilinen açıkları deneyeceklerini söyler. Gizleyin (Server, X-Powered-By, X-AspNet-Version) ve yazılımı güncel tutun.',
+    'appHelp.app-error-details': 'Stack trace’ler ve hata sayfaları kodu, yolları, sürümleri, bazen ayarları gösterir. Üretimde sade bir hata sayfası gösterin; ayrıntıları loglayın.',
+    'appHelp.app-dir-listing': 'Listeleme klasördeki her dosyayı, bulunması istenmeyenleri de gösterir. Dizin listelemeyi kapatın.',
+    'appHelp.app-source-map': 'Source map’ler uygulamanın özgün kaynak kodunu, yorumlarıyla birlikte geri verir. Üretimde yayınlamayın ya da oturum arkasında tutun.',
+    'appHelp.app-secret': 'Herkese ya da bir kullanıcıya gönderilen bir yanıtta parola, anahtar ya da token var. Sayfadan ya da dosyadan çıkarın ve görüldüğü için değiştirin.',
+    'appHelp.app-personal-data': 'Kişisel veri (TC kimlik no, kart numarası, IBAN, e-posta, telefon) oturum açmadan gösteriliyor. Oturum arkasına alın ya da maskeli gösterin.',
+    'appHelp.app-password-over-http': 'Düz HTTP sayfasındaki bir parola formu parolaları okunabilir gönderir. Sayfayı ve formunu HTTPS ile sunun.',
+    'appHelp.app-api-description': 'OpenAPI ya da Swagger tanımı API’nin her uç noktasını listeler. Herkese açık API’lerde sorun değil; değilse oturum arkasında ya da üretim dışında tutun.',
+    'appHelp.app-env-file': '.env dosyası uygulamanın ayarlarını, çoğu zaman parolalarını ve anahtarlarını tutar. Yayınlanan klasörün dışında tutun ve içindekileri değiştirin.',
+    'appHelp.app-git': '.git ile herkes kaynak kodu ve bütün geçmişini, bir zamanlar commit’lenmiş gizli bilgiler dahil, indirebilir. .git’i yayınlanan klasörün dışında tutun.',
+    'appHelp.app-config-file': 'Bir yapılandırma dosyası (appsettings.json, web.config, application.yml …) sunuluyor: bağlantı cümleleri ve anahtarlar içinde olabilir. Yayınlanan klasörün dışında tutun; gizli bilgilerini değiştirin.',
+    'appHelp.app-backup': 'Bir yedek ya da veritabanı dökümü sunuluyor: herkes veriyi indirebilir. Yayınlanan klasörden kaldırın.',
+    'appHelp.app-credentials-file': 'Bir kimlik bilgisi dosyası (özel anahtar, .aws/credentials, .docker/config.json, .npmrc, .htpasswd …) sunuluyor. Kaldırın ve kimlik bilgilerini değiştirin: çalınmış sayılmalılar.',
+    'appHelp.app-actuator': 'Spring Boot Actuator uç noktaları herkese açık. Yalnızca health’i açın (management.endpoints.web.exposure.include=health) ya da başka bir portta oturum arkasına alın.',
+    'appHelp.app-actuator-env': 'Actuator uygulamanın ortamını ve ayarlarını, Spring’in maskelemediği değerlerle gösteriyor. env ve configprops’u açmayın.',
+    'appHelp.app-heapdump': 'Bellek dökümü uygulamanın bellekteki her şeyini tutar: parolalar, token’lar, kullanıcı verileri. heapdump’ı açmayın. Tarama onu indirmedi.',
+    'appHelp.app-http-trace': 'Son istekler başlıklarıyla gösteriliyor: çerezleri ve token’ları herkesin kullanıcı oturumlarını almasına yeter. httpexchanges ve httptrace’i açmayın.',
+    'appHelp.app-debug-page': 'Debug ya da durum sayfası uygulamanın içini gösterir, bazıları (Werkzeug, H2) kod çalıştırır. Üretimde kapatın ya da oturum arkasına alın.',
+    'appHelp.app-error-log': 'Hata logu açık: hatalar yolları, sorguları, bazen verileri taşır. Oturum arkasına alın.',
+    'appHelp.app-graphql-introspection': 'Herkes GraphQL şemasının tamamını isteyebiliyor. API herkese açık değilse üretimde introspection’ı kapatın.',
+    'appHelp.app-metrics-open': 'Uygulamanın metrikleri kümenin dışından erişilebilir: neyin çalıştığını ve ne kadar yoğun olduğunu söyler. Yalnızca küme içinde sunun.',
+    'appHelp.app-admin-console': 'Bir yönetim konsolu ya da veritabanı herkese yanıt veriyor. Oturum arkasına alın ya da dışarı açmayın.',
+    'appHelp.app-ds-store': 'macOS .DS_Store dosyası klasördeki dosyaların adlarını verir. Kaldırın.',
+    'appHelp.app-no-auth': 'Bir adres, başka adresler herkesten oturum açmasını isterken, oturum açmış kullanıcının aldığını herkese veriyor. Gizli olması gerekiyorsa orada da kullanıcıyı denetleyin.',
+    'appHelp.app-jwt-none': 'Token imzalı değil: herkes bir tane yapabilir. Token’ları imzalayın ve alg none’ı reddedin.',
+    'appHelp.app-jwt-no-expiry': 'exp’i olmayan bir token çalınınca sonsuza dek çalışır. Token’lara kısa ömür verip yenileyin.',
+    'appHelp.app-jwt-long': 'Uzun ömürlü bir token bir hırsızın işine uzun süre yarar. Erişim token’larını dakikalar ya da saatlerle sınırlayın; yenileyin.',
+    'appHelp.app-jwt-secret-claim': 'JWT’nin payload’u yalnızca kodlanmıştır: token’ı olan okur. İçine gizli bilgi koymayın.',
+    'appHelp.app-jwt-signature-unchecked': 'Uygulama imzası değiştirilmiş bir token’ı kabul etti: imzaları denetlemiyor, herkes herkes olabilir. Her istekte imzayı, sabit bir algoritmayla denetleyin.',
+    'appHelp.app-jwt-alg-none-accepted': 'Uygulama imzasız (alg none) bir token’ı kabul etti: herkes token yapabilir. Yalnızca imzaladığınız algoritmayı kabul edin.',
+    'appHelp.app-token-in-query': 'Uygulama token’ı adreste de alıyor; adresleri loglar, proxy’ler ve tarayıcı geçmişleri saklar. Yalnızca başlıkta alın. Tarama token’ı bir kez oraya koyup gönderdi: şimdi uygulamanın loglarında olabilir.',
+    'appHelp.app-reflected-input': 'Adreste gönderilen bir değer sayfaya işaretleme olarak geri geldi: hazırlanmış bir bağlantı kullanıcı adına betik çalıştırabilir (cross-site scripting). Geri gösterileni kodlayın; Content-Security-Policy ekleyin.',
+    'appHelp.app-sql-error': 'Bir değere eklenen tırnak veritabanını hataya düşürdü: değer SQL’e kaçışsız girebilir (SQL injection). Parametreli sorgular kullanın.',
+    'appHelp.app-open-redirect': 'Uygulama kullanıcıları kendisine verilen her adrese gönderiyor: uygulamanınmış gibi görünen bağlantılar bir oltalama sayfasına götürebilir. Yalnızca uygulamanın kendi yollarına ya da bir listeye yönlendirin.',
+    'appDetail.a token whose signature was changed was answered as the right one: anyone can make tokens': 'imzası değiştirilmiş bir token doğrusu gibi yanıtlandı: herkes token yapabilir',
+    'appDetail.a token without a signature (alg none) was answered as the right one: anyone can make tokens': 'imzasız (alg none) bir token doğrusu gibi yanıtlandı: herkes token yapabilir',
+    'appDetail.the token is taken from ?access_token= too: logs and browsers\' histories keep addresses': 'token ?access_token= ile de alınıyor: loglar ve tarayıcı geçmişleri adresleri saklar',
+    'appDetail.it sends to any address given: links that seem to be the app\'s lead elsewhere': 'verilen her adrese gönderiyor: uygulamanınmış gibi görünen bağlantılar başka yere götürür',
+    'appDetail.a made-up tag sent in it came back as a tag: a link could run scripts in the app\'s pages': 'içinde gönderilen uydurma bir etiket etiket olarak geri geldi: bir bağlantı uygulamanın sayfalarında betik çalıştırabilir',
+    'appDetail.a quote added to it made the database fail: what is sent may be run as SQL': 'eklenen bir tırnak veritabanını hataya düşürdü: gönderilen SQL olarak çalıştırılabilir',
+    'appDetail.it has no exp: one stolen works for ever': 'exp’i yok: çalınan biri sonsuza dek çalışır',
+    'appDetail.the token\'s payload is only encoded: anyone who has the token reads it': 'token’ın payload’u yalnızca kodlanmış: token’ı olan herkes okur',
+    'appDetail.script-src allows \'unsafe-inline\' without a nonce or a hash': 'script-src nonce ya da hash olmadan \'unsafe-inline\'a izin veriyor',
+    'appDetail.Access-Control-Allow-Origin repeats any Origin, with Access-Control-Allow-Credentials: true': 'Access-Control-Allow-Origin her Origin’i tekrarlıyor, Access-Control-Allow-Credentials: true ile',
+    'appDetail.Access-Control-Allow-Origin repeats any Origin': 'Access-Control-Allow-Origin her Origin’i tekrarlıyor',
+    'appDetail.the Actuator names heapdump; it was not downloaded': 'Actuator heapdump’ı listeliyor; indirilmedi',
+    'appDetail.anyone can download the code and its history': 'herkes kodu ve geçmişini indirebilir',
+    'appDetail.it names the files of the folder': 'klasördeki dosyaların adlarını veriyor',
+    'appDetail.password hashes, which can be guessed at': 'parola hash’leri; tahminle kırılabilir',
+    'appDetail.Elasticsearch, open to anyone': 'Elasticsearch, herkese açık',
+    'appDetail.Go expvar: the command line and memory': 'Go expvar: komut satırı ve bellek',
+    'appDetail.Go pprof: profiles and goroutines': 'Go pprof: profiller ve goroutine’ler',
+    'appDetail.H2 database console': 'H2 veritabanı konsolu',
+    'appDetail.Werkzeug debugger console: it runs code': 'Werkzeug debugger konsolu: kod çalıştırır',
+    'appDetail.Apache server information': 'Apache sunucu bilgisi',
+    'appDetail.Apache server status': 'Apache sunucu durumu',
+    'appDetail.nginx status': 'nginx durumu',
+    'appNote.budget': 'tarama izin verilen {0} isteği yaptı: kalanlara bakılmadı; daha fazlasına izin verin ya da bakılacak yolları yazın',
+    'appNote.compared': 'oturum açmış kullanıcılara yanıtlanan adreslerin yalnızca ilk {0} tanesi herkes olarak yeniden istendi',
+    'appNote.refused': 'uygulama {0} kullanıcısının token’ını reddetti (401): yanlış ya da süresi dolmuş olabilir',
+    'appNote.anyone': 'uygulama {0} kullanıcısını herkesi yanıtladığı gibi yanıtladı: token’ı yanlış olabilir ya da taramanın bulduğu hiçbir şey oturum gerektirmiyor',
+    'appNote.crawl': 'sonraki kontrollere istek bırakmak için tarama {0} adrese bakmadan durdu: daha fazla isteğe izin verin ya da bakılacak yolları yazın',
+    'appNote.proxy': 'sertifika ve TLS sürümleri denetlenmedi: uygulamaya bir proxy üzerinden erişiliyor',
+    'appNote.noAuth': 'herkese {0} ile, {2} kullanıcısıyla aynı {1} bayt yanıtlanıyor; başka adresler ise herkesten oturum açmasını istiyor',
+    'appNote.redirect': '{0} düz HTTP’de HTTPS’e göndermek yerine {1} yanıtlıyor',
+    'appNote.ended': '{0} tarihinde sona erdi',
+    'appNote.ends': '{0} tarihinde sona eriyor',
+    'appNote.validDays': '{0} gün geçerli',
+    'appNote.accepts': '{0} kabul ediyor',
+    'appNote.certFor': '{0} için, {1} için değil',
+    'appNote.authority': 'bilinen bir otorite vermemiş ({0}); şirketin kendi bilgisayarlarına kurulu kendi otoritesi değilse tarayıcılar uyarır',
+    'appNote.endpoints': 'uç noktalar: {0}',
     npHint: 'Bağlantı yolda düşürüldü: bir NetworkPolicy API sunucusunu engelliyor olabilir.', npLook: 'NetworkPolicy’lere bak',
     npTitle: '{0} pod’larına {1} portundan kim ulaşabilir', npPod: 'Pod {0}', npNoPod: 'Bu iş yükünün çalışan pod’u bulunamadı.',
     'np.none': 'Bu pod’a kimin ulaşacağını sınırlayan bir NetworkPolicy yok. Başka yere bakın: node’daki firewall ya da pod’un {0} portunu dinleyip dinlemediği.',
@@ -1389,7 +1723,7 @@ const STRINGS = {
     'alert.RegistryJobFailed': 'İmaj deposu görevi başarısız', 'alert.RegistryDamaged': 'İmaj deposunda bozuk blob’lar',
     'alert.RegistryQuota': 'İmaj deposu projesi kotasına yakın',
     'alert.RegistryVulnerableRunning': 'Zafiyetli imaj çalışıyor', 'alert.RegistryStoreFull': 'İmaj deposunun blob store’u doluyor',
-    'alert.RegistryStoreProblem': 'İmaj deposunun blob store’u yanıt vermiyor', 'alert.SecurityFinding': 'Güvenlik bulgusu',
+    'alert.RegistryStoreProblem': 'İmaj deposunun blob store’u yanıt vermiyor', 'alert.SecurityFinding': 'Güvenlik bulgusu', 'alert.AppFinding': 'Uygulama taraması bulgusu',
     updates: 'Güncellemeler ve güvenlik',
     updHint: 'Çalışan sürümler ve daha yenileri. GitHub’a ve açık kaynak zafiyet veritabanı OSV.dev’e tarayıcınız kendisi sorar, çünkü sunucunun internete çıkışı olmayabilir. Yalnızca deponun adı ve sürüm numaraları gönderilir.',
     updOff: 'Bu sunucuda yeni sürüm sorgusu kapalı (KARTAL_VERSION_LOOKUPS=false): sürümler yalnızca birbiriyle karşılaştırılıyor.',
@@ -2727,6 +3061,8 @@ async function loadView(signal) {
       return { nodes: await api(c + '/nodes', { signal }) };
     case 'security':
       return await api(c + '/security', { signal });
+    case 'appscan':
+      return await api(c + '/appscan?findings=true', { signal });
     case 'sizing':
       return await api(c + '/sizing' + nsq, { signal });
     case 'netmap':
@@ -3312,7 +3648,7 @@ function viewAllowed(id) {
   if (METRIC_VIEWS.has(id)) return metricsAllowed();
   if (LOGS_SET.has(id)) return !!me && !!me.logs;
   return (id !== 'audit' || roleAtLeast('operator')) && ((id !== 'nodes' && id !== 'placement') || roleIn('') > 0) &&
-    ((id !== 'netcheck' && id !== 'security') || canIn('admin', ''));
+    ((id !== 'netcheck' && id !== 'security' && id !== 'appscan') || canIn('admin', ''));
 }
 
 // The menu shows the views of the half the current one is in.
@@ -3558,6 +3894,7 @@ const NAV_ICONS = {
   placement: ['M12 21s-7-6.2-7-11a7 7 0 1 1 14 0c0 4.8-7 11-7 11z', [12, 10, 2.5]],
   netcheck: ['M4 8h14', 'M14 4l4 4-4 4', 'M20 16H6', 'M10 12l-4 4 4 4'],
   security: ['M12 3l8 3v6c0 4.5-3.4 8.3-8 9-4.6-.7-8-4.5-8-9V6z', [12, 10.5, 2], 'M12 12.5V16'],
+  appscan: [[3, 4, 18, 16, 2], 'M3 8.5h18', [11, 13.5, 2.5], 'M12.8 15.3l2.7 2.7'],
   changes: ['M3.5 12a8.5 8.5 0 1 0 2.5-6', 'M3 4v5h5', 'M12 8v4l3 2'],
   audit: [[5.5, 4, 13, 17, 2], 'M9 4V3h6v1', 'M9 10h6', 'M9 14h6', 'M9 18h3'],
   users: [[12, 8, 4], 'M4 21c0-4 3.6-7 8-7s8 3 8 7'],
@@ -3760,6 +4097,7 @@ function renderContent() {
     case 'placement': body = renderPlacement(state.data); break;
     case 'netcheck': body = renderNetCheck(state.data); break;
     case 'security': body = renderSecurity(state.data); break;
+    case 'appscan': body = renderAppScan(state.data); break;
     case 'sizing': body = renderSizing(state.data); break;
     case 'probes': body = renderProbes(state.data); break;
     case 'netmap': body = renderNetMap(state.data.map, nmUI); break;
@@ -4537,7 +4875,7 @@ function alertPlace(a) {
 const ALERT_KINDS = ['AgentOffline', 'NodeNotReady', 'NodePressure', 'NodeDiskFilling', 'PodFailing', 'WorkloadDegraded', 'JobFailed',
   'VolumeClaimUnbound', 'VolumeFilling', 'CertificateExpiring', 'URLDown', 'MetricLimit', 'LogLimit', 'RolloutStuck', 'AgentVersion',
   'RegistryUnreachable', 'RegistryMetadata', 'RegistryJobFailed', 'RegistryDamaged', 'RegistryQuota', 'RegistryVulnerableRunning',
-  'RegistryStoreFull', 'RegistryStoreProblem', 'SecurityFinding'];
+  'RegistryStoreFull', 'RegistryStoreProblem', 'SecurityFinding', 'AppFinding'];
 const SIL_FOR = [['1h', 3600e3], ['4h', 4 * 3600e3], ['1d', 86400e3], ['7d', 7 * 86400e3]];
 
 // maySilence tells whether the user may set or end a silence over a
@@ -4774,6 +5112,9 @@ function alertObject(a) {
   // those who may see it: the admins of the whole cluster.
   if (a.kind === 'SecurityFinding') {
     return canIn('admin', '') ? h('a', { class: 'ns-link', href: routeHash({ view: 'security', ns: '', q: a.object }) }, a.object) : a.object;
+  }
+  if (a.kind === 'AppFinding') {
+    return canIn('admin', '') ? h('a', { class: 'ns-link', href: routeHash({ view: 'appscan', ns: '', q: a.object }) }, a.object) : a.object;
   }
   const kinds = {
     NodeNotReady: 'Node', NodePressure: 'Node', NodeDiskFilling: 'Node', PodFailing: 'Pod', JobFailed: 'Job', VolumeClaimUnbound: 'PersistentVolumeClaim',
@@ -5842,6 +6183,7 @@ function secKind(severity) {
 // secCheckTitle says a check in the reader's language; one the page does not
 // know (of an agent newer than it) by the title the agent gave.
 function secCheckTitle(check, title) {
+  if (STRINGS.en['appCheck.' + check]) return t('appCheck.' + check);
   return STRINGS.en['sec.' + check] ? t('sec.' + check) : title || check;
 }
 // secTitle says a finding: its check, and what the agent said of it beyond
@@ -5995,16 +6337,19 @@ function secAcceptedPanel(data) {
 }
 
 // secAcceptDialog accepts a finding, or more like it: the narrowest scope
-// is offered first.
-function secAcceptDialog(f) {
+// is offered first. An app scan's finding comes with scopes of its own,
+// and says what it is and where (opts).
+function secAcceptDialog(f, opts = {}) {
   const ns = f.namespace || '';
-  const scopes = [];
-  if (f.key || f.container) {
-    scopes.push({ label: t('secScopeExact', f.key || f.container), body: { namespace: ns, object: f.object, container: f.container || '', key: f.key || '' } });
+  const scopes = opts.scopes || [];
+  if (!opts.scopes) {
+    if (f.key || f.container) {
+      scopes.push({ label: t('secScopeExact', f.key || f.container), body: { namespace: ns, object: f.object, container: f.container || '', key: f.key || '' } });
+    }
+    scopes.push({ label: t('secScopeObject', f.object), body: { namespace: ns, object: f.object } });
+    if (ns) scopes.push({ label: t('secScopeNamespace', ns), body: { namespace: ns } });
+    scopes.push({ label: t('secScopeCluster'), body: {} });
   }
-  scopes.push({ label: t('secScopeObject', f.object), body: { namespace: ns, object: f.object } });
-  if (ns) scopes.push({ label: t('secScopeNamespace', ns), body: { namespace: ns } });
-  scopes.push({ label: t('secScopeCluster'), body: {} });
   const scope = h('select', null, scopes.map((s, i) => h('option', { value: String(i) }, s.label)));
   const reason = h('input', { type: 'text', maxlength: '500', placeholder: t('secReasonHint'), autocomplete: 'off' });
   const until = h('input', { type: 'datetime-local' });
@@ -6034,12 +6379,13 @@ function secAcceptDialog(f) {
       }
       close();
       toast(t('secAcceptSaved'));
-      if (state.view === 'security') refresh();
+      if (state.view === 'security' || state.view === 'appscan') refresh();
     },
   },
   h('h2', null, t('secAcceptTitle')),
   h('p', { class: 'muted small-text' }, t('secAcceptHelp')),
-  h('div', null, sevPill(f.severity), ' ', secTitle(f), h('div', { class: 'muted small-text' }, [ns, f.object, f.container, f.key].filter(Boolean).join(' · '))),
+  h('div', null, sevPill(f.severity), ' ', opts.title || secTitle(f), h('div', { class: 'muted small-text' },
+    opts.where || [ns, f.object, f.container, f.key].filter(Boolean).join(' · '))),
   dialogField(t('secScope'), scope),
   dialogField(t('secReason'), reason),
   dialogField(t('secUntil'), until, t('secUntilHelp')),
@@ -6059,7 +6405,7 @@ async function secUnaccept(x) {
     return;
   }
   toast(t('secUnaccepted'));
-  if (state.view === 'security') refresh();
+  if (state.view === 'security' || state.view === 'appscan') refresh();
 }
 
 // csvCell is a text as a cell of a CSV file. One that starts as a formula
@@ -6129,6 +6475,373 @@ function renderSecurity(data) {
         hiddenAccepted ? t('secHiddenAccepted', hiddenAccepted) : ''].filter(Boolean).join(', '))) : null,
       data.truncated ? h('div', { class: 'more-note status-warn' }, t('secTruncated')) : null) : null,
     (data.skipped || []).length ? panel('⚠ ' + t('secSkipped'), h('ul', null, data.skipped.map(s => h('li', null, s))), 'errors') : null,
+    secAcceptedPanel(data),
+  ];
+}
+
+// ---------------------------------------------------------------- app scans
+
+const appUI = { cluster: '', target: '', sev: '', check: '', accepted: false, watching: '', busy: false, named: '' };
+
+// appTitle says an app's finding: its check, and what the agent said of it
+// beyond that, such as the kind of a secret.
+function appTitle(f) {
+  const en = STRINGS.en['appCheck.' + f.check];
+  return secCheckTitle(f.check, f.title) + (en && f.title && f.title !== en ? ': ' + f.title : '');
+}
+// APP_NOTES are the agent's details and notes that carry names or numbers,
+// so that appDetail can say them in the reader's language.
+const APP_NOTES = [
+  [/^the scan made the (\d+) requests it may: /, 'appNote.budget'],
+  [/^only the first (\d+) of the addresses signed-in users were answered/, 'appNote.compared'],
+  [/^the app refused (.+)'s token \(401\)/, 'appNote.refused'],
+  [/^the app answered (.+) as it answers anyone: /, 'appNote.anyone'],
+  [/^the crawl stopped with (\d+) addresses not looked at/, 'appNote.crawl'],
+  [/^the certificate and the TLS versions were not checked: /, 'appNote.proxy'],
+  [/^anyone is answered (\d+) with the same (\d+) bytes as (.+), while other addresses ask anyone to sign in$/, 'appNote.noAuth'],
+  [/^http:\/\/(.+)\/ answers (\d+) instead of sending on to https:\/\/$/, 'appNote.redirect'],
+  [/^it ended on (\S+)$/, 'appNote.ended'],
+  [/^it ends on (\S+)$/, 'appNote.ends'],
+  [/^it is valid for (\d+) days$/, 'appNote.validDays'],
+  [/^it accepts (TLS [\d.]+)$/, 'appNote.accepts'],
+  [/^it is for (.+), not (.+)$/, 'appNote.certFor'],
+  [/^no known authority issued it \((.*)\); browsers warn/, 'appNote.authority'],
+  [/^endpoints: (.*)$/, 'appNote.endpoints'],
+];
+
+// appDetail says a detail, or a note of the scan, in the reader's language,
+// when the page knows it.
+function appDetail(d) {
+  if (!d || lang === 'en') return d || '';
+  if ((STRINGS[lang] || {})['appDetail.' + d]) return t('appDetail.' + d);
+  for (const [re, key] of APP_NOTES) {
+    const m = re.exec(d);
+    if (m && (STRINGS[lang] || {})[key]) return t(key, ...m.slice(1));
+  }
+  return d;
+}
+
+// appWatch waits for the app being scanned in the cluster shown, asking how
+// it goes every few seconds, and loads what it found once it is done.
+function appWatch(data) {
+  const cluster = data.cluster;
+  if (!data.running || appUI.watching === cluster) return;
+  appUI.watching = cluster;
+  const on = () => state.view === 'appscan' && state.cluster === cluster && appUI.watching === cluster;
+  (async () => {
+    try {
+      while (on()) {
+        await new Promise(r => setTimeout(r, 3000));
+        if (!on()) return;
+        let st;
+        try {
+          st = await api(clusterPath(cluster) + '/appscan');
+        } catch (e) {
+          if (e.status === 401) return;
+          continue;
+        }
+        if (!on()) return;
+        if (!st.running) {
+          appUI.watching = '';
+          refresh();
+          return;
+        }
+      }
+    } finally {
+      if (appUI.watching === cluster) appUI.watching = '';
+    }
+  })();
+}
+
+async function appScanNow(x) {
+  const cluster = state.cluster;
+  appUI.busy = true;
+  renderContent();
+  try {
+    await api(clusterPath(cluster) + '/appscan/targets/' + enc(x.id) + '/scan', { method: 'POST' });
+    appUI.target = x.id;
+    toast(t('appStarted'));
+  } catch (e) {
+    if (e.status !== 401) toast(e.message, true);
+  }
+  appUI.busy = false;
+  if (state.view === 'appscan' && state.cluster === cluster) refresh();
+}
+
+async function appRemove(x) {
+  const ok = await ask({ title: t('appRemoveTitle'), message: x.name + ' (' + x.address + '). ' + t('appRemoveConfirm'), confirm: t('appRemove'), danger: true });
+  if (!ok) return;
+  try {
+    await api(clusterPath(x.cluster) + '/appscan/targets/' + enc(x.id), { method: 'DELETE' });
+  } catch (e) {
+    if (e.status !== 401) toast(e.message, true);
+    return;
+  }
+  toast(t('appRemoved'));
+  if (appUI.target === x.id) appUI.target = '';
+  if (state.view === 'appscan') refresh();
+}
+
+// appForm adds an app to scan, or changes x. The users' tokens are never
+// shown again: a user left without one keeps the kept one.
+function appForm(x) {
+  const v = Object.assign({ kind: 'service', port: 80, identities: [] }, x || {});
+  const text = (value, attrs) => h('input', Object.assign({ type: 'text', value: value == null ? '' : String(value), autocomplete: 'off', spellcheck: 'false' }, attrs));
+  const lines = el => el.value.split('\n').map(s => s.trim()).filter(Boolean);
+  const name = text(v.name, { maxlength: '60', placeholder: 'shop' });
+  const kind = h('select', null, ['service', 'pod', 'url'].map(k => h('option', { value: k, selected: k === v.kind }, t('appKind.' + k))));
+  const url = text(v.url, { class: 'mono', inputmode: 'url', placeholder: 'https://shop.example.com/' });
+  const ns = text(v.namespace, { class: 'mono', list: 'app-namespaces', placeholder: 'shop' });
+  const nsList = h('datalist', { id: 'app-namespaces' }, (state.namespaces || []).map(n => h('option', { value: n.name })));
+  const obj = text(v.object, { class: 'mono', placeholder: 'web' });
+  const port = h('input', { type: 'number', min: '1', max: '65535', value: String(v.port || 80) });
+  const https = h('input', { type: 'checkbox', checked: !!v.https });
+  const paths = h('textarea', { rows: '3', class: 'mono', spellcheck: 'false', placeholder: '/api/\n/swagger.json' }, (v.paths || []).join('\n'));
+  const exclude = h('textarea', { rows: '3', class: 'mono', spellcheck: 'false', placeholder: '/admin/' }, (v.exclude || []).join('\n'));
+  const active = h('input', { type: 'checkbox', checked: !!v.active });
+  const maxRequests = h('input', { type: 'number', min: '1', max: '3000', value: v.maxRequests ? String(v.maxRequests) : '', placeholder: '400' });
+  const perSecond = h('input', { type: 'number', min: '1', max: '20', value: v.perSecond ? String(v.perSecond) : '', placeholder: '5' });
+  const every = h('input', { type: 'number', min: '0', max: '720', value: String(v.everyHours || 0) });
+  const users = h('div');
+  const rows = [];
+  const addUser = h('button', { type: 'button', class: 'btn small' }, '+ ' + t('appAddUser'));
+  const user = u => {
+    const r = {
+      name: text(u.name, { maxlength: '40', placeholder: 'ayse' }),
+      header: text(u.header || 'Authorization', { class: 'mono', maxlength: '100' }),
+      value: h('input', { type: 'password', autocomplete: 'new-password', placeholder: u.valueSet ? t('appKeep') : 'Bearer …' }),
+    };
+    r.el = h('div', { class: 'field-row app-user' }, dialogField(t('appUserName'), r.name), dialogField(t('appHeader'), r.header), dialogField(t('appToken'), r.value),
+      button('✕', () => {
+        rows.splice(rows.indexOf(r), 1);
+        r.el.remove();
+        addUser.disabled = rows.length >= 5;
+      }, 'small'));
+    rows.push(r);
+    users.append(r.el);
+    addUser.disabled = rows.length >= 5;
+  };
+  addUser.addEventListener('click', () => user({}));
+  v.identities.forEach(user);
+  const objLabel = h('span', null);
+  const urlPart = dialogField(t('appURL'), url);
+  const k8sPart = h('div', null,
+    h('div', { class: 'field-row three' }, dialogField(t('appNamespace'), ns), h('label', { class: 'field' }, objLabel, obj), dialogField(t('appPort'), port)),
+    h('label', { class: 'check-line' }, https, t('appHTTPS')));
+  const show = () => {
+    const u = kind.value === 'url';
+    urlPart.hidden = !u;
+    k8sPart.hidden = u;
+    objLabel.textContent = t('appObject.' + (u ? 'service' : kind.value));
+  };
+  kind.addEventListener('change', show);
+  show();
+  const note = formNote();
+  const save = h('button', { type: 'submit', class: 'btn primary' }, t('appSave'));
+  const cluster = state.cluster;
+  const form = h('form', {
+    class: 'dialog wide',
+    onsubmit: async e => {
+      e.preventDefault();
+      const body = {
+        name: name.value.trim(), kind: kind.value, url: url.value.trim(), namespace: ns.value.trim(), object: obj.value.trim(),
+        port: Number(port.value) || 0, https: https.checked, paths: lines(paths), exclude: lines(exclude),
+        identities: rows.map(r => ({ name: r.name.value.trim(), header: r.header.value.trim(), value: r.value.value })),
+        active: active.checked, maxRequests: Number(maxRequests.value) || 0, perSecond: Number(perSecond.value) || 0, everyHours: Number(every.value) || 0,
+      };
+      save.disabled = true;
+      try {
+        const saved = await api(clusterPath(cluster) + '/appscan/targets' + (x ? '/' + enc(x.id) : ''), { method: x ? 'PUT' : 'POST', body });
+        close();
+        toast(t('appSaved'));
+        appUI.target = saved.id;
+        if (state.view === 'appscan') refresh();
+      } catch (err) {
+        if (err.status !== 401) note.say(err.message, 'bad');
+        save.disabled = false;
+      }
+    },
+  },
+  h('h2', null, x ? t('appEditTitle') : t('appNewTitle')),
+  h('div', { class: 'field-row' }, dialogField(t('appName'), name, t('appNameHelp')), dialogField(t('appKind'), kind)),
+  urlPart, k8sPart, nsList,
+  h('div', { class: 'field-row' }, dialogField(t('appPaths'), paths, t('appPathsHelp')), dialogField(t('appExclude'), exclude, t('appExcludeHelp'))),
+  h('fieldset', null, h('legend', null, t('appUsers')), h('p', { class: 'muted small-text' }, t('appUsersHelp')), users, addUser),
+  h('label', { class: 'check-line' }, active, t('appActive')),
+  h('p', { class: 'muted small-text' }, t('appActiveHelp')),
+  h('div', { class: 'field-row' }, dialogField(t('appMaxRequests'), maxRequests), dialogField(t('appPerSecond'), perSecond),
+    dialogField(t('appEveryHours'), every, t('appEveryHelp'))),
+  note,
+  h('div', { class: 'dialog-actions' }, button(t('cancel'), () => close()), save));
+  const close = modal(form);
+  name.focus();
+}
+
+function appCounts(x) {
+  if (!x.scanned) return h('span', { class: 'muted' }, x.running ? t('appRunning') : t('appNever'));
+  const sevs = SEC_SEVERITIES.filter(s => (x.counts || {})[s]);
+  if (!sevs.length) return h('span', { class: 'status-ok' }, '✓ ' + t('appClean'));
+  return h('span', { class: 'chips' }, sevs.map(s => h('span', { class: 'label-chip app-count', title: t('sev.' + s) }, h('span', { class: 'dot ' + secKind(s) }), String(x.counts[s]))));
+}
+
+function appTargetsPanel(data) {
+  const list = data.targets || [];
+  const pick = x => {
+    appUI.target = x.id;
+    Object.assign(appUI, { check: '', sev: '' });
+    renderContent();
+  };
+  return h('section', { class: 'panel' },
+    h('div', { class: 'issue' },
+      h('div', { class: 'what' }, h('div', { class: 'detail' }, t('appHint'))),
+      h('div', { class: 'actions' }, h('button', { type: 'button', class: 'btn primary', onclick: () => appForm(null) }, '+ ' + t('appAdd')))),
+    list.length ? h('div', { class: 'table-wrap' }, h('table', { class: 'flat' },
+      h('thead', null, h('tr', null, ['name', 'where', 'users', 'last', 'found'].map(k => h('th', null, t('app.col.' + k))), h('th'))),
+      h('tbody', null, list.map(x => h('tr', { class: x.id === appUI.target ? 'chosen' : null },
+        h('td', null, h('a', { href: '#', class: 'ns-link', onclick: e => { e.preventDefault(); pick(x); } }, x.name),
+          x.active ? h('div', null, h('span', { class: 'label-chip warn', title: t('appActiveHelp') }, t('appActiveBadge'))) : null),
+        h('td', null, mono(x.address), h('div', { class: 'muted small-text' }, x.everyHours ? t('appEvery', span(x.everyHours * 3600e3)) : t('appManual'))),
+        h('td', null, x.identities.length ? x.identities.map(i => h('div', null, i.name,
+          h('span', { class: 'muted small-text' }, ' · ' + i.header + (i.valueSet ? '' : ' · ' + t('appNoToken'))))) : h('span', { class: 'muted' }, t('appAnyone'))),
+        h('td', null, x.running ? h('span', { class: 'status-warn' }, '⏳ ' + t('appRunning')) : x.scanned ? ago(x.scanned) : h('span', { class: 'muted' }, t('appNever')),
+          x.error && !x.running ? h('div', { class: 'status-bad small-text' }, '⚠ ' + x.error) : null),
+        h('td', null, appCounts(x)),
+        h('td', { class: 'actions-cell' },
+          h('button', { type: 'button', class: 'btn small', disabled: !data.capable || !!data.running || appUI.busy, onclick: () => appScanNow(x) }, t('appScanBtn')),
+          button(t('appEditBtn'), () => appForm(x), 'small'),
+          button(t('appRemove'), () => appRemove(x), 'small')))))))
+      : h('div', { class: 'empty-note' }, t('appNone')));
+}
+
+// appAccept accepts an app's finding, or more like it: this one, those at
+// its path, all of the app's of its check, or all of the cluster's apps'.
+function appAccept(x, f) {
+  const ns = x.namespace || '';
+  const scopes = [];
+  if (f.key) scopes.push({ label: t('secScopeExact', f.key), body: { namespace: ns, object: f.object, key: f.key } });
+  if (f.path) scopes.push({ label: t('appScopePath', f.path.split('?')[0]), body: { namespace: ns, object: f.object } });
+  scopes.push({ label: t('appScopeApp', x.name), body: { namespace: ns, object: 'App/' + x.name + '/*' } });
+  scopes.push({ label: t('appScopeAll'), body: {} });
+  secAcceptDialog({ ...f, namespace: ns }, { scopes, title: appTitle(f), where: [x.name, f.path, f.identity, f.key].filter(Boolean).join(' · ') });
+}
+
+function appFindingRow(x, f, accepted) {
+  const s = f.suppressed ? accepted.get(f.suppressed) : null;
+  // The line a secret was on, unless it says no more than its name and
+  // masked value above it.
+  const rest = (f.excerpt || '').split(f.masked || '\0').join('').split(f.key || '\0').join('').replace(/[\s=:"',;]/g, '');
+  return h('tr', null,
+    h('td', null, sevPill(f.severity)),
+    h('td', null, f.path ? mono(f.path) : h('span', { class: 'muted' }, t('appWhole')),
+      f.count > 1 ? h('div', { class: 'muted small-text' }, t('appCount', f.count)) : null,
+      f.identity ? h('div', { class: 'muted small-text' }, t('appAs', f.identity)) : null),
+    h('td', null,
+      h('div', { class: 'chips' }, h('span', null, appTitle(f)),
+        f.suppressed ? h('span', { class: 'label-chip warn', title: s ? s.reason + ' (' + s.by + ')' : null }, t('secAcceptedBadge')) : null),
+      f.key || f.masked ? h('div', { class: 'small-text' }, f.key ? mono(f.key) : null, f.key && f.masked ? ' = ' : null, f.masked ? mono(f.masked) : null,
+        f.line ? ' · ' + t('secLine', f.line) : null,
+        f.fingerprint ? h('span', { class: 'muted', title: t('secFingerprint') }, ' · #' + f.fingerprint) : null) : null,
+      rest ? h('div', { class: 'mono muted small-text' }, f.excerpt) : null,
+      f.detail ? h('div', { class: 'muted small-text' }, appDetail(f.detail)) : null),
+    h('td', { class: 'actions-cell' }, f.suppressed ? null : button(t('secAccept'), () => appAccept(x, f), 'small')));
+}
+
+// appCSV downloads the findings the filters leave, secrets only masked.
+function appCSV(x, rows, accepted) {
+  const cols = ['severity', 'check', 'finding', 'path', 'identity', 'key', 'masked', 'fingerprint', 'line', 'excerpt', 'detail', 'count', 'accepted', 'acceptedBy'];
+  const lines = [cols.join(',')];
+  for (const f of rows) {
+    const s = f.suppressed ? accepted.get(f.suppressed) : null;
+    lines.push([f.severity, f.check, appTitle(f), f.path, f.identity, f.key, f.masked, f.fingerprint, f.line || '', f.excerpt, f.detail,
+      f.count || '', s ? s.reason : f.suppressed ? 'yes' : '', s ? s.by : ''].map(csvCell).join(','));
+  }
+  const day = new Date().toISOString().slice(0, 10);
+  download('﻿' + lines.join('\r\n') + '\r\n', 'kartal-appscan-' + x.cluster + '-' + x.name + '-' + day + '.csv');
+}
+
+function appFindingsPanel(data, x) {
+  const all = x.findings || [];
+  const accepted = new Map((data.suppressions || []).map(s => [s.id, s]));
+  // An alert's link names its app (App/name): that picks the app, and
+  // searches nothing.
+  const words = state.q.toLowerCase().split(/\s+/).filter(w => w && !w.startsWith('app/'));
+  const searched = words.length ? all.filter(f => matches(words, [f.check, appTitle(f), f.title, f.severity, t('sev.' + f.severity),
+    f.path, f.identity, f.key, f.detail])) : all;
+  const pool = searched.filter(f => appUI.accepted || !f.suppressed);
+  const hiddenAccepted = appUI.accepted ? 0 : searched.length - pool.length;
+  const ofCheck = appUI.check ? pool.filter(f => f.check === appUI.check) : pool;
+  const ofSev = appUI.sev ? pool.filter(f => f.severity === appUI.sev) : pool;
+  const rows = appUI.sev ? ofCheck.filter(f => f.severity === appUI.sev) : ofCheck;
+  const counts = {};
+  for (const f of ofCheck) counts[f.severity] = (counts[f.severity] || 0) + 1;
+  const checks = new Map();
+  for (const f of ofSev) {
+    const c = checks.get(f.check) || { check: f.check, title: secCheckTitle(f.check, f.title), worst: f.severity, n: 0 };
+    c.n++;
+    if (secRank(f.severity) < secRank(c.worst)) c.worst = f.severity;
+    checks.set(f.check, c);
+  }
+  const chips = [...checks.values()].sort((a, b) => secRank(a.worst) - secRank(b.worst) || b.n - a.n || a.title.localeCompare(b.title));
+  const toggle = (label, on, flip, title) => h('button', {
+    type: 'button', class: on ? 'chip active' : 'chip', 'aria-pressed': String(on), title: title || null, onclick: () => { flip(); renderContent(); },
+  }, label);
+  const by = (who, scheduled) => (scheduled ? t('secBySchedule') : who ? t('secBy', who) : '');
+  const say = (key, at, who, scheduled) => t(key, ago(at), by(who, scheduled)).replace(/\s+/g, ' ');
+  const help = appUI.check && STRINGS.en['appHelp.' + appUI.check] ? t('appHelp.' + appUI.check) : '';
+  const shown = rows.slice(0, ROW_LIMIT);
+  return [
+    h('section', { class: 'panel' }, h('div', { class: 'issue' }, h('div', { class: 'what' },
+      h('div', { class: 'title' }, t('appFindingsOf', x.name), ' ', h('span', { class: 'muted' }, x.address)),
+      x.running ? h('div', { class: 'status-warn' }, '⏳ ' + say('appScanning', x.started, x.startedBy, x.scheduled)) : null,
+      x.scanned ? h('div', { class: 'detail' }, say('secScanned', x.scanned, x.scannedBy, x.scannedScheduled) + ' · ' +
+        t('appLooked', x.requests || 0, x.pages || 0, x.millis < 1000 ? (x.millis || 0) + ' ms' : span(x.millis))) : x.running ? null : h('div', { class: 'detail' }, t('appNever')),
+      x.error && !x.running ? h('div', { class: 'status-bad' }, '⚠ ' + t('secFailed', ago(x.started), x.error)) : null))),
+    x.scanned && chips.length ? h('section', { class: 'panel' },
+      h('div', { class: 'db-list-head' }, h('strong', null, t('secChecks')),
+        chips.map(c => h('button', {
+          type: 'button', class: c.check === appUI.check ? 'chip active' : 'chip', 'aria-pressed': String(c.check === appUI.check),
+          title: t('sev.' + c.worst), onclick: () => { appUI.check = appUI.check === c.check ? '' : c.check; renderContent(); },
+        }, h('span', { class: 'dot ' + secKind(c.worst) }), c.title, h('span', { class: 'muted' }, String(c.n)))),
+        appUI.check ? button('✕ ' + t('secAllChecks'), () => { appUI.check = ''; renderContent(); }, 'small') : null),
+      help ? h('div', { class: 'issue' }, h('div', { class: 'what' },
+        h('div', { class: 'title' }, secCheckTitle(appUI.check)), h('div', { class: 'detail' }, help))) : null) : null,
+    x.scanned ? h('section', { class: 'panel' },
+      h('div', { class: 'db-list-head' },
+        toggle(t('secAll') + ' ' + ofCheck.length, !appUI.sev, () => { appUI.sev = ''; }),
+        SEC_SEVERITIES.filter(s => counts[s] || appUI.sev === s).map(s => toggle(
+          [h('span', { class: 'dot ' + secKind(s) }), t('sev.' + s) + ' ' + (counts[s] || 0)], appUI.sev === s, () => { appUI.sev = appUI.sev === s ? '' : s; })),
+        h('span', { class: 'grow' }),
+        toggle(t('secShowAccepted'), appUI.accepted, () => { appUI.accepted = !appUI.accepted; }),
+        rows.length ? button(t('exCSV'), () => appCSV(x, rows, accepted)) : null),
+      shown.length ? h('div', { class: 'table-wrap' }, h('table', { class: 'flat' },
+        h('thead', null, h('tr', null, ['severity', 'where', 'finding'].map(k => h('th', null, t('sec.col.' + k))), h('th'))),
+        h('tbody', null, shown.map(f => appFindingRow(x, f, accepted)))))
+        : h('div', { class: 'empty-note' }, all.length ? t('secNothingShown') : t('appNothing')),
+      rows.length > shown.length ? h('div', { class: 'more-note' }, t('secMore', shown.length, rows.length)) : null,
+      hiddenAccepted ? h('div', { class: 'more-note' }, t('secHidden', t('secHiddenAccepted', hiddenAccepted))) : null,
+      x.truncated ? h('div', { class: 'more-note status-warn' }, t('secTruncated')) : null) : null,
+    (x.skipped || []).length ? panel('⚠ ' + t('secSkipped'), h('ul', null, x.skipped.map(s => h('li', null, appDetail(s)))), 'errors') : null,
+  ];
+}
+
+function renderAppScan(data) {
+  appWatch(data);
+  if (appUI.cluster !== data.cluster) Object.assign(appUI, { cluster: data.cluster, target: '', check: '', sev: '', named: '' });
+  const list = data.targets || [];
+  // An alert's link names the app, App/name: that picks it, once, and the
+  // apps picked after it stay picked.
+  const named = state.q.startsWith('App/') ? state.q.split(/\s/)[0] : '';
+  if (named && named !== appUI.named) {
+    const a = list.find(a => 'App/' + a.name === named);
+    if (a) Object.assign(appUI, { target: a.id, check: '', sev: '' });
+  }
+  appUI.named = named;
+  let x = list.find(a => a.id === appUI.target);
+  if (!x && list.length === 1) x = list[0];
+  return [
+    data.capable ? null : h('div', { class: 'banner' }, t('appOff')),
+    appTargetsPanel(data),
+    x ? appFindingsPanel(data, x) : null,
     secAcceptedPanel(data),
   ];
 }

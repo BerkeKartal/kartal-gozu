@@ -76,6 +76,8 @@ func TestNothingComesFromElsewhere(t *testing.T) {
 	}
 	// The example of the log store's address, for a server's logship.
 	files["logs.js"] = strings.Replace(files["logs.js"], "https://logs.example.org", "", 1)
+	// The example of an app's address, for the app scan.
+	files["app.js"] = strings.Replace(files["app.js"], "'https://shop.example.com/'", "", 1)
 	for name, body := range files {
 		for _, bad := range []string{"http://", "https://", "//cdn", "@import"} {
 			if strings.Contains(body, bad) {

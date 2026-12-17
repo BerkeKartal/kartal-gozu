@@ -1224,3 +1224,12 @@ table.sizing td > div + div { margin-top: 2px; }
 @media (prefers-reduced-motion: reduce) {
   .side, .nav-heading .caret { transition: none; }
 }
+
+/* App scan: the counts of an app's findings, a user's row in its form, and
+   the app whose findings are shown. */
+.label-chip.app-count { display: inline-flex; align-items: center; gap: 5px; }
+.field-row.app-user { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.4fr) auto; align-items: end; }
+table.flat tr.chosen td { background: var(--accent-soft); }
+@media (max-width: 900px) {
+  .field-row.app-user { grid-template-columns: minmax(0, 1fr); }
+}

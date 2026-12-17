@@ -172,5 +172,11 @@ func (s Settings) clone() Settings {
 			s.Robots[i].Expires = &t
 		}
 	}
+	s.AppTargets = slices.Clone(s.AppTargets)
+	for i, t := range s.AppTargets {
+		s.AppTargets[i].Paths = slices.Clone(t.Paths)
+		s.AppTargets[i].Exclude = slices.Clone(t.Exclude)
+		s.AppTargets[i].Identities = slices.Clone(t.Identities)
+	}
 	return s
 }

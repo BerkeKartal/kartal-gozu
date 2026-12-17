@@ -764,7 +764,7 @@ func TestEveryKindHasATitle(t *testing.T) {
 	kinds := []string{"AgentOffline", "NodeNotReady", "NodePressure", "PodFailing", "WorkloadDegraded", "JobFailed",
 		"VolumeClaimUnbound", "VolumeFilling", "NodeDiskFilling", "CertificateExpiring", "URLDown", MetricLimit, LogLimit,
 		RolloutStuck, AgentVersion, RegistryUnreachable, RegistryMetadata, RegistryJobFailed, RegistryDamaged, RegistryQuota,
-		RegistryVulnerableRunning, RegistryStoreFull, RegistryStoreProblem, SecurityFinding}
+		RegistryVulnerableRunning, RegistryStoreFull, RegistryStoreProblem, SecurityFinding, AppFinding}
 	for _, k := range kinds {
 		if titles[k] == "" {
 			t.Errorf("%s has no title", k)

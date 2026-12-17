@@ -49,6 +49,7 @@ Lists come from each agent's latest snapshot, a few seconds old; get_resource, p
 Actions (restart, scale, rollback, deleting a pod, cordoning a node, running or suspending a CronJob) need the operator role where they act, and the cluster's agent must allow changes ("write" among its capabilities in list_clusters).
 Running a command in a container (exec_in_pod) and saving an object (edit_resource) need the admin role where they act, and the agent's "exec" or "edit" capability. Save with edit_resource only after a dry run the person has seen.
 An admin of a whole cluster sees with security_findings what its latest security scan found (weak settings, secrets in the open, who may do what), and starts one with security_scan.
+Web apps admins set up are scanned from the outside by the cluster's agent: app_scan_findings shows what their latest scans found, app_scan starts one.
 With an image registry: list_registry_projects, list_artifacts and image_vulnerabilities show what it holds and what its scans found (vulnerabilities, and secrets left in images' files, masked), and running_vulnerabilities which vulnerable images run where.
 Every action is written to the audit log with your user's name. Ask the person you work for before you change anything.`
 
@@ -805,6 +806,42 @@ var mcpTools = []tool{
 		args: []toolArg{clusterArg()},
 		call: func(a toolArgs) (string, string, any, error) {
 			return http.MethodPost, clusterURL(a) + "/security/scan", nil, nil
+		},
+	},
+	{
+		name: "app_scan_findings", title: "App scan findings", role: auth.Admin, readOnly: true, repeat: true,
+		doc: "The web apps admins set up to scan in a cluster (at an address, or a Service or a Pod), and what the latest scan of each found, the most severe first: " +
+			"files left open (.env, .git, configuration, backups, Actuator), secrets in pages and answers (masked: their start and length), error details, " +
+			"missing headers and weak cookies, certificates, CORS, addresses anyone is answered that need signing in elsewhere, weak tokens, " +
+			"and, where the active checks are on, input shown back unencoded, SQL errors on a quote, open redirects and tokens accepted changed. " +
+			"Each app has its id, which app_scan takes; each finding its check, severity, path and detail, and the acceptance (suppressed) if an admin accepted it. " +
+			"Needs the admin role of the whole cluster, and an agent that scans apps (\"appscan\" among its capabilities in list_clusters).",
+		args: []toolArg{clusterArg(),
+			{name: "app", typ: "string", doc: "Only this app, by its name or id."},
+			{name: "severity", typ: "string", doc: "Only those of this severity and worse.", enum: []string{"CRITICAL", "HIGH", "MEDIUM", "LOW"}},
+			{name: "include_accepted", typ: "boolean", doc: "Also those an admin accepted."},
+			{name: "limit", typ: "integer", doc: "How many of each app's at most (100 when left out); omitted counts the rest.", min: 1, max: maxFindingsLimit}},
+		call: func(a toolArgs) (string, string, any, error) {
+			if !a.has("limit") {
+				a["limit"] = 100
+			}
+			q := set(url.Values{}, a, "app", "severity", "limit")
+			q.Set("findings", "true")
+			if !a.flag("include_accepted") {
+				q.Set("accepted", "false")
+			}
+			return http.MethodGet, withQuery(clusterURL(a)+"/appscan", q), nil, nil
+		},
+	},
+	{
+		name: "app_scan", title: "Scan a web app", role: auth.Admin, repeat: true,
+		doc: "Starts a scan of a web app that admins set up (app_scan_findings lists them, with their ids), from the cluster's agent: " +
+			"requests with GET alone, at a bounded pace and number, never to sign out or delete; the active checks only where the app's admins turned them on. " +
+			"It runs in the background, a few minutes; app_scan_findings shows what it found once it has ended (running is false). " +
+			"One app of a cluster is scanned at a time. Needs the admin role of the whole cluster; the scan is written to the audit log.",
+		args: []toolArg{clusterArg(), {name: "app", typ: "string", doc: "The app's id, as app_scan_findings gives it.", required: true}},
+		call: func(a toolArgs) (string, string, any, error) {
+			return http.MethodPost, clusterURL(a) + "/appscan/targets/" + url.PathEscape(a.str("app")) + "/scan", nil, nil
 		},
 	},
 	{

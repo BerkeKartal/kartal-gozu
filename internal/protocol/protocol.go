@@ -72,6 +72,10 @@ const (
 	// CapabilitySecurity covers security scans (CommandSecurityScan), which
 	// read the workloads' setups and the ConfigMaps' contents.
 	CapabilitySecurity = "security"
+	// CapabilityAppScan covers scanning web apps that admins name
+	// (CommandAppScan): HTTP requests from the agent to them, as anyone
+	// and as the users whose tokens the admins give.
+	CapabilityAppScan = "appscan"
 )
 
 // Resources is an amount of CPU (millicores), memory (bytes), pod slots and
@@ -606,6 +610,9 @@ const (
 	// CommandSecurityScan looks at how the cluster's workloads are set up
 	// for security and returns a SecurityReport.
 	CommandSecurityScan = "security-scan"
+	// CommandAppScan scans the web app of the command's AppScan and returns
+	// an AppScanReport.
+	CommandAppScan = "app-scan"
 )
 
 // SecurityReport is what a security scan of a cluster found: risky setups
@@ -880,6 +887,84 @@ type Command struct {
 	Metrics []string `json:"metrics,omitempty"`
 	// HTTP is the request of CommandHTTP.
 	HTTP *HTTPRequest `json:"http,omitempty"`
+	// AppScan is what CommandAppScan scans.
+	AppScan *AppScanRequest `json:"appScan,omitempty"`
+}
+
+// AppScanRequest is a web app to scan, and how. The app is at URL (Kind
+// "url"), or is the Service or the Pod Name in Namespace (Kind "service" or
+// "pod") on Port, over HTTPS when HTTPS is set.
+type AppScanRequest struct {
+	Kind      string `json:"kind"`
+	URL       string `json:"url,omitempty"`
+	Namespace string `json:"namespace,omitempty"`
+	Name      string `json:"name,omitempty"`
+	Port      int    `json:"port,omitempty"`
+	HTTPS     bool   `json:"https,omitempty"`
+	// Paths are where to start besides the app's root, such as /api/ or
+	// an OpenAPI description; Exclude are paths never asked for, with what
+	// they start.
+	Paths   []string `json:"paths,omitempty"`
+	Exclude []string `json:"exclude,omitempty"`
+	// Identities are the users to ask as, by their tokens: what each sees
+	// is compared with what anyone sees.
+	Identities []AppIdentity `json:"identities,omitempty"`
+	// Active adds the checks that send made-up input (a harmless marker, a
+	// quote, an address of the reserved .invalid domain) and changed
+	// tokens: only for apps whose owners agreed to it.
+	Active bool `json:"active,omitempty"`
+	// MaxRequests and PerSecond bound the requests (defaults when 0).
+	MaxRequests int `json:"maxRequests,omitempty"`
+	PerSecond   int `json:"perSecond,omitempty"`
+}
+
+// AppIdentity is a user an app scan asks as: each of its requests carries
+// Header set to Value ("Authorization: Bearer ..."). Value is a secret: no
+// report holds it, and it is not logged.
+type AppIdentity struct {
+	Name   string `json:"name"`
+	Header string `json:"header"`
+	Value  string `json:"value"`
+}
+
+// AppScanReport is what an app scan found.
+type AppScanReport struct {
+	// Target is the address scanned: its root.
+	Target   string       `json:"target"`
+	Findings []AppFinding `json:"findings"`
+	// Requests counts those made; Pages the addresses looked at.
+	Requests int `json:"requests"`
+	Pages    int `json:"pages"`
+	// Skipped says what could not be done, and why: the requests ran out,
+	// the app did not accept an identity's token.
+	Skipped   []string `json:"skipped,omitempty"`
+	Truncated bool     `json:"truncated,omitempty"`
+	Millis    int64    `json:"millis"`
+}
+
+// AppFinding is one thing an app scan found.
+type AppFinding struct {
+	// Check says what was found ("app-git"), and Severity how bad it is:
+	// CRITICAL, HIGH, MEDIUM or LOW.
+	Check    string `json:"check"`
+	Severity string `json:"severity"`
+	Title    string `json:"title"`
+	// Path is where: the address's path, and its query when that matters;
+	// empty for all of the app, as for its certificate.
+	Path string `json:"path,omitempty"`
+	// Identity names the user it was found as; empty for anyone.
+	Identity string `json:"identity,omitempty"`
+	// Detail tells what exactly: the header, how the answers differed.
+	Detail string `json:"detail,omitempty"`
+	// For a secret in an answer, as in SecurityFinding: the name it was set
+	// to, its start and length, its fingerprint, and the line, masked.
+	Key         string `json:"key,omitempty"`
+	Masked      string `json:"masked,omitempty"`
+	Fingerprint string `json:"fingerprint,omitempty"`
+	Line        int    `json:"line,omitempty"`
+	Excerpt     string `json:"excerpt,omitempty"`
+	// Count is how many addresses showed it, when more than one.
+	Count int `json:"count,omitempty"`
 }
 
 type Result struct {

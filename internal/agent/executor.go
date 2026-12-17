@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/url"
 	"regexp"
 	"slices"
@@ -84,14 +85,21 @@ type Executor struct {
 	// fingerprints of the secrets they find.
 	AllowSecurity bool
 	SecurityKey   []byte
-	Namespaces    []string
-	MaxLogBytes   int64
-	Now           func() time.Time
+	// AllowAppScan enables app scans (appscan.go): HTTP requests to the web
+	// apps that admins name, inside the cluster and out. AppDial, when set,
+	// makes their connections (the demo).
+	AllowAppScan bool
+	AppDial      func(ctx context.Context, network, addr string) (net.Conn, error)
+	Namespaces   []string
+	MaxLogBytes  int64
+	Now          func() time.Time
 
 	netMu    sync.Mutex
 	netPlace *netCheckImage
 	// scanning is set while a security scan runs: one at a time.
 	scanning atomic.Bool
+	// appScanning is set while an app scan runs: one at a time.
+	appScanning atomic.Bool
 }
 
 // Capabilities lists what the executor may do beyond reading, for the
@@ -118,6 +126,9 @@ func (e *Executor) Capabilities() []string {
 	}
 	if e.AllowSecurity {
 		out = append(out, protocol.CapabilitySecurity)
+	}
+	if e.AllowAppScan {
+		out = append(out, protocol.CapabilityAppScan)
 	}
 	return out
 }
@@ -257,6 +268,11 @@ func (e *Executor) run(ctx context.Context, cmd protocol.Command) (string, error
 			return "", errSecurityDisabled
 		}
 		return e.securityScan(ctx)
+	case protocol.CommandAppScan:
+		if !e.AllowAppScan {
+			return "", errAppScanDisabled
+		}
+		return e.appScan(ctx, cmd)
 	case protocol.CommandScrape, protocol.CommandSample, protocol.CommandCollect:
 		if cmd.Path == "" {
 			cmd.Path = "/metrics"

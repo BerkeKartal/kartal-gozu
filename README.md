@@ -297,6 +297,9 @@ where it was left. A server with a [log store](#logs) has a space for it,
 - **Security scan** (for admins of the whole cluster): how the cluster's
   workloads are set up for security, and what they keep in the open; see
   [Security scans](#security-scans).
+- **App scan** (for admins of the whole cluster): web apps of the cluster,
+  or at an address, scanned from the outside as a browser would, with
+  users' tokens if given; see [App scans](#app-scans).
 - **Network map:** how traffic reaches the pods, left to right, a namespace
   at a time: where it comes in (Traefik's entry points with their ports,
   and the hostPort, host network, LoadBalancer or NodePort that opens them;
@@ -721,6 +724,7 @@ problem that is still there once more.
 | Rollout stuck | a new version is not out after 10 minutes: not every replica runs it and is ready |
 | Agent version differs | a cluster's agent has run another version than the server for 30 minutes, which may not report all the server asks of it; nothing is told while either was built without a version |
 | Security finding | the latest [security scan](#security-scans) found something high or critical in an object (a privileged container, a password in a ConfigMap, a workload whose token can do everything; the level is `KARTAL_SECURITY_ALERT_SEVERITY`): one alert per object, a warning, until a scan no longer finds it or it is accepted. The cluster's own namespaces raise none |
+| App scan finding | the latest [app scan](#app-scans) of an app found something high or critical (a `.env` or `.git` left open, a secret in a page, a token whose signature is not checked; the level is `KARTAL_SECURITY_ALERT_SEVERITY`): one alert per app, a warning, until a scan no longer finds it or it is accepted |
 
 The levels can be changed with `KARTAL_ALERT_VOLUME_WARNING` and
 `KARTAL_ALERT_VOLUME_CRITICAL` (percent), `KARTAL_ALERT_NODE_DISK_WARNING`
@@ -1233,6 +1237,81 @@ is kept in memory, and the server scans again soon after a restart. With
 `KARTAL_SECURITY_SCAN_EVERY=off`, alerts restored from `alerts.json` stay
 until an admin scans again.
 
+## App scans
+
+The cluster's agent can also look at a web app the way a browser, and a
+careful attacker, would: from the outside, through its address. An admin of
+the whole cluster adds the app on the **App scan** page, as a Service (`name`
+and port, in its namespace), a Pod, or an address (`https://shop.example.org/`,
+reached through the agent's proxy if it has one), and the cluster's agent
+scans it, if it runs with `KARTAL_APP_SCAN=true`. It looks at:
+
+- **How it is served:** plain HTTP, HTTP not sent on to HTTPS,
+  Strict-Transport-Security, the certificate (expired, ending within 30
+  days, not trusted, for another name) and TLS 1.0 or 1.1, for addresses;
+  Content-Security-Policy, `nosniff`, framing by other sites, session
+  cookies without `HttpOnly`, `Secure` or `SameSite`, and CORS that lets any
+  site read its answers, with the user's cookies or without.
+- **What it leaves in the open:** `.env` files, `.git`, configuration files
+  (`appsettings.json`, but not a Blazor WebAssembly app's, which is the
+  browser's, unless it holds a secret; `web.config`, `application.yml` …),
+  backups and dumps, credentials (a private key, `.aws/credentials`,
+  `.docker/config.json`, `.htpasswd` …), Spring Boot Actuator (its `env`,
+  `httpexchanges`, and whether it offers a heap dump, which is never
+  downloaded), debug and status pages (Werkzeug, H2, phpinfo, pprof,
+  server-status …), error logs, directory listings, source maps, GraphQL
+  introspection, the version of its software, error pages with their stack
+  traces, and API descriptions.
+- **What its pages and answers hold:** passwords, keys and tokens, found as
+  the [security scan](#security-scans) finds them, masked and fingerprinted
+  the same way; personal data (national ID numbers, card numbers, IBANs,
+  e-mail addresses and phone numbers) shown to anyone; password forms over
+  plain HTTP.
+- **What it answers without signing in:** given up to five users' tokens
+  (an `Authorization` header or a session cookie), the scan asks for what
+  they are answered, then asks for the same addresses as anyone. An address
+  that answers anyone the data a signed-in user got, while others beside it
+  ask anyone to sign in (`/api/orders` beside `/api/me`), is a finding; files
+  and what an app keeps apart (`/manifest.json`, `/public/…`) are not. Each
+  user's token is tried where signing in is needed, and one the app refuses
+  is told. Tokens that are JWTs are read too: unsigned, never expiring,
+  valid for more than a day, or with a secret inside.
+- **Active checks**, only where an admin turns them on for the app: whether
+  it takes a token whose signature was changed, or an unsigned one, or the
+  token in the address (`?access_token=`, which then is in the app's logs),
+  and whether a value sent to it comes back as markup, makes its database
+  fail on a quote, or sends users to any address. The test values are
+  harmless markers.
+
+It starts from the app's address and the paths it is given, follows links,
+`robots.txt`, `sitemap.xml` and OpenAPI documents, and stays on the app's
+host, under its path, and away from the paths it is told to leave alone. It
+asks with GET alone, never for an address with words such as `logout`,
+`delete`, `reset`, `run` or `send` in it, at most `perSecond` requests a second (5, up to 20)
+and `maxRequests` requests in all (400, up to 3000), and never follows
+redirects. Use test users: the scan sees what they may see, and the active
+checks send what they send. Only the findings leave the cluster, secrets
+masked; the scan of a Service or a Pod skips what only matters to an
+address (HTTPS, certificates, metrics open to anyone).
+
+The apps and their users' tokens are kept with the UI's settings
+(`KARTAL_SETTINGS_SECRET`, or `KARTAL_SETTINGS_FILE`): put the settings in a
+Secret. A token is never shown again, in the page, the API, the audit log or
+to an assistant; changing the app's address forgets its users' tokens, so
+that they are not sent to the new one. An app can be scanned every few hours
+(`everyHours`), one app of a cluster at a time, or when an admin asks. The
+findings are accepted as the security scan's are, for the address, the app or
+every app of the cluster (renaming the app keeps them), and a high or critical one (`KARTAL_SECURITY_ALERT_SEVERITY`)
+raises an *App scan finding* alert for the app. The latest scan of each app
+is kept in memory. An assistant reads the findings with the
+`app_scan_findings` [MCP tool](#mcp-ai-assistants-and-agents) and scans with
+`app_scan`. Adding, changing, removing and scanning apps are written to the
+audit log.
+
+The agent reaches the app as any client in the cluster does: a
+NetworkPolicy that limits what reaches the app, or what the agent's
+namespace may reach, must let it through.
+
 ## Configuration
 
 ### Server
@@ -1304,6 +1383,7 @@ until an admin scans again.
 | `KARTAL_NETWORK_CHECK_IMAGE` | *(the agent's own)* | Image of the check pods; it must hold `/usr/local/bin/kartal-agent` |
 | `KARTAL_SECURITY_SCAN` | `false` | Allow [security scans](#security-scans) (with `rbac-security.yaml` for the cluster's roles) |
 | `KARTAL_SECURITY_KEY` / `_FILE` | *(the agent's token)* | Keys the fingerprints of the secrets a scan finds; the same key in several clusters makes a password used in more than one show the same fingerprint |
+| `KARTAL_APP_SCAN` | `false` | Allow [app scans](#app-scans): the agent asks the apps admins add for their pages, from inside the cluster or, for an address, through its proxy |
 | `KARTAL_DATASOURCE_URLS` | — | Base URLs of the Prometheus and Elasticsearch servers that Explore may query through this agent, separated by commas |
 | `KARTAL_CA_FILE` | — | Extra CA file, if the server uses a private CA |
 | `KARTAL_INSECURE_SKIP_VERIFY` | `false` | Skip TLS verification (testing only) |
@@ -1726,6 +1806,8 @@ Clients set up with JSON take the same address and header:
 | `versions` | viewer | The versions that run (see [Updates & security](#the-web-ui)); vulnerabilities are not looked up by the server |
 | `security_findings` | admin | What the latest [security scan](#security-scans) of a cluster found, the most severe first, optionally of a severity and worse, a check or a namespace; without the cluster's own and the accepted unless asked. Needs the admin role of the whole cluster |
 | `security_scan` | admin | Starts a security scan of a cluster, which changes nothing |
+| `app_scan_findings` | admin | The apps set up for [app scans](#app-scans) in a cluster, with their ids, and what the latest scan of each found, the most severe first, optionally of one app, a severity and worse or a check; without the accepted unless asked. Needs the admin role of the whole cluster |
+| `app_scan` | admin | Starts a scan of an app, by its id; it asks the app with GET alone, and sends test values only where the app's active checks are on |
 | `audit_log` | operator | The changes people (and assistants) made |
 | `restart_workload`, `scale_workload`, `rollback_deployment`, `delete_pod`, `cordon_node`, `run_cronjob`, `suspend_cronjob` | operator | The actions of the UI, where the token's user is an operator and the cluster's agent allows changes |
 | `exec_in_pod` | admin | Runs a command in a container with `sh -c` and returns its output and exit code, where the agent allows `exec` |
@@ -1829,6 +1911,10 @@ is the least role a call needs. In the table, `{c}` is the cluster name.
 | POST | `/api/v1/clusters/{c}/security/scan` | admin of the whole cluster | Starts a scan; 409 while one runs or when the agent does not scan |
 | POST | `/api/v1/clusters/{c}/security/suppressions` | admin of the whole cluster | Body: `{"check", "namespace", "object", "container", "key", "reason", "until"}`; accepts the findings of the check it matches (an empty field matches all); `check` and `reason` are needed |
 | DELETE | `/api/v1/clusters/{c}/security/suppressions/{id}` | admin of the whole cluster | Takes an acceptance back |
+| GET | `/api/v1/clusters/{c}/appscan?findings=false&app=&severity=&check=&accepted=false&limit=` | admin of the whole cluster | The apps set up for [app scans](#app-scans), their users without their tokens (`valueSet`), whether one is being scanned, and when each was scanned last and how many findings of each severity it had; `findings=true` adds them, narrowed by the query. Also the acceptances of the apps' findings |
+| POST | `/api/v1/clusters/{c}/appscan/targets` | admin of the whole cluster | Body: `{"name", "kind": "service|pod|url", "namespace", "object", "port", "https", "url", "paths", "exclude", "identities": [{"name", "header", "value"}], "active", "maxRequests", "perSecond", "everyHours"}`; adds an app |
+| GET, PUT, DELETE | `/api/v1/clusters/{c}/appscan/targets/{id}` | admin of the whole cluster | An app, without its users' tokens; changes it (a user given without a `value` keeps the token kept, unless the address changed); removes it, its scan and its alert |
+| POST | `/api/v1/clusters/{c}/appscan/targets/{id}/scan` | admin of the whole cluster | Starts a scan of the app; 409 while one of the cluster's apps is scanned or when its agent does not scan apps, 503 when the agent is offline. App findings are accepted with `/security/suppressions`, `object` being `App/name/path` (or `App/name/*`) |
 | GET | `/api/v1/clusters/{c}/watches?namespace=&hours=1..24` | admin everywhere | The watched metrics with their values, averaged down to at most 360 points |
 | POST | `/api/v1/clusters/{c}/namespaces/{ns}/watches` | admin everywhere | Body: `{"name", "target", "port", "path", "metric", "labels", "rate", "aggregate", "above", "below"}`; `target` is `Deployment/web` (each of its running pods), a StatefulSet, a DaemonSet or `Pod/web-1`; `aggregate` is `sum`, `avg`, `max` or `min`. A name that another watch of the namespace has gets a number, such as `requests (2)` |
 | PUT | `/api/v1/clusters/{c}/namespaces/{ns}/watches/{id}` | admin everywhere | Same body; changes a watch of that namespace |

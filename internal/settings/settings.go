@@ -45,6 +45,8 @@ type Settings struct {
 	Users        []User        `json:"users,omitempty"`
 	Groups       []Group       `json:"groups,omitempty"`
 	Robots       []Robot       `json:"robots,omitempty"`
+	// AppTargets are the web apps that app scans scan.
+	AppTargets []AppTarget `json:"appTargets,omitempty"`
 }
 
 // maxRecipients keeps a mistake from mailing a whole address book.

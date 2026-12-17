@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/BerkeKartal/kartal-gozu/internal/alert"
+	"github.com/BerkeKartal/kartal-gozu/internal/appscan"
 	"github.com/BerkeKartal/kartal-gozu/internal/auth"
 	"github.com/BerkeKartal/kartal-gozu/internal/posture"
 	"github.com/BerkeKartal/kartal-gozu/internal/protocol"
@@ -333,7 +334,12 @@ func (s *Server) securityOf(cluster string, brief bool) (securityView, bool) {
 	if m := s.cfg.Suppressions; m != nil {
 		v.Where = m.Where()
 		if !brief {
-			v.Suppressions = m.List(cluster)
+			// The apps' are the app scan's to show.
+			for _, x := range m.List(cluster) {
+				if _, app := appscan.Titles[x.Check]; !app {
+					v.Suppressions = append(v.Suppressions, x)
+				}
+			}
 		}
 	}
 	s.security.mu.Lock()
@@ -478,7 +484,9 @@ func (s *Server) addSuppression(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, store.ErrUnknownCluster.Error())
 		return
 	}
-	if _, ok := posture.Titles[strings.TrimSpace(x.Check)]; !ok {
+	_, ofCluster := posture.Titles[strings.TrimSpace(x.Check)]
+	_, ofApps := appscan.Titles[strings.TrimSpace(x.Check)]
+	if !ofCluster && !ofApps {
 		writeError(w, http.StatusBadRequest, fmt.Sprintf("no security check is called %q", x.Check))
 		return
 	}
@@ -490,6 +498,7 @@ func (s *Server) addSuppression(w http.ResponseWriter, r *http.Request) {
 	}
 	if !suppressionError(w, err) {
 		s.securityAlerts(x.Cluster)
+		s.appAlerts(x.Cluster)
 		writeJSON(w, http.StatusCreated, saved)
 	}
 }
@@ -508,6 +517,7 @@ func (s *Server) removeSuppression(w http.ResponseWriter, r *http.Request) {
 	}
 	if !suppressionError(w, err) {
 		s.securityAlerts(cluster)
+		s.appAlerts(cluster)
 		writeJSON(w, http.StatusOK, map[string]string{"message": "removed the suppression of " + suppressionScope(gone)})
 	}
 }

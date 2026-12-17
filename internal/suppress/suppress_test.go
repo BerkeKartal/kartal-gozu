@@ -3,6 +3,7 @@ package suppress
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -73,5 +74,49 @@ func TestSuppressions(t *testing.T) {
 	}
 	if n := len(keeper.Get().Suppressions); n != 1 {
 		t.Errorf("%d suppressions kept, the lapsed one too", n)
+	}
+}
+
+// An app's acceptances follow it to its new name: the whole app's, and
+// those of its paths, but not another app's whose name starts the same,
+// nor another cluster's, nor those of checks not the app scan's.
+func TestRename(t *testing.T) {
+	ctx := context.Background()
+	m := New(settings.NewKeeper(ctx, settings.Memory{}, nil))
+	add := func(cluster, check, object string) string {
+		t.Helper()
+		x, err := m.Add(ctx, settings.Suppression{Cluster: cluster, Check: check, Object: object, Reason: "r"}, "alice")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return x.ID
+	}
+	whole := add("prod", "app-source-map", "App/shop/*")
+	path := add("prod", "app-no-csp", "App/shop/admin")
+	app := add("prod", "app-no-https", "App/shop")
+	other := add("prod", "app-no-csp", "App/shopping/admin")
+	elsewhere := add("test", "app-no-csp", "App/shop/admin")
+	notApp := add("prod", "privileged", "App/shop/admin")
+	owns := func(check string) bool { return strings.HasPrefix(check, "app-") }
+
+	n, err := m.Rename(ctx, "prod", "App/shop", "App/store", owns)
+	if err != nil || n != 3 {
+		t.Fatalf("Rename = %d, %v; want 3", n, err)
+	}
+	want := map[string]string{whole: "App/store/*", path: "App/store/admin", app: "App/store",
+		other: "App/shopping/admin", elsewhere: "App/shop/admin", notApp: "App/shop/admin"}
+	for _, cluster := range []string{"prod", "test"} {
+		for _, x := range m.List(cluster) {
+			if x.Object != want[x.ID] {
+				t.Errorf("%s %s: %q, want %q", cluster, x.Check, x.Object, want[x.ID])
+			}
+		}
+	}
+	// Kept with the settings, and covering what the app now finds.
+	if again := New(m.keeper); again.Covering("prod", protocol.SecurityFinding{Check: "app-no-csp", Object: "App/store/admin"}, time.Now()) != path {
+		t.Error("the renamed acceptance not kept")
+	}
+	if n, err := m.Rename(ctx, "prod", "App/nothing", "App/else", owns); n != 0 || err != nil {
+		t.Errorf("nothing to rename: %d, %v", n, err)
 	}
 }

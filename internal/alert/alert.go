@@ -84,6 +84,7 @@ var titles = map[string]string{
 	"RolloutStuck":            "Rollout stuck",
 	AgentVersion:              "Agent version differs",
 	SecurityFinding:           "Security finding",
+	AppFinding:                "App scan finding",
 }
 
 // podFailing are the pod reasons worth telling someone about; a pod merely
@@ -338,7 +339,7 @@ func (m *Manager) Observe(cluster string, snap *protocol.Snapshot, now time.Time
 // ownedElsewhere are the kinds of a cluster's alerts that something other
 // than its snapshot finds.
 var ownedElsewhere = map[string]bool{
-	"AgentOffline": true, MetricLimit: true, RolloutStuck: true, AgentVersion: true, SecurityFinding: true,
+	"AgentOffline": true, MetricLimit: true, RolloutStuck: true, AgentVersion: true, SecurityFinding: true, AppFinding: true,
 }
 
 // VolumeLevels are how full a volume may get, in percent, before it is a
@@ -551,6 +552,27 @@ func (m *Manager) ObserveSecurity(cluster string, alerts []Alert, now time.Time)
 		found[a.key()] = a
 	}
 	m.update(cluster, found, func(a *Alert) bool { return a.Kind == SecurityFinding }, true, now)
+}
+
+// AppFinding is the kind of alert for a web app that an app scan found
+// weak: its Object is App/ and the app's name.
+const AppFinding = "AppFinding"
+
+// ObserveApp replaces the alerts of an app's scans (object App/name) with
+// those of its latest.
+func (m *Manager) ObserveApp(cluster, object string, alerts []Alert, now time.Time) {
+	found := map[string]Alert{}
+	for _, a := range alerts {
+		a.Cluster, a.Kind, a.Object = cluster, AppFinding, object
+		found[a.key()] = a
+	}
+	m.update(cluster, found, func(a *Alert) bool { return a.Kind == AppFinding && a.Object == object }, true, now)
+}
+
+// KeepApps ends the alerts of a cluster's app scans but those of the apps
+// objects names: the others are no longer scanned.
+func (m *Manager) KeepApps(cluster string, objects []string, now time.Time) {
+	m.update(cluster, map[string]Alert{}, func(a *Alert) bool { return a.Kind == AppFinding && !slices.Contains(objects, a.Object) }, true, now)
 }
 
 // The kinds of the image registry's alerts, which belong to no cluster.

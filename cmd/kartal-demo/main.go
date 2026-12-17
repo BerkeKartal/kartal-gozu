@@ -33,6 +33,7 @@ import (
 	"github.com/BerkeKartal/kartal-gozu/internal/alert"
 	"github.com/BerkeKartal/kartal-gozu/internal/api"
 	"github.com/BerkeKartal/kartal-gozu/internal/appmetrics"
+	"github.com/BerkeKartal/kartal-gozu/internal/apptarget"
 	"github.com/BerkeKartal/kartal-gozu/internal/auth"
 	"github.com/BerkeKartal/kartal-gozu/internal/collect"
 	"github.com/BerkeKartal/kartal-gozu/internal/dashboard"
@@ -160,6 +161,7 @@ func run(listen, adminToken string, namespaces int, withLDAP, withRegistry bool,
 		Dashboards:     dashboard.New(keeper),
 		Silences:       silences,
 		Suppressions:   suppress.New(keeper),
+		AppTargets:     apptarget.New(keeper),
 		// The clusters are scanned for security once they are up, then daily.
 		SecurityScanEvery: 24 * time.Hour,
 		LogRules:          logRules,
@@ -253,6 +255,15 @@ func run(listen, adminToken string, namespaces int, withLDAP, withRegistry bool,
 	if err := demoDashboard(ctx, cfg.Dashboards, esID); err != nil {
 		return err
 	}
+	// A web app made weak on purpose, which every agent scans wherever it is
+	// told to: the demo reaches nothing outside.
+	weakApp, err := serveWeakApp(ctx)
+	if err != nil {
+		return err
+	}
+	if err := demoAppTarget(ctx, cfg.AppTargets); err != nil {
+		return err
+	}
 	// Two log rules: team-03's app fails a share of its requests, and
 	// nothing times out.
 	for _, r := range []settings.LogRule{
@@ -281,7 +292,8 @@ func run(listen, adminToken string, namespaces int, withLDAP, withRegistry bool,
 				// what they find; the agent's own attempts are real.
 				AllowNetCheck: true, NetCheckNamespace: "kartal-gozu", NetCheckImage: "kartal-gozu:demo",
 				// The fake API holds a made-up password for the scan to find.
-				AllowSecurity: true, SecurityKey: []byte(fmt.Sprintf("demo-security-key-%02d", i))},
+				AllowSecurity: true, SecurityKey: []byte(fmt.Sprintf("demo-security-key-%02d", i)),
+				AllowAppScan: true, AppDial: weakApp},
 			Interval:    5 * time.Second,
 			PollWait:    15 * time.Second,
 			Concurrency: 2,

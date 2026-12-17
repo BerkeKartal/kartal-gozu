@@ -101,6 +101,10 @@ func run(log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
+	appScan, err := config.Bool("KARTAL_APP_SCAN", false)
+	if err != nil {
+		return err
+	}
 	securityKey, err := config.Secret("KARTAL_SECURITY_KEY")
 	if err != nil {
 		return err
@@ -138,6 +142,7 @@ func run(log *slog.Logger) error {
 			NetCheckImage:     netCheckImage,
 			AllowSecurity:     securityScan,
 			SecurityKey:       fingerprintKey(securityKey, token),
+			AllowAppScan:      appScan,
 			Namespaces:        namespaces,
 			MaxLogBytes:       1 << 20,
 		},
@@ -159,7 +164,7 @@ func run(log *slog.Logger) error {
 	if len(namespaces) > 0 {
 		scope = fmt.Sprint(namespaces)
 	}
-	log.Info("kartal-agent started", "version", version, "server", serverURL, "scope", scope, "interval", interval, "allow_write", allowWrite, "allow_exec", allowExec, "allow_edit", allowEdit, "data_sources", len(dataSources))
+	log.Info("kartal-agent started", "version", version, "server", serverURL, "scope", scope, "interval", interval, "allow_write", allowWrite, "allow_exec", allowExec, "allow_edit", allowEdit, "data_sources", len(dataSources), "security_scan", securityScan, "app_scan", appScan)
 	a.Run(ctx)
 	log.Info("agent stopped")
 	return nil

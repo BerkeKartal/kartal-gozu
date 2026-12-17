@@ -62,6 +62,13 @@ spec:
             # rbac-security.yaml. Only findings leave the cluster, secrets masked.
             - name: KARTAL_SECURITY_SCAN
               value: "false"
+            # App scans, which admins set up and start: web apps of the cluster (a
+            # Service or a Pod) or at an address, looked at from the outside as a
+            # browser would: files left open, secrets in pages, headers, cookies,
+            # certificates, and with test users' tokens what anyone is answered.
+            # GET requests only, a few a second; only findings leave the cluster.
+            - name: KARTAL_APP_SCAN
+              value: "false"
             # Prometheus and Elasticsearch servers that only this cluster reaches,
             # which Explore may query through this agent: their base URLs,
             # separated by commas. The agent reaches nothing else for it.

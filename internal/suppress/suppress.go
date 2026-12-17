@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"slices"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -157,3 +158,38 @@ func (m *Manager) Remove(ctx context.Context, cluster, id string) (settings.Supp
 	}
 	return gone, err
 }
+
+// Rename moves a cluster's suppressions of an object, and of what is under
+// it (object/…), to another name, for the checks owns says: an app scanned
+// under a new name keeps what was accepted of it. It returns how many it
+// moved.
+func (m *Manager) Rename(ctx context.Context, cluster, from, to string, owns func(check string) bool) (int, error) {
+	m.edit.Lock()
+	defer m.edit.Unlock()
+	moved := 0
+	saved, err := m.keeper.Update(ctx, func(all *settings.Settings) error {
+		for i, x := range all.Suppressions {
+			rest, ok := strings.CutPrefix(x.Object, from)
+			if x.Cluster != cluster || !owns(x.Check) || !ok || rest != "" && rest != "*" && !strings.HasPrefix(rest, "/") {
+				continue
+			}
+			all.Suppressions[i].Object = to + rest
+			moved++
+		}
+		if moved == 0 {
+			return errUnchanged
+		}
+		return nil
+	})
+	switch {
+	case errors.Is(err, errUnchanged):
+		return 0, nil
+	case err != nil:
+		return 0, err
+	}
+	m.set(saved.Suppressions)
+	return moved, nil
+}
+
+// errUnchanged leaves the settings as they are: nothing was to change.
+var errUnchanged = errors.New("nothing to change")

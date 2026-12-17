@@ -24,6 +24,7 @@ import (
 	"github.com/BerkeKartal/kartal-gozu/internal/accounts"
 	"github.com/BerkeKartal/kartal-gozu/internal/alert"
 	"github.com/BerkeKartal/kartal-gozu/internal/appmetrics"
+	"github.com/BerkeKartal/kartal-gozu/internal/apptarget"
 	"github.com/BerkeKartal/kartal-gozu/internal/auth"
 	"github.com/BerkeKartal/kartal-gozu/internal/changes"
 	"github.com/BerkeKartal/kartal-gozu/internal/collect"
@@ -94,6 +95,8 @@ type Config struct {
 	Suppressions      *suppress.Manager
 	SecurityScanEvery time.Duration
 	SecurityAlert     string
+	// AppTargets, when set, are the web apps admins scan (app scans).
+	AppTargets *apptarget.Manager
 	// LogRules, when set, count the log lines that match admins' queries.
 	LogRules *logwatch.Monitor
 	// Login, when set, lets people sign in with a name and password, for a
@@ -165,6 +168,8 @@ type Server struct {
 	logSources logSourceCache
 	// security holds each cluster's latest security scan (security.go).
 	security securityScans
+	// apps holds the latest scan of each app (appscan.go).
+	apps appScans
 }
 
 // New returns the server. It answers under any path prefix (see
@@ -188,7 +193,8 @@ func New(cfg Config, st *store.Store, log *slog.Logger) *Server {
 	}
 	s := &Server{cfg: cfg, st: st, log: log, now: time.Now, users: auth.NewDirectory(users), history: hist, sizing: sz,
 		changes: changes.New(), rollouts: rollout.New(), audit: newAuditLog(), agentSince: map[string]time.Time{},
-		security: securityScans{of: map[string]*securityState{}}}
+		security: securityScans{of: map[string]*securityState{}},
+		apps:     appScans{of: map[string]*appScanState{}, running: map[string]string{}, alerted: map[string]time.Time{}}}
 	if cfg.Login != nil {
 		ttl := cfg.SessionTTL
 		if ttl <= 0 {
@@ -270,6 +276,7 @@ func New(cfg Config, st *store.Store, log *slog.Logger) *Server {
 	s.routeUsers(mux)
 	s.routeNetwork(mux)
 	s.routeSecurity(mux)
+	s.routeAppScan(mux)
 	s.routeWorkloads(mux)
 	s.routeVersions(mux)
 	s.routeMCP(mux)
@@ -305,6 +312,7 @@ func (s *Server) Watch(ctx context.Context) {
 		case <-t.C:
 		}
 		s.scheduleSecurity(s.now())
+		s.scheduleApps(s.now())
 		if s.cfg.Alerts == nil {
 			continue
 		}
