@@ -18,6 +18,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"html"
@@ -172,9 +173,16 @@ type page struct {
 	body   []byte
 	// media is the Content-Type without its parameters, lower case.
 	media string
-	// sum tells answers apart: a hash of the body.
-	sum string
-	tls bool
+	// sum tells answers apart: a hash of the body; size is its length,
+	// and shape what it is made of, when it is JSON (shapeOf).
+	sum   string
+	size  int
+	shape string
+	tls   bool
+	// kept says the page is as kept after the crawl (keep): the start of
+	// its body alone. notFound says it was the app's answer where there
+	// is nothing.
+	kept, notFound bool
 }
 
 func (p *page) ok() bool { return p.status >= 200 && p.status < 300 }
@@ -236,8 +244,10 @@ type scanner struct {
 	// answers to each identity, to compare with anyone's.
 	fetched map[string]bool
 	byWho   []*page
-	// queue holds what the crawl is yet to look at.
-	queue []queued
+	// queue holds what the crawl is yet to look at; queued what it was
+	// given, by key, and by key and identity.
+	queue  []queued
+	queued map[string]bool
 	// params are the addresses seen with a query, and forms that send one,
 	// for the active checks.
 	params []*url.URL
@@ -282,7 +292,7 @@ func Scan(ctx context.Context, opt Options) (protocol.AppScanReport, error) {
 	s := &scanner{
 		opt: opt, ctx: ctx, base: base, start: opt.Now(),
 		max: cmp0(opt.MaxRequests, DefaultRequests), every: time.Second / time.Duration(cmp0(opt.PerSecond, DefaultPerSecond)),
-		found: map[string]*protocol.AppFinding{}, counted: map[string]bool{}, fetched: map[string]bool{},
+		found: map[string]*protocol.AppFinding{}, counted: map[string]bool{}, fetched: map[string]bool{}, queued: map[string]bool{},
 		rnd: random(),
 	}
 	s.client = s.newClient()
@@ -457,14 +467,27 @@ func (s *scanner) inScope(u *url.URL) bool {
 	if err != nil || strings.Contains(dec+"/", "/../") || strings.Contains(dec+"/", "/./") || strings.ContainsAny(dec, "\\\x00") {
 		return false // where dot segments lead is the app's own idea
 	}
-	under := strings.TrimSuffix(s.base.Path, "/")
+	// A path left out is left out written in any case, as servers on
+	// Windows read them, and with its slashes doubled, as most servers
+	// take them as one.
+	low, lowRaw := strings.ToLower(oneSlash(dec)), strings.ToLower(oneSlash(p))
+	under := strings.ToLower(strings.TrimSuffix(s.base.Path, "/"))
 	for _, ex := range s.opt.Exclude {
-		if strings.HasPrefix(dec, ex) || strings.HasPrefix(p, ex) || under != "" && strings.HasPrefix(dec, under+ex) {
+		ex = strings.ToLower(oneSlash(ex))
+		if strings.HasPrefix(low, ex) || strings.HasPrefix(lowRaw, ex) || under != "" && strings.HasPrefix(low, under+ex) {
 			return false
 		}
 	}
 	q, _ := url.QueryUnescape(u.RawQuery)
 	return !risky(dec + "?" + q)
+}
+
+// oneSlash is a path with each run of slashes made one.
+func oneSlash(p string) string {
+	for strings.Contains(p, "//") {
+		p = strings.ReplaceAll(p, "//", "/")
+	}
+	return p
 }
 
 // riskyWords are the words of addresses not asked for, even with GET: an
@@ -590,12 +613,63 @@ func (s *scanner) do(method string, u *url.URL, who int, extra http.Header) (*pa
 	}
 	media, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
 	sum := sha256.Sum256(body)
-	return &page{url: u, who: who, status: resp.StatusCode, header: resp.Header, body: body, media: strings.ToLower(media),
-		sum: hex.EncodeToString(sum[:8]), tls: resp.TLS != nil}, nil
+	p := &page{url: u, who: who, status: resp.StatusCode, header: resp.Header, body: body, media: strings.ToLower(media),
+		sum: hex.EncodeToString(sum[:8]), size: len(body), tls: resp.TLS != nil}
+	if p.data() {
+		p.shape = shapeOf(body)
+	}
+	return p, nil
 }
 
-// same says two answers are alike: the same body, or, for data, nearly
-// the same size (a time or an ID in it may differ).
+// keptBody is how much of the body of a page kept after the crawl is
+// kept: enough for a sign-in form, where a whole page, script or list per
+// address would fill the agent's memory.
+const keptBody = 16 << 10
+
+// keep is a page as kept for the checks after the crawl.
+func (s *scanner) keep(p *page) *page {
+	k := *p
+	k.notFound = s.soft404(p)
+	k.kept = true
+	n := keptBody
+	if p.script() || strings.Contains(p.media, "css") || strings.HasPrefix(p.media, "image/") {
+		n = 0
+	}
+	k.body = bytes.Clone(p.body[:min(len(p.body), n)])
+	return &k
+}
+
+// shapeOf is what a JSON answer is made of: the names at its top, or, for
+// a list, those of its first item; "" when it is not JSON.
+func shapeOf(b []byte) string {
+	b = bytes.TrimSpace(b)
+	list := ""
+	if len(b) > 0 && b[0] == '[' {
+		var items []json.RawMessage
+		if json.Unmarshal(b, &items) != nil {
+			return ""
+		}
+		if len(items) == 0 {
+			return "[]"
+		}
+		b, list = items[0], "[]"
+	}
+	var m map[string]json.RawMessage
+	if json.Unmarshal(b, &m) != nil {
+		return list
+	}
+	names := make([]string, 0, len(m))
+	for k := range m {
+		names = append(names, k)
+	}
+	slices.Sort(names)
+	return list + "{" + strings.Join(names[:min(len(names), 50)], ",") + "}"
+}
+
+// same says two answers are alike: the same body, or, for data, of the
+// same shape and nearly the same size (a time or an ID in it may differ).
+// An API may answer a refused token with 200 too, as GraphQL does:
+// {"errors":…} for {"data":…}, which may well be as long.
 func same(a, b *page) bool {
 	if a == nil || b == nil || a.status != b.status {
 		return false
@@ -603,14 +677,14 @@ func same(a, b *page) bool {
 	if a.sum == b.sum {
 		return true
 	}
-	if !a.data() || !b.data() || len(a.body) < 64 {
+	if !a.data() || !b.data() || a.size < 64 || a.shape != b.shape {
 		return false
 	}
-	d := len(a.body) - len(b.body)
+	d := a.size - b.size
 	if d < 0 {
 		d = -d
 	}
-	return d <= max(16, len(a.body)/50)
+	return d <= max(16, a.size/50)
 }
 
 // soft404 says an answer is the one the app gives where there is nothing.
@@ -618,13 +692,16 @@ func (s *scanner) soft404(p *page) bool {
 	if s.soft == nil || p == nil {
 		return false
 	}
+	if p.kept {
+		return p.notFound
+	}
 	if p.sum == s.soft.sum && p.status == s.soft.status {
 		return true
 	}
 	// A page that says the address it was asked at ("Cannot GET /x")
 	// differs from the other by that alone.
-	if p.status == s.soft.status && p.media == s.soft.media && len(s.soft.body) > 0 {
-		d := len(p.body) - len(s.soft.body)
+	if p.status == s.soft.status && p.media == s.soft.media && s.soft.size > 0 {
+		d := p.size - s.soft.size
 		if d < 0 {
 			d = -d
 		}

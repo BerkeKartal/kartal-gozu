@@ -196,14 +196,14 @@ func (s *scanner) enqueue(u *url.URL, who int, again bool) {
 	if len(s.queue) >= maxPages*2 {
 		return
 	}
-	for _, q := range s.queue {
-		if key(q.u) == key(u) && (!again || q.who == who) {
-			return
-		}
-	}
-	if !again && s.fetched[key(u)] {
+	// Once for any identity, or, again, once for each: a page links to
+	// hundreds of addresses, the queue may hold hundreds.
+	k := key(u)
+	as := k + "\x00" + strconv.Itoa(who)
+	if !again && (s.queued[k] || s.fetched[k]) || s.queued[as] {
 		return
 	}
+	s.queued[k], s.queued[as] = true, true
 	s.queue = append(s.queue, queued{u, who})
 }
 
@@ -235,7 +235,7 @@ func (s *scanner) crawl() {
 		s.fetched[k] = true
 		s.pages++
 		if q.who >= 0 {
-			s.byWho = append(s.byWho, p)
+			s.byWho = append(s.byWho, s.keep(p))
 		}
 		s.look(p)
 		s.follow(p)

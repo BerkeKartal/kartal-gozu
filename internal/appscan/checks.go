@@ -106,7 +106,15 @@ func (s *scanner) look(p *page) {
 		return
 	}
 	body := string(p.body[:min(len(p.body), maxSearched)])
-	s.errorDetails(p, body)
+	ctx := secrets.Data
+	if p.html() || p.script() || strings.Contains(p.media, "css") {
+		ctx = secrets.Code
+	}
+	if !p.script() {
+		// A script is code: the text of an error in it is what it shows
+		// when one happens, not one that happened.
+		s.errorDetails(p, body)
+	}
 	if p.html() {
 		if listing.MatchString(body) {
 			s.add(finding("app-dir-listing", s.shown(p.url)), s.shown(p.url))
@@ -115,7 +123,7 @@ func (s *scanner) look(p *page) {
 			s.add(finding("app-password-over-http", s.shown(p.url)), "")
 		}
 	}
-	s.secretsIn(p, body)
+	s.secretsIn(p, body, ctx)
 }
 
 var (
@@ -236,7 +244,8 @@ func sessionCookie(name string) bool {
 // cookies looks at how the session's cookies are set.
 func (s *scanner) cookies(p *page) {
 	for _, c := range (&http.Response{Header: p.header}).Cookies() {
-		if !sessionCookie(c.Name) || c.MaxAge < 0 || c.Value == "" {
+		// One already expired is not set but cleared ("deleted", in 1970).
+		if !sessionCookie(c.Name) || c.MaxAge < 0 || c.Value == "" || c.MaxAge == 0 && !c.Expires.IsZero() && !c.Expires.After(s.opt.Now()) {
 			continue
 		}
 		at := s.shown(p.url)
@@ -264,8 +273,9 @@ var versionDigits = regexp.MustCompile(`\d+\.\d+`)
 // the app runs on: what to look up weaknesses of.
 func (s *scanner) versions(p *page) {
 	for _, name := range []string{"Server", "X-Powered-By", "X-AspNet-Version", "X-AspNetMvc-Version", "X-Generator", "X-Runtime-Version"} {
+		// The software alone ("Express", "ASP.NET") tells no version.
 		v := strings.TrimSpace(p.header.Get(name))
-		if v == "" || name == "Server" && !versionDigits.MatchString(v) {
+		if v == "" || !versionDigits.MatchString(v) {
 			continue
 		}
 		f := finding("app-version", s.shown(p.url))
@@ -275,32 +285,44 @@ func (s *scanner) versions(p *page) {
 	}
 }
 
-// errorSignatures are what error pages and stack traces look like: they
-// tell how the app is built and where it fails.
-var errorSignatures = []struct {
-	name string
-	re   *regexp.Regexp
+// errorSignature is what an error page or a stack trace looks like: it
+// tells how the app is built and where it fails. The expression is run
+// only where the body, in lower case, holds one of hints: over a large
+// answer, expressions such as these take a quarter of a second.
+type errorSignature struct {
+	name  string
+	hints []string
+	re    *regexp.Regexp
 	// sql says it is a database's error, which the active checks look for.
 	sql bool
-}{
-	{"Python traceback", regexp.MustCompile(`Traceback \(most recent call last\):`), false},
-	{"Java stack trace", regexp.MustCompile(`\bat [A-Za-z0-9_$.]+\([A-Za-z0-9_$]+\.java:\d+\)`), false},
-	{".NET stack trace", regexp.MustCompile(`(?m)^\s*at [A-Za-z0-9_.]+\.[A-Za-z0-9_<>]+\(.*\) in .+:line \d+|System\.[A-Za-z.]*Exception: `), false},
-	{"ASP.NET Core developer exception page", regexp.MustCompile(`An unhandled exception occurred while processing the request`), false},
-	{"ASP.NET error page", regexp.MustCompile(`<b> Description: </b>An unhandled exception occurred|Server Error in '/' Application`), false},
-	{"Go panic", regexp.MustCompile(`goroutine \d+ \[running\]:`), false},
-	{"Node.js stack trace", regexp.MustCompile(`\n\s+at [^\n]{1,200}\((?:/|[A-Za-z]:\\)[^\n]{1,200}\.[cm]?js:\d+:\d+\)`), false},
-	{"Django debug page", regexp.MustCompile(`You're seeing this error because you have <code>DEBUG = True</code>`), false},
-	{"Rails exception page", regexp.MustCompile(`<title>Action Controller: Exception caught</title>`), false},
-	{"Laravel error page", regexp.MustCompile(`Illuminate\\[A-Za-z\\]+Exception|Whoops! There was an error\.`), false},
-	{"PHP error", regexp.MustCompile(`<b>(?:Fatal error|Warning|Parse error|Notice)</b>:.{1,300} on line <b>\d+</b>`), false},
-	{"Spring error page", regexp.MustCompile(`Whitelabel Error Page`), false},
-	{"SQL error", regexp.MustCompile(`(?i)you have an error in your sql syntax|SQLSTATE\[|\bORA-\d{5}\b|PG::[A-Za-z]+Error|org\.postgresql\.util\.PSQLException|(?:System\.Data|Microsoft\.Data)\.SqlClient\.SqlException|Unclosed quotation mark after the character string|java\.sql\.SQL[A-Za-z]*Exception|SQLITE_ERROR|sqlite3\.OperationalError|syntax error at or near "|pq: syntax error|Incorrect syntax near`), true},
+}
+
+func (sig errorSignature) in(body, low string) bool {
+	return slices.ContainsFunc(sig.hints, func(h string) bool { return strings.Contains(low, h) }) && sig.re.MatchString(body)
+}
+
+var errorSignatures = []errorSignature{
+	{"Python traceback", []string{"traceback (most recent call last):"}, regexp.MustCompile(`Traceback \(most recent call last\):`), false},
+	{"Java stack trace", []string{".java:"}, regexp.MustCompile(`\bat [A-Za-z0-9_$.]+\([A-Za-z0-9_$]+\.java:\d+\)`), false},
+	{".NET stack trace", []string{":line ", "exception: "}, regexp.MustCompile(`(?m)^\s*at [A-Za-z0-9_.]+\.[A-Za-z0-9_<>]+\(.*\) in .+:line \d+|System\.[A-Za-z.]*Exception: `), false},
+	{"ASP.NET Core developer exception page", []string{"an unhandled exception occurred while processing the request"}, regexp.MustCompile(`An unhandled exception occurred while processing the request`), false},
+	{"ASP.NET error page", []string{"an unhandled exception occurred", "server error in '/' application"}, regexp.MustCompile(`<b> Description: </b>An unhandled exception occurred|Server Error in '/' Application`), false},
+	{"Go panic", []string{" [running]:"}, regexp.MustCompile(`goroutine \d+ \[running\]:`), false},
+	{"Node.js stack trace", []string{"js:"}, regexp.MustCompile(`\n\s+at [^\n]{1,200}\((?:/|[A-Za-z]:\\)[^\n]{1,200}\.[cm]?js:\d+:\d+\)`), false},
+	{"Django debug page", []string{"debug = true"}, regexp.MustCompile(`You're seeing this error because you have <code>DEBUG = True</code>`), false},
+	{"Rails exception page", []string{"action controller: exception caught"}, regexp.MustCompile(`<title>Action Controller: Exception caught</title>`), false},
+	{"Laravel error page", []string{`illuminate\`, "whoops! there was an error."}, regexp.MustCompile(`Illuminate\\[A-Za-z\\]+Exception|Whoops! There was an error\.`), false},
+	{"PHP error", []string{"on line <b>"}, regexp.MustCompile(`<b>(?:Fatal error|Warning|Parse error|Notice)</b>:.{1,300} on line <b>\d+</b>`), false},
+	{"Spring error page", []string{"whitelabel error page"}, regexp.MustCompile(`Whitelabel Error Page`), false},
+	{"SQL error", []string{"sql syntax", "sqlstate[", "ora-", "pg::", "psqlexception", "sqlclient.sqlexception", "unclosed quotation mark",
+		"java.sql.sql", "sqlite_error", "sqlite3.operationalerror", "syntax error at or near", "pq: syntax error", "incorrect syntax near"},
+		regexp.MustCompile(`(?i)you have an error in your sql syntax|SQLSTATE\[|\bORA-\d{5}\b|PG::[A-Za-z]+Error|org\.postgresql\.util\.PSQLException|(?:System\.Data|Microsoft\.Data)\.SqlClient\.SqlException|Unclosed quotation mark after the character string|java\.sql\.SQL[A-Za-z]*Exception|SQLITE_ERROR|sqlite3\.OperationalError|syntax error at or near "|pq: syntax error|Incorrect syntax near`), true},
 }
 
 func (s *scanner) errorDetails(p *page, body string) {
+	low := strings.ToLower(body)
 	for _, sig := range errorSignatures {
-		if sig.re.MatchString(body) {
+		if sig.in(body, low) {
 			f := finding("app-error-details", s.shown(p.url))
 			f.Detail = sig.name
 			f.Identity = s.identityName(p.who)
@@ -312,12 +334,14 @@ func (s *scanner) errorDetails(p *page, body string) {
 // sqlError says a body holds a database's error.
 func sqlError(body []byte) bool {
 	b := string(body[:min(len(body), maxSearched)])
+	low := strings.ToLower(b)
 	for _, sig := range errorSignatures {
-		if sig.sql && sig.re.MatchString(b) {
+		if sig.sql && sig.in(b, low) {
 			return true
 		}
 	}
 	return false
+
 }
 
 // personal are the rules of package secrets that find personal data: the
@@ -326,13 +350,9 @@ var personal = map[string]bool{
 	"national-id": true, "card-number": true, "iban": true, "email-addresses": true, "phone-numbers": true,
 }
 
-// secretsIn looks for secrets in an answer, and, in what anyone is
-// answered, for personal data.
-func (s *scanner) secretsIn(p *page, body string) {
-	ctx := secrets.Data
-	if p.html() || p.script() || strings.Contains(p.media, "css") {
-		ctx = secrets.Code
-	}
+// secretsIn looks for secrets in an answer, read as ctx says, and, in what
+// anyone is answered, for personal data.
+func (s *scanner) secretsIn(p *page, body string, ctx secrets.Context) {
 	for _, m := range secrets.Find(body, secrets.Options{Context: ctx, Ignore: s.ignore, Key: s.opt.Key, Max: 30}) {
 		check := "app-secret"
 		switch {
@@ -400,7 +420,9 @@ func (s *scanner) sourceMaps() {
 		}
 		if p.ok() && !s.soft404(p) && strings.Contains(string(p.body[:min(len(p.body), 4096)]), `"sources"`) {
 			s.add(finding("app-source-map", s.shown(u)), "")
-			s.look(p)
+			// It holds the app's code: secrets in it count as in code, and
+			// the errors its code tells of did not happen.
+			s.secretsIn(p, string(p.body[:min(len(p.body), maxSearched)]), secrets.Code)
 		}
 	}
 }

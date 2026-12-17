@@ -73,7 +73,7 @@ func (s *scanner) signInChecks() {
 			}
 			f := finding("app-no-auth", s.shown(p.url))
 			f.Detail = fmt.Sprintf("anyone is answered %d with the same %d bytes as %s, while other addresses ask anyone to sign in",
-				p.status, len(p.body), s.identityName(p.who))
+				p.status, p.size, s.identityName(p.who))
 			s.add(f, f.Path)
 		}
 	}
@@ -141,7 +141,7 @@ func (s *scanner) othersSignedIn(differs, refused []bool) {
 				differs[i] = true
 			case q.ok() && !s.soft404(q) && !s.needsSignIn(q, x.page):
 				differs[i] = true
-				s.protected = append(s.protected, signedIn{i, q})
+				s.protected = append(s.protected, signedIn{i, s.keep(q)})
 			}
 		}
 	}

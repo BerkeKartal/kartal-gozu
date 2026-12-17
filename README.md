@@ -1285,14 +1285,15 @@ scans it, if it runs with `KARTAL_APP_SCAN=true`. It looks at:
 
 It starts from the app's address and the paths it is given, follows links,
 `robots.txt`, `sitemap.xml` and OpenAPI documents, and stays on the app's
-host, under its path, and away from the paths it is told to leave alone. It
-asks with GET alone, never for an address with words such as `logout`,
-`delete`, `reset`, `run` or `send` in it, at most `perSecond` requests a second (5, up to 20)
-and `maxRequests` requests in all (400, up to 3000), and never follows
-redirects. Use test users: the scan sees what they may see, and the active
-checks send what they send. Only the findings leave the cluster, secrets
-masked; the scan of a Service or a Pod skips what only matters to an
-address (HTTPS, certificates, metrics open to anyone).
+host, under its path, and away from the paths it is told to leave alone,
+however their letters are cased. It asks with GET alone, never for an
+address with words such as `logout`, `delete`, `reset`, `run` or `send` in
+it, at most `perSecond` requests a second (5, up to 20) and `maxRequests`
+requests in all (400, up to 3000), and never follows redirects. Use test
+users: the scan sees what they may see, and the active checks send what
+they send. Only the findings leave the cluster, secrets masked; the scan of
+a Service or a Pod skips what only matters to an address (HTTPS,
+certificates, metrics open to anyone).
 
 The apps and their users' tokens are kept with the UI's settings
 (`KARTAL_SETTINGS_SECRET`, or `KARTAL_SETTINGS_FILE`): put the settings in a
