@@ -359,3 +359,83 @@ func TestExpiredTokenAccepted(t *testing.T) {
 		}
 	}
 }
+
+// webpack's runtime makes the names of the parts it loads on demand when
+// it loads them, of a folder, the part's ID or name and its hash, from maps
+// in it: as Create React App puts it in the page, Next.js in a script of
+// its own under /_next/, Angular with no folder, webpack 4 with an empty
+// map of names. The parts it names are looked at, and what they name.
+func TestWebpackChunks(t *testing.T) {
+	type file struct{ media, body string }
+	html := func(head string) file {
+		return file{"text/html; charset=utf-8", "<!doctype html><html><head>" + head + "</head><body><div id=\"root\"></div></body></html>"}
+	}
+	js := func(body string) file { return file{"application/javascript", body} }
+	for _, c := range []struct {
+		name  string
+		files map[string]file
+		want  []string
+	}{{
+		name: "create-react-app",
+		files: map[string]file{
+			"/": html(`<script>!function(){"use strict";var e,t,r={};r.p="/",r.u=function(e){return"static/js/"+e+"."+{218:"0c7b3c64",500:"3b1f8e2a"}[e]+".chunk.js"},r.miniCssF=function(e){return"static/css/"+e+"."+{500:"77aa11bb"}[e]+".chunk.css"}}();</script>` +
+				`<script defer="defer" src="/static/js/main.1a2b3c4d.js"></script>`),
+			"/static/js/main.1a2b3c4d.js":      js(`console.log(1)`),
+			"/static/js/218.0c7b3c64.chunk.js": js(`export const a=1`),
+			"/static/js/500.3b1f8e2a.chunk.js": js(`const u="/api/invoices";`),
+		},
+		want: []string{"/static/js/218.0c7b3c64.chunk.js", "/static/js/500.3b1f8e2a.chunk.js", "/api/invoices"},
+	}, {
+		name: "next",
+		files: map[string]file{
+			"/": html(`<script src="/_next/static/chunks/webpack-5c6d7e8f.js" defer=""></script>`),
+			"/_next/static/chunks/webpack-5c6d7e8f.js":  js(`!function(){var r={};r.u=function(e){return"static/chunks/"+(({305:"settings"}[e]||e)+"."+{305:"9a8b7c6d",412:"1f2e3d4c"}[e]+".js")},r.p="/_next/"}();`),
+			"/_next/static/chunks/settings.9a8b7c6d.js": js("fetch(`/api/settings/${id}`)"),
+			"/_next/static/chunks/412.1f2e3d4c.js":      js(`export const b=2`),
+		},
+		want: []string{"/_next/static/chunks/settings.9a8b7c6d.js", "/_next/static/chunks/412.1f2e3d4c.js", "/api/settings"},
+	}, {
+		name: "angular",
+		files: map[string]file{
+			"/":                                    html(`<script src="runtime.3e4f5a6b.js" type="module"></script>`),
+			"/runtime.3e4f5a6b.js":                 js(`(()=>{var r={};r.u=e=>e+"."+{"src_app_admin_module_ts":"5e6f7a8b",592:"0a1b2c3d"}[e]+".js",r.p=""})();`),
+			"/src_app_admin_module_ts.5e6f7a8b.js": js(`const x='/api/admin/users';`),
+			"/592.0a1b2c3d.js":                     js(`export const c=3`),
+		},
+		want: []string{"/src_app_admin_module_ts.5e6f7a8b.js", "/592.0a1b2c3d.js", "/api/admin/users"},
+	}, {
+		name: "webpack-4",
+		files: map[string]file{
+			"/":                                   html(`<script src="/static/js/runtime-main.ab12cd34.js"></script>`),
+			"/static/js/runtime-main.ab12cd34.js": js(`!function(e){function i(e){return a.p+"static/js/"+({}[e]||e)+"."+{0:"ab12cd34",3:"ef56ab78"}[e]+".chunk.js"}var a={};a.p="/"}([]);`),
+			"/static/js/0.ab12cd34.chunk.js":      js(`export default 0`),
+			"/static/js/3.ef56ab78.chunk.js":      js(`var r="/api/reports/daily"`),
+		},
+		want: []string{"/static/js/0.ab12cd34.chunk.js", "/static/js/3.ef56ab78.chunk.js", "/api/reports/daily"},
+	}} {
+		t.Run(c.name, func(t *testing.T) {
+			var asked sync.Map
+			scanOf(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				asked.Store(r.URL.Path, true)
+				f, ok := c.files[r.URL.Path]
+				if !ok && strings.HasPrefix(r.URL.Path, "/api/") {
+					f, ok = file{"application/json", `{"items":[]}`}, true
+				}
+				if !ok {
+					http.NotFound(w, r)
+					return
+				}
+				w.Header().Set("Content-Type", f.media)
+				fmt.Fprint(w, f.body)
+			}), Options{})
+			for _, p := range c.want {
+				if _, ok := asked.Load(p); !ok {
+					t.Errorf("%s was not asked for", p)
+				}
+			}
+			if _, ok := asked.Load("/static/css/500.77aa11bb.chunk.css"); ok {
+				t.Error("a part of the styles was asked for")
+			}
+		})
+	}
+}

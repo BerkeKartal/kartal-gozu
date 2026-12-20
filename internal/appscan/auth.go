@@ -280,6 +280,12 @@ func tokenAlone(v string) bool {
 	return ok && strings.TrimSpace(after) == "" && !strings.ContainsAny(scheme, " =;,")
 }
 
+// TokenExpiry is when a token given for a user, a JWT that says it, stops
+// being valid: whether the app's next scan comes too late for it.
+func TokenExpiry(value string) (time.Time, bool) {
+	return expiry(protocol.AppIdentity{Value: value})
+}
+
 // expiry is when a user's token, a JWT that says it, stops being valid.
 // One that ends after the year 9999 does not end, as far as a scan goes.
 func expiry(id protocol.AppIdentity) (time.Time, bool) {

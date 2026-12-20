@@ -1275,7 +1275,8 @@ scans it, if it runs with `KARTAL_APP_SCAN=true`. It looks at:
   and what an app keeps apart (`/manifest.json`, `/public/…`) are not. Each
   user's token is tried where signing in is needed, and one the app refuses
   is told. Tokens that are JWTs are read too: unsigned, never expiring,
-  valid for more than a day, or with a secret inside.
+  valid for more than a day, or with a secret inside; and one the app still
+  takes well after it expired is a finding.
 - **Active checks**, only where an admin turns them on for the app: whether
   it takes a token whose signature was changed, or an unsigned one, or the
   token in the address (`?access_token=`, which then is in the app's logs),
@@ -1287,8 +1288,9 @@ It starts from the app's address and the paths it is given (up to 100: an
 API whose pages link nowhere is named path by path), follows links,
 `robots.txt`, `sitemap.xml` and OpenAPI documents, the addresses its
 scripts name (read to 5 MiB, as a bundle in one piece names its API after
-its libraries) and the parts they load on demand, and stays on the app's
-host, under its path, and away from the paths it is told to leave alone (up
+its libraries) and the parts they load on demand (Vite's, and webpack's,
+whose names its runtime makes as it loads them: Create React App, Next.js,
+Angular), and stays on the app's host, under its path, and away from the paths it is told to leave alone (up
 to 50), however their letters are cased. It asks with GET alone, never for an
 address with words such as `logout`, `delete`, `reset`, `run` or `send` in
 it, at most `perSecond` requests a second (5, up to 20) and `maxRequests`
@@ -1302,8 +1304,10 @@ certificates, metrics open to anyone).
 The apps and their users' tokens are kept with the UI's settings
 (`KARTAL_SETTINGS_SECRET`, or `KARTAL_SETTINGS_FILE`): put the settings in a
 Secret. A token is never shown again, in the page, the API, the audit log or
-to an assistant; changing the app's address forgets its users' tokens, so
-that they are not sent to the new one. An app can be scanned every few hours
+to an assistant, but when a JWT ends is: the page tells of one that has
+ended, or ends before the app's next scan, or within the hour. Changing the
+app's address forgets its users' tokens, so that they are not sent to the
+new one. An app can be scanned every few hours
 (`everyHours`), one app of a cluster at a time, or when an admin asks. The
 findings are accepted as the security scan's are, for the address, the app or
 every app of the cluster (renaming the app keeps them), and a high or critical one (`KARTAL_SECURITY_ALERT_SEVERITY`)

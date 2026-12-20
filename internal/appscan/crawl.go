@@ -293,6 +293,9 @@ func (s *scanner) follow(p *page) {
 			}
 		}
 	}
+	if p.script() || p.html() {
+		s.chunks(p, body)
+	}
 	if p.script() {
 		// A part named from the app's root is in the script's own folder
 		// (assets/, static/js/): other names in a bundle are of its
@@ -345,6 +348,70 @@ func (s *scanner) follow(p *page) {
 }
 
 var sourceMapRE = regexp.MustCompile(`//[#@] sourceMappingURL=([^\s'"]+\.map)\s*$`)
+
+var (
+	// chunkFile finds how webpack's runtime names the parts it loads on
+	// demand, as their names are made when they are loaded:
+	// "static/js/"+e+"."+{218:"0c7b3c64"}[e]+".chunk.js", the part's ID
+	// put through a map of names first where parts are named
+	// (({305:"settings"}[e]||e)), with no folder before it at all in some.
+	chunkFile = regexp.MustCompile(`(?:"([A-Za-z0-9_\-./]{0,100})"\+)?\(?(?:\(\{([^{}]*)\}\[[\w$]+\]\|\|[\w$]+\)|[\w$]+)\+"([.~-])"\+\{([^{}]*)\}\[[\w$]+\]\+"([A-Za-z0-9_\-.]{0,40}\.m?js)"`)
+	// chunkEntry is an entry of those maps: a part's ID, and its hash or
+	// name.
+	chunkEntry = regexp.MustCompile(`(?:"([^"]{1,200})"|'([^']{1,200})'|([\w$]{1,200}))\s*:\s*"([A-Za-z0-9_\-.~/]{1,200})"`)
+	// publicPath is where the runtime loads the parts from (r.p="/").
+	publicPath = regexp.MustCompile(`\.p\s*=\s*"([^"]{0,200})"`)
+)
+
+// maxChunks bounds the parts of a webpack runtime queued.
+const maxChunks = 300
+
+// chunks queues the parts a webpack runtime (in a script, or in a page, as
+// Create React App puts it) loads on demand: their names are not in it
+// whole, but made of a folder, the part's ID or name, and its hash.
+func (s *scanner) chunks(p *page, body string) {
+	n := 0
+	for _, m := range chunkFile.FindAllStringSubmatchIndex(body, 10) {
+		group := func(i int) string {
+			if m[2*i] < 0 {
+				return ""
+			}
+			return body[m[2*i]:m[2*i+1]]
+		}
+		folder, names, sep, hashes, suffix := group(1), group(2), group(3), group(4), group(5)
+		// The public path is set beside the runtime's other parts: a
+		// library's .p= megabytes away is not it.
+		from := s.base
+		near := body[max(m[0]-5000, 0):min(m[1]+5000, len(body))]
+		if pm := publicPath.FindStringSubmatch(near); pm != nil && pm[1] != "" && pm[1] != "auto" {
+			if u, err := s.base.Parse(pm[1]); err == nil {
+				from = u
+			}
+		}
+		named := map[string]string{}
+		for _, e := range chunkEntry.FindAllStringSubmatch(names, maxChunks) {
+			named[e[1]+e[2]+e[3]] = e[4]
+		}
+		for _, e := range chunkEntry.FindAllStringSubmatch(hashes, maxChunks) {
+			if n >= maxChunks {
+				return
+			}
+			id := e[1] + e[2] + e[3]
+			name, ok := named[id]
+			if !ok {
+				name = id
+			}
+			file := folder + name + sep + e[4] + suffix
+			if strings.Contains(file, "..") || strings.ContainsAny(file, `"'\ `) {
+				continue
+			}
+			if u, err := from.Parse(file); err == nil {
+				s.enqueue(u, p.who, false)
+				n++
+			}
+		}
+	}
+}
 
 func tail(s string, n int) string {
 	if len(s) <= n {

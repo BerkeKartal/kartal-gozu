@@ -320,6 +320,9 @@ const STRINGS = {
     appExclude: 'Paths not to touch', appExcludeHelp: 'One a line, up to 50; addresses with words such as logout or delete are never asked for.',
     appUsers: 'Users', appUsersHelp: 'Up to 5 users: the header their token goes in, and all that goes after its colon (Authorization and Bearer eyJ…, or Cookie and session=…); a token alone in Authorization gets Bearer before it. Use test users: the scan asks for what they may see. Tokens are kept on the server and never shown again.',
     appUserName: 'User', appHeader: 'Header', appToken: 'Token', appKeep: 'kept; leave empty', appAddUser: 'Add a user',
+    appTokenExpired: 'token expired {0} ago', appTokenBeforeNext: 'token ends in {0}, before the next scan', appTokenEnds: 'token ends in {0}',
+    appSavedTokenShort: 'Saved. {0}’s token ends in {1}: scan now, or give one that lasts longer.',
+    appSavedTokenExpired: 'Saved. {0}’s token has expired: give a new one, and scan right after.',
     appActive: 'Active checks',
     appActiveHelp: 'Also sends harmless test values to the app: a changed or unsigned token, a made-up tag, a quote, an outside address to redirect to, the token in the address (which the app may log). Only for apps you are allowed to test this way.',
     appMaxRequests: 'Most requests', appPerSecond: 'Requests a second', appEveryHours: 'Every (hours)', appEveryHelp: '0: only by hand',
@@ -1427,6 +1430,9 @@ const STRINGS = {
     appExclude: 'Dokunulmayacak yollar', appExcludeHelp: 'Satır başına bir tane, en çok 50; logout ya da delete gibi kelimeler içeren adresler hiç istenmez.',
     appUsers: 'Kullanıcılar', appUsersHelp: 'En çok 5 kullanıcı: token’ın gittiği başlık ve iki noktasından sonraki her şey (Authorization ve Bearer eyJ…, ya da Cookie ve session=…); Authorization’a yalnız token verilirse başına Bearer eklenir. Test kullanıcıları kullanın: tarama onların görebildiğini ister. Token’lar sunucuda saklanır ve bir daha gösterilmez.',
     appUserName: 'Kullanıcı', appHeader: 'Başlık', appToken: 'Token', appKeep: 'saklı; boş bırakın', appAddUser: 'Kullanıcı ekle',
+    appTokenExpired: 'token’ın süresi {0} önce doldu', appTokenBeforeNext: 'token {0} sonra bitiyor, sonraki taramadan önce', appTokenEnds: 'token {0} sonra bitiyor',
+    appSavedTokenShort: 'Kaydedildi. {0} kullanıcısının token’ı {1} sonra bitiyor: hemen tarayın ya da daha uzun süreli bir token verin.',
+    appSavedTokenExpired: 'Kaydedildi. {0} kullanıcısının token’ının süresi dolmuş: yenisini verin ve hemen ardından tarayın.',
     appActive: 'Aktif kontroller',
     appActiveHelp: 'Uygulamaya zararsız test değerleri de gönderir: değiştirilmiş ya da imzasız bir token, uydurma bir etiket, bir tırnak, yönlendirilecek dış bir adres, adreste token (uygulama bunu loglayabilir). Yalnızca bu şekilde test etme izniniz olan uygulamalar için.',
     appMaxRequests: 'En çok istek', appPerSecond: 'Saniyede istek', appEveryHours: 'Sıklık (saat)', appEveryHelp: '0: yalnızca elle',
@@ -6672,7 +6678,7 @@ function appForm(x) {
       try {
         const saved = await api(clusterPath(cluster) + '/appscan/targets' + (x ? '/' + enc(x.id) : ''), { method: x ? 'PUT' : 'POST', body });
         close();
-        toast(t('appSaved'));
+        appSavedToast(saved);
         appUI.target = saved.id;
         if (state.view === 'appscan') refresh();
       } catch (err) {
@@ -6694,6 +6700,27 @@ function appForm(x) {
   h('div', { class: 'dialog-actions' }, button(t('cancel'), () => close()), save));
   const close = modal(form);
   name.focus();
+}
+
+// appTokenNote tells when a user's token ends, where that matters: it has
+// ended, or ends before the app's next scan, or within the hour.
+function appTokenNote(x, i) {
+  const left = when(i.expires) - Date.now();
+  if (!Number.isFinite(left)) return null;
+  if (left <= 0) return h('span', { class: 'status-bad small-text' }, ' · ⚠ ' + t('appTokenExpired', span(-left)));
+  if (x.everyHours && left < x.everyHours * 3600e3) return h('span', { class: 'status-warn small-text' }, ' · ⚠ ' + t('appTokenBeforeNext', span(left)));
+  if (left < 3600e3) return h('span', { class: 'status-warn small-text' }, ' · ' + t('appTokenEnds', span(left)));
+  return null;
+}
+
+// appSavedToast says an app was saved, and whether a user's token ends
+// before it is scanned: by its schedule, or within the hour.
+function appSavedToast(saved) {
+  const left = i => when(i.expires) - Date.now();
+  const soon = (saved.identities || []).filter(i => Number.isFinite(left(i)) && left(i) < Math.max(3600e3, (saved.everyHours || 0) * 3600e3))
+    .sort((a, b) => left(a) - left(b))[0];
+  if (!soon) return toast(t('appSaved'));
+  toast(left(soon) <= 0 ? t('appSavedTokenExpired', soon.name) : t('appSavedTokenShort', soon.name, span(left(soon))), true);
 }
 
 function appCounts(x) {
@@ -6721,7 +6748,7 @@ function appTargetsPanel(data) {
           x.active ? h('div', null, h('span', { class: 'label-chip warn', title: t('appActiveHelp') }, t('appActiveBadge'))) : null),
         h('td', null, mono(x.address), h('div', { class: 'muted small-text' }, x.everyHours ? t('appEvery', span(x.everyHours * 3600e3)) : t('appManual'))),
         h('td', null, x.identities.length ? x.identities.map(i => h('div', null, i.name,
-          h('span', { class: 'muted small-text' }, ' · ' + i.header + (i.valueSet ? '' : ' · ' + t('appNoToken'))))) : h('span', { class: 'muted' }, t('appAnyone'))),
+          h('span', { class: 'muted small-text' }, ' · ' + i.header + (i.valueSet ? '' : ' · ' + t('appNoToken'))), appTokenNote(x, i))) : h('span', { class: 'muted' }, t('appAnyone'))),
         h('td', null, x.running ? h('span', { class: 'status-warn' }, '⏳ ' + t('appRunning')) : x.scanned ? ago(x.scanned) : h('span', { class: 'muted' }, t('appNever')),
           x.error && !x.running ? h('div', { class: 'status-bad small-text' }, '⚠ ' + x.error) : null),
         h('td', null, appCounts(x)),

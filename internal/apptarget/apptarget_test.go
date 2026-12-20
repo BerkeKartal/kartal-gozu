@@ -1,9 +1,12 @@
 package apptarget
 
 import (
+	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/BerkeKartal/kartal-gozu/internal/settings"
 )
@@ -62,5 +65,27 @@ func TestPathLimits(t *testing.T) {
 		if err != nil && !strings.Contains(err.Error(), fmt.Sprintf("up to %d paths", MaxPaths)) {
 			t.Errorf("%d paths, %d left out: %v does not tell the bounds", c.paths, c.exclude, err)
 		}
+	}
+}
+
+// The UI is told when a user's token ends, where it says so: tokens that
+// last minutes are too late for a scan hours later. Never the token.
+func TestViewTellsWhenTokensEnd(t *testing.T) {
+	enc := base64.RawURLEncoding.EncodeToString
+	ends := time.Date(2026, 12, 20, 9, 5, 0, 0, time.UTC)
+	jwt := enc([]byte(`{"alg":"RS256"}`)) + "." + enc([]byte(fmt.Sprintf(`{"sub":"ayse","exp":%d}`, ends.Unix()))) + ".c2ln"
+	v := ViewOf(settings.AppTarget{Name: "shop", Identities: []settings.AppIdentity{
+		{Name: "ayse", Header: "Authorization", Value: "Bearer " + jwt},
+		{Name: "mehmet", Header: "X-Api-Key", Value: "opaque-" + "key-0123456789"},
+	}})
+	if e := v.Identities[0].Expires; e == nil || !e.Equal(ends) {
+		t.Errorf("ayse's token ends %v, want %v", e, ends)
+	}
+	if e := v.Identities[1].Expires; e != nil {
+		t.Errorf("an opaque key ends %v", e)
+	}
+	b, _ := json.Marshal(v)
+	if s := string(b); strings.Contains(s, jwt) || strings.Contains(s, "key-0123456789") || !strings.Contains(s, `"expires":"2026-12-20T09:05:00Z"`) {
+		t.Errorf("view %s", s)
 	}
 }

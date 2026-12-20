@@ -70,11 +70,13 @@ func (m *Manager) Get(cluster, id string) (settings.AppTarget, bool) {
 }
 
 // IdentityView is a user an app is scanned as, for the UI: whether its
-// token is kept, never the token.
+// token is kept, never the token; and when it ends, where it says so, as
+// tokens that last minutes are too late for a scan hours later.
 type IdentityView struct {
-	Name     string `json:"name"`
-	Header   string `json:"header"`
-	ValueSet bool   `json:"valueSet"`
+	Name     string     `json:"name"`
+	Header   string     `json:"header"`
+	ValueSet bool       `json:"valueSet"`
+	Expires  *time.Time `json:"expires,omitempty"`
 }
 
 // View is an app for the UI.
@@ -87,6 +89,9 @@ func ViewOf(t settings.AppTarget) View {
 	v := View{AppTarget: t, Identities: make([]IdentityView, len(t.Identities))}
 	for i, id := range t.Identities {
 		v.Identities[i] = IdentityView{Name: id.Name, Header: id.Header, ValueSet: id.Value != ""}
+		if exp, ok := appscan.TokenExpiry(id.Value); ok {
+			v.Identities[i].Expires = &exp
+		}
 	}
 	v.AppTarget.Identities = nil
 	return v
