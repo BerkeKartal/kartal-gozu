@@ -5,12 +5,16 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"net/url"
 	"path"
 	"regexp"
 	"slices"
 	"strings"
+	"time"
+
+	"github.com/BerkeKartal/kartal-gozu/internal/protocol"
 )
 
 // signedIn is an answer only an identity got: anyone asking for the same
@@ -30,27 +34,41 @@ func (s *scanner) signInChecks() {
 	differs := make([]bool, len(s.opt.Identities))
 	refused := make([]bool, len(s.opt.Identities))
 	var open []*page
-	asked := 0
+	// An address each user was answered is asked for as anyone once: what
+	// anyone is answered there is kept, as small as the users' answers, and
+	// compared with each of theirs.
+	anons := map[string]*page{key(s.base): s.home}
+	// Past maxCompared addresses, what each user was answered is compared
+	// where anyone was asked already. cut says the scan's requests or time
+	// ran out: who was answered as anyone is not known then.
+	asked, capped, cut := 0, false, false
 	for _, p := range s.byWho {
 		if p.status == http.StatusUnauthorized {
 			refused[p.who] = true
 		}
-		if !p.ok() || s.soft404(p) || p.script() || strings.Contains(p.media, "css") || strings.HasPrefix(p.media, "image/") {
+		if cut || !p.ok() || s.soft404(p) || p.script() || strings.Contains(p.media, "css") || strings.HasPrefix(p.media, "image/") {
 			continue
 		}
-		if asked >= maxCompared {
-			s.skip(fmt.Sprintf("only the first %d of the addresses signed-in users were answered were asked for again as anyone", maxCompared))
-			break
-		}
-		asked++
-		anon, err := s.home, error(nil)
-		if key(p.url) != key(s.base) {
+		k := key(p.url)
+		anon, seen := anons[k]
+		if !seen {
+			if asked >= maxCompared {
+				capped = true
+				continue
+			}
+			asked++
+			var err error
 			anon, err = s.get(p.url, -1, nil)
+			if errors.Is(err, errBudget) || s.ctx.Err() != nil {
+				cut = true
+				continue
+			}
+			if err == nil {
+				anon = s.keep(anon)
+			}
+			anons[k] = anon
 		}
-		if errors.Is(err, errBudget) || s.ctx.Err() != nil {
-			break
-		}
-		if err != nil {
+		if anon == nil {
 			continue
 		}
 		switch {
@@ -65,7 +83,11 @@ func (s *scanner) signInChecks() {
 			differs[p.who] = true
 		}
 	}
+	if capped {
+		s.skip(fmt.Sprintf("only the first %d of the addresses signed-in users were answered were asked for again as anyone", maxCompared))
+	}
 	s.othersSignedIn(differs, refused)
+	cut = cut || s.used >= s.max || s.ctx.Err() != nil
 	if len(s.protected) > 0 {
 		for _, p := range open {
 			if !s.amongProtected(p) {
@@ -78,10 +100,28 @@ func (s *scanner) signInChecks() {
 		}
 	}
 	for i, id := range s.opt.Identities {
+		// A token that says when it ends says why it was refused: tokens
+		// often last minutes, and a scan given one earlier is too late. One
+		// that had ended well before, and was answered where anyone is told
+		// to sign in, says the app does not look when its tokens end.
+		exp, ok := expiry(id)
+		at := slices.IndexFunc(s.protected, func(x signedIn) bool { return x.who == i })
 		switch {
-		case refused[i] && !differs[i]:
+		case ok && at >= 0 && exp.Before(s.start.Add(-clockSkew)) && tokenAlone(id.Value):
+			f := finding("app-jwt-expired-accepted", s.shown(s.protected[at].page.url))
+			f.Identity = id.Name
+			f.Detail = fmt.Sprintf("it expired at %s, before the scan began", exp.Format("2006-01-02 15:04:05 UTC"))
+			s.add(f, "")
+		case ok && !exp.After(s.start):
+			s.skip(fmt.Sprintf("%s's token had expired before the scan began, at %s: give a new one, and scan right after",
+				id.Name, exp.Format("2006-01-02 15:04:05 UTC")))
+		case ok && !exp.After(s.opt.Now()) && refused[i]:
+			s.skip(fmt.Sprintf("%s's token expired during the scan, at %s: what was asked as %s after that was refused; give one that lasts longer, or scan right after giving it",
+				id.Name, exp.Format("2006-01-02 15:04:05 UTC"), id.Name))
+		case cut || differs[i]:
+		case refused[i]:
 			s.skip(fmt.Sprintf("the app refused %s's token (401): it may be wrong or have expired", id.Name))
-		case !differs[i] && slices.ContainsFunc(s.byWho, func(p *page) bool { return p.who == i }):
+		case slices.ContainsFunc(s.byWho, func(p *page) bool { return p.who == i }):
 			s.skip(fmt.Sprintf("the app answered %s as it answers anyone: its token may be wrong, or nothing the scan found needs signing in", id.Name))
 		}
 	}
@@ -226,6 +266,32 @@ func readJWT(token string) (claims, bool) {
 	}
 	c.Exp, c.Iat = num("exp"), num("iat")
 	return c, true
+}
+
+// clockSkew is how long after its end apps take a token, as their clocks
+// and the issuer's differ: a minute, often; more is not that.
+const clockSkew = 5 * time.Minute
+
+// tokenAlone says a JWT is all a user's header carries, after its scheme:
+// beside a session's cookie, an app may well answer the session.
+func tokenAlone(v string) bool {
+	before, _, after, ok := jwtIn(v)
+	scheme := strings.TrimSpace(before)
+	return ok && strings.TrimSpace(after) == "" && !strings.ContainsAny(scheme, " =;,")
+}
+
+// expiry is when a user's token, a JWT that says it, stops being valid.
+// One that ends after the year 9999 does not end, as far as a scan goes.
+func expiry(id protocol.AppIdentity) (time.Time, bool) {
+	_, tok, _, ok := jwtIn(id.Value)
+	if !ok {
+		return time.Time{}, false
+	}
+	c, ok := readJWT(tok)
+	if !ok || c.Exp == nil || math.IsNaN(*c.Exp) || *c.Exp > 253402300799 || *c.Exp < -62135596800 {
+		return time.Time{}, false
+	}
+	return time.Unix(int64(*c.Exp), 0).UTC(), true
 }
 
 // secretClaim finds the names of claims that hold secrets.

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/base64"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"runtime"
@@ -141,7 +142,7 @@ func TestExcludedWrittenOtherwise(t *testing.T) {
 			return
 		}
 		w.Header().Set("Content-Type", "text/html")
-		fmt.Fprint(w, `<!doctype html><html><body><a href="/Admin/users">a</a> <a href="/ADMIN/x">b</a>`+
+		io.WriteString(w, `<!doctype html><html><body><a href="/Admin/users">a</a> <a href="/ADMIN/x">b</a>`+
 			` <a href="/%2fadmin/q">c</a> <a href="/shop">d</a></body></html>`)
 	}), Options{MaxRequests: 120, Exclude: []string{"/admin"}})
 	mu.Lock()

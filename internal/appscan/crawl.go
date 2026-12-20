@@ -38,6 +38,13 @@ var (
 	// scriptPath finds addresses in scripts: quoted strings that start
 	// with / and look like paths.
 	scriptPath = regexp.MustCompile("[\"'`](/[A-Za-z0-9_~.\\-/]{1,200}(?:\\?[A-Za-z0-9_~.\\-=&%]{0,200})?)[\"'`]")
+	// templatePath finds addresses in templates, up to what they fill in:
+	// `/api/orders/${id}` and `/api/orders?page=${n}` are /api/orders.
+	templatePath = regexp.MustCompile("`(/[A-Za-z0-9_~.\\-/]{1,200})(?:\\?|\\$\\{)")
+	// scriptPart finds the parts of a script a bundler loads on demand:
+	// import("./Page-1a2b.js") beside it, and "assets/Page-1a2b.js" from
+	// the app's root.
+	scriptPart = regexp.MustCompile(`["'](\.{1,2}/[A-Za-z0-9_\-./]{1,200}\.m?js|[A-Za-z0-9_\-]{1,100}/[A-Za-z0-9_\-./]{1,200}\.m?js)["']`)
 	// fullURL finds absolute addresses, to keep those of the app's own.
 	fullURL = regexp.MustCompile(`https?://[A-Za-z0-9.\-:\[\]]+(?:/[A-Za-z0-9_~.\-/%]*)?(?:\?[A-Za-z0-9_~.\-=&%]*)?`)
 	formTag = regexp.MustCompile(`(?is)<form\b([^>]*)>(.*?)</form>`)
@@ -240,7 +247,10 @@ func (s *scanner) crawl() {
 		s.look(p)
 		s.follow(p)
 	}
-	if left := len(s.queue); left > 0 {
+	switch left := len(s.queue); {
+	case left > 0 && s.pages >= maxPages:
+		s.skip(fmt.Sprintf("the crawl stopped at the %d pages it looks at, with %d addresses not looked at: name the paths to look at, and leave out those that need no look", maxPages, left))
+	case left > 0:
 		s.skip(fmt.Sprintf("the crawl stopped with %d addresses not looked at, to keep requests for the checks after it: allow more requests, or name the paths to look at", left))
 	}
 }
@@ -252,10 +262,18 @@ func (s *scanner) follow(p *page) {
 			s.enqueue(u, p.who, false)
 		}
 	}
-	if !p.ok() || !p.text() || s.soft404(p) {
+	// A single-page app answers every address with its home page: there,
+	// it is what the app is, not what it says where there is nothing.
+	if !p.ok() || !p.text() || (s.soft404(p) && key(p.url) != key(s.base)) {
 		return
 	}
-	body := string(p.body[:min(len(p.body), maxSearched)])
+	body := p.searched()
+	// A script is searched to its end, up to maxScript: as far into it as
+	// into anything else, the names in it go as much further.
+	n := 1
+	if p.script() {
+		n = maxScript / maxSearched
+	}
 	var links []string
 	if p.html() {
 		for _, m := range htmlLink.FindAllStringSubmatch(body, 500) {
@@ -264,13 +282,35 @@ func (s *scanner) follow(p *page) {
 		s.forms(p, body)
 	}
 	if p.script() || p.html() || p.data() {
-		for _, m := range scriptPath.FindAllStringSubmatch(body, 500) {
+		for _, m := range scriptPath.FindAllStringSubmatch(body, 500*n) {
 			if !strings.HasPrefix(m[1], "//") {
 				links = append(links, m[1])
 			}
 		}
+		for _, m := range templatePath.FindAllStringSubmatch(body, 200*n) {
+			if l := strings.TrimRight(m[1], "/"); l != "" && !strings.HasPrefix(m[1], "//") {
+				links = append(links, l)
+			}
+		}
 	}
-	links = append(links, fullURL.FindAllString(body, 300)...)
+	if p.script() {
+		// A part named from the app's root is in the script's own folder
+		// (assets/, static/js/): other names in a bundle are of its
+		// libraries, and not on the app.
+		dir, _, _ := strings.Cut(strings.TrimPrefix(p.url.Path, s.base.Path), "/")
+		for _, m := range scriptPart.FindAllStringSubmatch(body, 200*n) {
+			from := s.base
+			if strings.HasPrefix(m[1], ".") {
+				from = p.url
+			} else if !strings.HasPrefix(m[1], dir+"/") {
+				continue
+			}
+			if u, err := from.Parse(m[1]); err == nil {
+				s.enqueue(u, p.who, false)
+			}
+		}
+	}
+	links = append(links, fullURL.FindAllString(body, 300*n)...)
 	for _, l := range links {
 		l = strings.TrimSpace(l)
 		low := strings.ToLower(l)
@@ -287,11 +327,19 @@ func (s *scanner) follow(p *page) {
 		}
 		s.enqueue(u, p.who, false)
 	}
-	if p.script() {
-		if m := sourceMapRE.FindStringSubmatch(tail(body, 512)); m != nil && len(s.maps) < 3 {
-			if u, err := p.url.Parse(m[1]); err == nil && s.inScope(u) {
-				s.maps = append(s.maps, u)
-			}
+	if p.script() && len(s.maps) < 3 {
+		// A script names its source map at its end, or in a header; the
+		// same script is seen by each identity, its map is asked for once.
+		ref := p.header.Get("SourceMap")
+		if ref == "" {
+			ref = p.header.Get("X-SourceMap")
+		}
+		if m := sourceMapRE.FindStringSubmatch(tail(body, 512)); m != nil {
+			ref = m[1]
+		}
+		if u, err := p.url.Parse(strings.TrimSpace(ref)); ref != "" && err == nil && s.inScope(u) &&
+			!slices.ContainsFunc(s.maps, func(v *url.URL) bool { return key(v) == key(u) }) {
+			s.maps = append(s.maps, u)
 		}
 	}
 }

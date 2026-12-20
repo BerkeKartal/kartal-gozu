@@ -623,10 +623,11 @@ func (s *Server) appScanStart(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// readAppTarget reads an app from a request's body: up to 64 KiB, for the
-// tokens of its users.
+// readAppTarget reads an app from a request's body: up to 256 KiB, as one
+// at its largest holds about 120 (paths of 500 bytes to start at and to
+// leave out, five users' tokens of 8 KiB).
 func readAppTarget(w http.ResponseWriter, r *http.Request, t *settings.AppTarget) bool {
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(t); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 256<<10)).Decode(t); err != nil {
 		writeError(w, http.StatusBadRequest, "body must be "+appTargetFields)
 		return false
 	}

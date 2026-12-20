@@ -1283,13 +1283,17 @@ scans it, if it runs with `KARTAL_APP_SCAN=true`. It looks at:
   fail on a quote, or sends users to any address. The test values are
   harmless markers.
 
-It starts from the app's address and the paths it is given, follows links,
-`robots.txt`, `sitemap.xml` and OpenAPI documents, and stays on the app's
-host, under its path, and away from the paths it is told to leave alone,
-however their letters are cased. It asks with GET alone, never for an
+It starts from the app's address and the paths it is given (up to 100: an
+API whose pages link nowhere is named path by path), follows links,
+`robots.txt`, `sitemap.xml` and OpenAPI documents, the addresses its
+scripts name (read to 5 MiB, as a bundle in one piece names its API after
+its libraries) and the parts they load on demand, and stays on the app's
+host, under its path, and away from the paths it is told to leave alone (up
+to 50), however their letters are cased. It asks with GET alone, never for an
 address with words such as `logout`, `delete`, `reset`, `run` or `send` in
 it, at most `perSecond` requests a second (5, up to 20) and `maxRequests`
-requests in all (400, up to 3000), and never follows redirects. Use test
+requests in all (400, up to 3000), at up to 1000 addresses, for up to 12
+minutes, and never follows redirects. Use test
 users: the scan sees what they may see, and the active checks send what
 they send. Only the findings leave the cluster, secrets masked; the scan of
 a Service or a Pod skips what only matters to an address (HTTPS,

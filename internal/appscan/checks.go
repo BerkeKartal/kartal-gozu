@@ -62,6 +62,7 @@ var Titles = map[string]string{
 	"app-jwt-secret-claim":        "Secret inside the token",
 	"app-jwt-signature-unchecked": "Token with a changed signature accepted",
 	"app-jwt-alg-none-accepted":   "Unsigned token accepted",
+	"app-jwt-expired-accepted":    "Expired token accepted",
 	"app-token-in-query":          "Token accepted in the address",
 	"app-reflected-input":         "Input shown back unencoded",
 	"app-sql-error":               "SQL error on a quote",
@@ -84,7 +85,7 @@ var Severities = map[string]string{
 	"app-admin-console": secrets.High, "app-ds-store": secrets.Low, "app-no-auth": secrets.Medium,
 	"app-jwt-none": secrets.High, "app-jwt-no-expiry": secrets.Medium, "app-jwt-long": secrets.Low,
 	"app-jwt-secret-claim": secrets.High, "app-jwt-signature-unchecked": secrets.Critical,
-	"app-jwt-alg-none-accepted": secrets.Critical, "app-token-in-query": secrets.Low,
+	"app-jwt-alg-none-accepted": secrets.Critical, "app-jwt-expired-accepted": secrets.High, "app-token-in-query": secrets.Low,
 	"app-reflected-input": secrets.Medium, "app-sql-error": secrets.High, "app-open-redirect": secrets.Medium,
 }
 
@@ -105,7 +106,7 @@ func (s *scanner) look(p *page) {
 	if !p.text() || len(p.body) == 0 {
 		return
 	}
-	body := string(p.body[:min(len(p.body), maxSearched)])
+	body := p.searched()
 	ctx := secrets.Data
 	if p.html() || p.script() || strings.Contains(p.media, "css") {
 		ctx = secrets.Code

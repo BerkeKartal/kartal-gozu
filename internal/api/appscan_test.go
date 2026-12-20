@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -99,6 +100,30 @@ func TestAppScanRoutes(t *testing.T) {
 		if rec := do(s, c.method, c.path, c.token, c.body); rec.Code != c.want {
 			t.Errorf("%s %s %s as %q: %d, want %d (%s)", c.method, c.path, c.body, c.token, rec.Code, c.want, rec.Body)
 		}
+	}
+}
+
+// An app at its largest is taken: as many paths to start at and to leave
+// out as there may be, each as long as it may be, and five users with
+// tokens of 8 KiB, which an identity provider's tokens come close to.
+func TestAppTargetAtItsLargest(t *testing.T) {
+	_, s, _, _, _ := newAppScanServer()
+	list := func(n int, prefix string) []string {
+		out := make([]string, n)
+		for i := range out {
+			p := prefix + strconv.Itoa(i) + "/"
+			out[i] = p + strings.Repeat("a", 500-len(p))
+		}
+		return out
+	}
+	var ids []settings.AppIdentity
+	for i := range 5 {
+		ids = append(ids, settings.AppIdentity{Name: "user" + strconv.Itoa(i), Header: "Authorization", Value: "Bearer " + strings.Repeat("x", 8192-7)})
+	}
+	body, _ := json.Marshal(settings.AppTarget{Name: "erp", Kind: "url", URL: "https://erp.example.org/",
+		Paths: list(apptarget.MaxPaths, "/api/"), Exclude: list(apptarget.MaxExclude, "/api/admin/"), Identities: ids})
+	if rec := do(s, "POST", appsPath+"/targets", adminTok, string(body)); rec.Code != 201 {
+		t.Errorf("an app of %d bytes: %d %.200s", len(body), rec.Code, rec.Body)
 	}
 }
 

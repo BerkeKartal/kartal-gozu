@@ -28,6 +28,13 @@ var (
 	ErrMoved = errors.New("the app's address changed: give its users' tokens again, as the kept ones are not sent to a new address")
 )
 
+// MaxPaths and MaxExclude bound the paths an app's scan starts at and
+// leaves alone. An API whose pages link nowhere is named path by path.
+const (
+	MaxPaths   = 100
+	MaxExclude = 50
+)
+
 // Manager keeps the apps in the settings.
 type Manager struct {
 	keeper *settings.Keeper
@@ -156,8 +163,8 @@ func Normalize(t *settings.AppTarget) error {
 	default:
 		return errors.New(`the kind must be "url", "service" or "pod"`)
 	}
-	if len(t.Paths) > 20 || len(t.Exclude) > 50 {
-		return errors.New("up to 20 paths to start at, and 50 to leave out")
+	if len(t.Paths) > MaxPaths || len(t.Exclude) > MaxExclude {
+		return fmt.Errorf("up to %d paths to start at, and %d to leave out", MaxPaths, MaxExclude)
 	}
 	if t.EveryHours < 0 || t.EveryHours > 24*30 {
 		return errors.New("scan it every 1 to 720 hours, or 0 for only when asked")
@@ -165,11 +172,31 @@ func Normalize(t *settings.AppTarget) error {
 	ids := make([]protocol.AppIdentity, len(t.Identities))
 	for i, id := range t.Identities {
 		id.Name, id.Header = strings.TrimSpace(id.Name), strings.TrimSpace(id.Header)
+		id.Value = tokenValue(id.Header, id.Value)
 		t.Identities[i] = id
 		ids[i] = protocol.AppIdentity{Name: id.Name, Header: id.Header, Value: id.Value}
 	}
 	return appscan.Options{Base: base, Paths: t.Paths, Exclude: t.Exclude, Identities: ids,
 		MaxRequests: t.MaxRequests, PerSecond: t.PerSecond}.Check()
+}
+
+// bareJWT is a JWT with nothing before it.
+var bareJWT = regexp.MustCompile(`^eyJ[A-Za-z0-9_-]*\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*$`)
+
+// tokenValue is what a user's header is to carry, from what was pasted:
+// the whole header line ("Authorization: Bearer …", as a browser copies a
+// request) is cut to what follows its colon, and a JWT alone in
+// Authorization gets the Bearer it goes with; sent without, the app
+// refuses it.
+func tokenValue(header, v string) string {
+	v = strings.TrimSpace(v)
+	if name, rest, ok := strings.Cut(v, ":"); ok && header != "" && strings.EqualFold(strings.TrimSpace(name), header) {
+		v = strings.TrimSpace(rest)
+	}
+	if strings.EqualFold(header, "Authorization") && bareJWT.MatchString(v) {
+		v = "Bearer " + v
+	}
+	return v
 }
 
 // sameAddress says two apps are at the same place: the tokens of one may

@@ -47,11 +47,19 @@ const (
 	// MaxIdentities is how many users a scan asks as at most.
 	MaxIdentities = 5
 	// maxBody is how much of an answer is read; secrets are looked for in
-	// the first maxSearched bytes of it.
+	// the first maxSearched bytes of it. A script is read, and searched,
+	// up to maxScript: a bundle in one piece holds the app's own code, its
+	// addresses and what was built into it, after its libraries, megabytes
+	// in. A crawl of 300 pages and two scripts this large took 40 MiB at
+	// its peak, as with 2 MiB; with 8 MiB, 60, of the 128 MiB an agent may
+	// be given.
 	maxBody     = 2 << 20
 	maxSearched = 1 << 20
-	// maxPages bounds the addresses the crawl looks at.
-	maxPages = 300
+	maxScript   = 5 << 20
+	// maxPages bounds the addresses the crawl looks at: each path a target
+	// names (up to 100), as each of its users (up to 5), and room for what
+	// they link to.
+	maxPages = 1000
 	// maxFindings bounds a report: the least severe are left out.
 	maxFindings = 500
 	// requestTimeout bounds one request; scanTimeout a whole scan.
@@ -205,6 +213,15 @@ func (p *page) data() bool {
 }
 
 func (p *page) script() bool { return strings.Contains(p.media, "javascript") }
+
+// searched is what of the body is looked in: all of a script (read up to
+// maxScript), the first maxSearched bytes of anything else.
+func (p *page) searched() string {
+	if p.script() {
+		return string(p.body)
+	}
+	return string(p.body[:min(len(p.body), maxSearched)])
+}
 
 // utf8ish says a body without a type reads as text.
 func utf8ish(b []byte) bool {
@@ -604,16 +621,21 @@ func (s *scanner) do(method string, u *url.URL, who int, extra http.Header) (*pa
 		return nil, err
 	}
 	defer resp.Body.Close()
+	media, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
+	media = strings.ToLower(media)
 	var body []byte
 	if method != http.MethodHead {
-		body, err = io.ReadAll(io.LimitReader(resp.Body, maxBody))
+		limit := int64(maxBody)
+		if strings.Contains(media, "javascript") {
+			limit = maxScript
+		}
+		body, err = io.ReadAll(io.LimitReader(resp.Body, limit))
 		if err != nil && len(body) == 0 {
 			return nil, err
 		}
 	}
-	media, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
 	sum := sha256.Sum256(body)
-	p := &page{url: u, who: who, status: resp.StatusCode, header: resp.Header, body: body, media: strings.ToLower(media),
+	p := &page{url: u, who: who, status: resp.StatusCode, header: resp.Header, body: body, media: media,
 		sum: hex.EncodeToString(sum[:8]), size: len(body), tls: resp.TLS != nil}
 	if p.data() {
 		p.shape = shapeOf(body)
@@ -786,6 +808,10 @@ func (s *scanner) report() protocol.AppScanReport {
 	}
 	if s.used >= s.max {
 		r.Skipped = append(r.Skipped, "the scan made the "+strconv.Itoa(s.max)+" requests it may: what was left was not looked at; allow more, or name the paths to look at")
+	}
+	if errors.Is(s.ctx.Err(), context.DeadlineExceeded) {
+		r.Skipped = append(r.Skipped, fmt.Sprintf("the scan ran out of time after %s: what was left was not looked at; allow more requests a second, or name fewer paths",
+			s.opt.Now().Sub(s.start).Round(time.Second)))
 	}
 	return r
 }
