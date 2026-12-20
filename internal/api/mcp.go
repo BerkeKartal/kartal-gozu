@@ -768,7 +768,9 @@ var mcpTools = []tool{
 		doc: "The server's version and the repository it is built from, each cluster's agent version (and whether it differs from the server's), " +
 			"and the Kubernetes versions of each cluster's API server and nodes, with the upstream release each stands for. " +
 			"Known vulnerabilities are not looked up by the server; OSV.dev has them: POST https://api.osv.dev/v1/query with " +
-			`{"package": {"name": "k8s.io/kubernetes", "ecosystem": "Go"}, "version": "<upstream>"}.`,
+			`{"package": {"name": "k8s.io/kubernetes", "ecosystem": "Go"}, "version": "<upstream>"}. ` +
+			"Kubernetes' releases are on GitHub (GET https://api.github.com/repos/kubernetes/kubernetes/releases): " +
+			"the three newest minor versions get patches, and the fourth for about 14 months after its .0.",
 		call: func(toolArgs) (string, string, any, error) { return http.MethodGet, "/api/v1/versions", nil, nil },
 	},
 	{

@@ -104,9 +104,10 @@ tunnel), and the server works under any URL path without configuration.
   the tokens, roles and audit log people have.
 - **What is newer than what runs.** One page tells the changes made to
   Kartal Gözü since the server's version, which agents run another version
-  than the server, and the known vulnerabilities of each cluster's
-  Kubernetes, with the version that fixes each. The browser asks GitHub and
-  OSV.dev itself, so a server with no way out to the internet is no obstacle.
+  than the server, whether each cluster's Kubernetes still gets patches and
+  is on the newest of them, and its known vulnerabilities, with the version
+  that fixes each. The browser asks GitHub and OSV.dev itself, so a server
+  with no way out to the internet is no obstacle.
 - **Fast to get around.** A namespace picker scopes every view. Every column
   sorts. Press <kbd>Ctrl</kbd>/<kbd>⌘</kbd>+<kbd>K</kbd> to jump anywhere. Star
   a namespace or any row to pin it to the top.
@@ -224,19 +225,24 @@ where it was left. A server with a [log store](#logs) has a space for it,
     output or a release's tag, as `make image` sets it.
   - **Agents:** each cluster's agent version, marked when it is not the
     server's; an agent that stays so for 30 minutes is an alert.
-  - **Kubernetes:** each cluster's versions, its API server's and its nodes',
-    with their known vulnerabilities from [OSV.dev](https://osv.dev), the
+  - **Kubernetes:** each cluster's versions, its API server's and its nodes'.
+    For each, where it stands among Kubernetes' releases on GitHub: its
+    minor version gets no more patches (the three newest do, and the fourth
+    for 14 months after its .0), told with the oldest that still does; a
+    newer patch of it is out; or it is the newest patch. Then its known
+    vulnerabilities from [OSV.dev](https://osv.dev), the
     open source vulnerability database: how severe each is, its CVE and
     advisories, and the version that fixes it, or that none does yet.
     Packaged Kubernetes (EKS, GKE, k3s, RKE2...) is matched by the upstream
     release it stands for; its own bulletins have the last word.
 
   The browser asks GitHub and OSV.dev, not the server, which may have no way
-  out to the internet. It sends them the repository's name and the version
-  numbers, nothing about the clusters, and keeps what they answer for six
-  hours. The menu counts, for the cluster, an agent of another version and
-  each vulnerability a newer version fixes; for admins, a newer Kartal Gözü
-  too. `KARTAL_VERSION_LOOKUPS=false` turns the asking off: the page then
+  out to the internet. It sends them the repositories' names (Kartal Gözü's
+  and Kubernetes') and the version numbers, nothing about the clusters, and
+  keeps what they answer for six hours. The menu counts, for the cluster, an
+  agent of another version, a Kubernetes release out of support or with a
+  newer patch out, and each vulnerability a newer version fixes; for admins,
+  a newer Kartal Gözü too. `KARTAL_VERSION_LOOKUPS=false` turns the asking off: the page then
   only compares the versions with each other.
 - **Compare** (a tab of a Deployment, StatefulSet or DaemonSet): the
   workloads named the same in the other namespaces and clusters you may see,
@@ -2004,8 +2010,9 @@ are `api/v1/`, `agent/v1/` and `_ui/`.
   browser. It is kept in session storage, or in local storage when "Remember
   on this device" is ticked.
 - The server itself asks nothing of the internet. What is newer than what
-  runs is asked by the browser: GitHub gets the repository's name and OSV.dev
-  the Kubernetes version numbers, and nothing about the clusters. With
+  runs is asked by the browser: GitHub gets the repositories' names (Kartal
+  Gözü's, and Kubernetes' for its releases) and OSV.dev the Kubernetes
+  version numbers, and nothing about the clusters. With
   `KARTAL_VERSION_LOOKUPS=false` nothing is asked, and the page's policy
   allows neither service.
 - MCP clients sign in with the tokens people use, have their roles and leave

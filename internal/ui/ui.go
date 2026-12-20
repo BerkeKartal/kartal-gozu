@@ -121,8 +121,9 @@ func Assets() http.Handler {
 func Index(w http.ResponseWriter, r *http.Request) { Page()(w, r) }
 
 // LookupOrigins are the services the page asks what is newer than the
-// versions that run (versions.js): GitHub for Kartal Gözü's commits, OSV.dev
-// for the vulnerabilities of Kubernetes releases. The page reaches them only
+// versions that run (versions.js): GitHub for Kartal Gözü's commits and
+// Kubernetes' releases, OSV.dev for the vulnerabilities of Kubernetes
+// releases. The page reaches them only
 // when it is served with Page(LookupOrigins...).
 var LookupOrigins = []string{"https://api.github.com", "https://api.osv.dev"}
 

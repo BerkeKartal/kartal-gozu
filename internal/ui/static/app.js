@@ -7,7 +7,7 @@
 import { toYAML, diffLines } from './yaml.js';
 import { lineChart } from './chart.js';
 import { plot, sparkline, swatch } from './plot.js';
-import { lookSelf, lookVulns, LookupError } from './versions.js';
+import { lookSelf, lookVulns, lookKubeReleases, kubeStanding, KUBE_RELEASES, LookupError } from './versions.js';
 import { REGISTRY_VIEWS, loadRegistry, renderRegistry, membersTable } from './registry.js';
 import { renderNetMap } from './netmap.js';
 import { LOG_VIEWS, loadLogs, renderLogs, logFacets, encodeX, searchNamespaces, inNamespace } from './logs.js';
@@ -632,7 +632,7 @@ const STRINGS = {
     'alert.RegistryVulnerableRunning': 'Vulnerable image running', 'alert.RegistryStoreFull': 'Image registry blob store filling up',
     'alert.RegistryStoreProblem': 'Image registry blob store not answering', 'alert.SecurityFinding': 'Security finding', 'alert.AppFinding': 'App scan finding',
     updates: 'Updates & security',
-    updHint: 'What runs, and what is newer. Your browser asks GitHub and OSV.dev, the open source vulnerability database, itself: the server may have no way out to the internet. Only the repository’s name and the version numbers are sent.',
+    updHint: 'What runs, and what is newer. Your browser asks GitHub and OSV.dev, the open source vulnerability database, itself: the server may have no way out to the internet. Only the repositories’ names (Kartal Gözü’s and Kubernetes’) and the version numbers are sent.',
     updOff: 'Looking up what is newer is turned off on this server (KARTAL_VERSION_LOOKUPS=false): the versions are only compared with each other.',
     updAgain: 'Look again', updLooking: 'Looking up…', updChecked: 'checked {0} ago', updFailed: 'Could not look it up: {0}',
     updServer: 'This server', updFrom: 'built from {0}', updCurrent: 'up to date', updBehind: '{0} newer changes', updOneBehind: '1 newer change',
@@ -644,6 +644,10 @@ const STRINGS = {
     updAgents: 'Agents', updAgentSame: 'same as the server', updAgentDiffers: 'not the server’s {0}', updAgentNone: 'not reported yet',
     updAgentHint: 'An agent of another version than the server may not report all the server asks of it. A difference that lasts 30 minutes is an alert.',
     updKube: 'Kubernetes', updWhereAPI: 'API server', updOneNode: '1 node', updNodes: '{0} nodes', updNoVulns: 'no known vulnerabilities',
+    updRelNewest: 'The newest Kubernetes is {0}, out {1} ago', updRelEnded: 'Kubernetes {0} gets no more patches',
+    updRelEndedHint: 'What is found in it from now on is not fixed for it. Those still patched are {0} and newer: upgrade to them a minor version at a time.',
+    updRelLast: 'Its last patch, {0}, is newer than this one.', updRelEndedPill: 'out of support', updRelBehind: '{0} is out, a newer patch of {1}', updRelBehindPill: 'newer patch',
+    updRelCurrent: 'The newest patch of Kubernetes {0}', updRelCurrentPill: 'newest patch', updRelUnknown: 'Kubernetes {0} is not among the releases looked up',
     updVulns: '{0} known, {1} fixed in a newer version', updNotYet: 'not looked up yet', updNoFix: 'no fix yet', updFixedIn: 'fixed in {0}',
     updNoKube: 'No cluster has reported its version yet.',
     updDistro: 'Packaged Kubernetes (EKS, GKE, AKS, k3s, RKE2, OpenShift…) may carry fixes in versions of its own; its bulletins have the last word. Versions are matched by the upstream release they stand for.',
@@ -1745,7 +1749,7 @@ const STRINGS = {
     'alert.RegistryVulnerableRunning': 'Zafiyetli imaj çalışıyor', 'alert.RegistryStoreFull': 'İmaj deposunun blob store’u doluyor',
     'alert.RegistryStoreProblem': 'İmaj deposunun blob store’u yanıt vermiyor', 'alert.SecurityFinding': 'Güvenlik bulgusu', 'alert.AppFinding': 'Uygulama taraması bulgusu',
     updates: 'Güncellemeler ve güvenlik',
-    updHint: 'Çalışan sürümler ve daha yenileri. GitHub’a ve açık kaynak zafiyet veritabanı OSV.dev’e tarayıcınız kendisi sorar, çünkü sunucunun internete çıkışı olmayabilir. Yalnızca deponun adı ve sürüm numaraları gönderilir.',
+    updHint: 'Çalışan sürümler ve daha yenileri. GitHub’a ve açık kaynak zafiyet veritabanı OSV.dev’e tarayıcınız kendisi sorar, çünkü sunucunun internete çıkışı olmayabilir. Yalnızca depoların adları (Kartal Gözü’nün ve Kubernetes’in) ve sürüm numaraları gönderilir.',
     updOff: 'Bu sunucuda yeni sürüm sorgusu kapalı (KARTAL_VERSION_LOOKUPS=false): sürümler yalnızca birbiriyle karşılaştırılıyor.',
     updAgain: 'Tekrar bak', updLooking: 'Sorgulanıyor…', updChecked: '{0} önce bakıldı', updFailed: 'Sorgulanamadı: {0}',
     updServer: 'Bu sunucu', updFrom: '{0} deposundan derlenmiş', updCurrent: 'güncel', updBehind: '{0} yeni değişiklik var', updOneBehind: '1 yeni değişiklik var',
@@ -1757,6 +1761,10 @@ const STRINGS = {
     updAgents: 'Agent’lar', updAgentSame: 'sunucuyla aynı', updAgentDiffers: 'sunucunun sürümü ({0}) değil', updAgentNone: 'henüz raporlamadı',
     updAgentHint: 'Sunucudan farklı sürümdeki bir agent, sunucunun istediği her şeyi raporlamayabilir. Fark 30 dakika sürerse alarm olur.',
     updKube: 'Kubernetes', updWhereAPI: 'API sunucusu', updOneNode: '1 node', updNodes: '{0} node', updNoVulns: 'bilinen açık yok',
+    updRelNewest: 'En yeni Kubernetes {0}, {1} önce çıktı', updRelEnded: 'Kubernetes {0} artık yama almıyor',
+    updRelEndedHint: 'Bundan sonra bulunan açıklar onun için düzeltilmeyecek. Hâlâ yama alanlar {0} ve sonrası: oraya her seferinde bir minor sürüm atlayarak yükseltin.',
+    updRelLast: 'Son yaması {0}, bu sürümden yeni.', updRelEndedPill: 'destek dışı', updRelBehind: '{1} için daha yeni bir yama çıktı: {0}', updRelBehindPill: 'yeni yama',
+    updRelCurrent: 'Kubernetes {0} serisinin en son yaması', updRelCurrentPill: 'en son yama', updRelUnknown: 'Kubernetes {0} sorgulanan sürümler arasında yok',
     updVulns: '{0} bilinen açık, {1} tanesi yeni bir sürümde düzeltilmiş', updNotYet: 'henüz sorgulanmadı', updNoFix: 'henüz düzeltme yok',
     updFixedIn: '{0} sürümünde düzeltildi', updNoKube: 'Henüz hiçbir cluster sürümünü raporlamadı.',
     updDistro: 'Paketlenmiş Kubernetes dağıtımları (EKS, GKE, AKS, k3s, RKE2, OpenShift…) düzeltmeleri kendi sürümlerine de alabilir; son sözü onların duyuruları söyler. Sürümler, karşılık geldikleri upstream sürümüyle eşleştirilir.',
@@ -7403,13 +7411,14 @@ function renderReleases(items) {
 const VERS_KEY = 'kartal.versions.v1';
 const VERS_TTL = 6 * 3600e3;
 const VERS_RETRY = 30 * 60e3;
-const vers = Object.assign({ page: null, busy: false, asked: 0, self: null, kube: {} }, versStored());
+const vers = Object.assign({ page: null, busy: false, asked: 0, self: null, kube: {}, rel: null }, versStored());
 
 function versStored() {
   try {
     const v = JSON.parse(readStore('localStorage', VERS_KEY) || 'null');
     if (!v || typeof v !== 'object') return {};
-    return { self: v.self && typeof v.self === 'object' ? v.self : null, kube: v.kube && typeof v.kube === 'object' ? v.kube : {} };
+    return { self: v.self && typeof v.self === 'object' ? v.self : null, kube: v.kube && typeof v.kube === 'object' ? v.kube : {},
+      rel: v.rel && typeof v.rel === 'object' ? v.rel : null };
   } catch {
     return {};
   }
@@ -7437,7 +7446,9 @@ async function checkVersions(page, force) {
   const key = page.server.version + '@' + page.server.repo;
   const due = upstreamsOf(page).filter(v => force || !versFresh(vers.kube[v]));
   const selfDue = force || !versFresh(vers.self) || vers.self.key !== key;
-  if (!selfDue && !due.length) return;
+  // Kubernetes' releases, for every cluster at once, where any runs it.
+  const relDue = upstreamsOf(page).length > 0 && (force || !versFresh(vers.rel));
+  if (!selfDue && !due.length && !relDue) return;
   vers.busy = true;
   if (state.view === 'updates') renderContent();
   try {
@@ -7456,10 +7467,17 @@ async function checkVersions(page, force) {
         vers.kube[v] = { at: Date.now(), vulns: (vers.kube[v] && vers.kube[v].vulns) || null, error: lookupText(e) };
       }
     }
+    if (relDue) {
+      try {
+        vers.rel = { at: Date.now(), releases: await lookKubeReleases() };
+      } catch (e) {
+        vers.rel = { at: Date.now(), releases: (vers.rel && vers.rel.releases) || null, error: lookupText(e) };
+      }
+    }
     // Releases no cluster runs any more are forgotten.
     const run = new Set(upstreamsOf(page));
     for (const v of Object.keys(vers.kube)) if (!run.has(v)) delete vers.kube[v];
-    writeStore('localStorage', VERS_KEY, JSON.stringify({ self: vers.self, kube: vers.kube }));
+    writeStore('localStorage', VERS_KEY, JSON.stringify({ self: vers.self, kube: vers.kube, rel: vers.rel }));
   } finally {
     vers.busy = false;
   }
@@ -7477,8 +7495,9 @@ function maybeVersions() {
 
 // versionIssues counts what the updates page marks for a cluster: an agent
 // of another version than the server, each vulnerability of its Kubernetes
-// that a newer version fixes, and, for admins of everything, a newer Kartal
-// Gözü.
+// that a newer version fixes, each Kubernetes release of it that gets no
+// more patches or has a newer patch out, and, for admins of everything, a
+// newer Kartal Gözü.
 function versionIssues(c) {
   if (!c) return 0;
   let n = c.agentDiffers ? 1 : 0;
@@ -7488,6 +7507,8 @@ function versionIssues(c) {
   const ids = new Set();
   for (const k of (pc && pc.kubernetes) || []) {
     for (const v of (vers.kube[k.upstream] && vers.kube[k.upstream].vulns) || []) if (v.fixed) ids.add(v.id);
+    const st = vers.rel && kubeStanding(k.upstream, vers.rel.releases);
+    if (st && (st.state === 'ended' || st.state === 'behind')) ids.add('release:' + k.upstream);
   }
   n += ids.size;
   if (canEverywhere('admin') && vers.self && vers.self.value && vers.self.value.state === 'behind') n++;
@@ -7603,11 +7624,43 @@ function updKube(page, words) {
       if (found && found.error) {
         rows.unshift(h('div', { class: 'issue' }, h('div', { class: 'what' }, h('div', { class: 'detail status-bad' }, t('updFailed', found.error)))));
       }
+      if (looks) rows.unshift(updRelease(k));
       out.push(panel(null, [h('h2', null, t('updKube'), ' ', title, h('span', { class: 'toolbar-end' }, mark)), rows]));
     }
   }
   if (!out.length) return words.length ? emptyState(t('noMatch')) : emptyState(t('updNoKube'));
   return [out, h('div', { class: 'more-note' }, t('updDistro'))];
+}
+
+// updRelease is how a Kubernetes release that runs stands against the
+// newest ones: its minor version gets no more patches, a newer patch of it
+// is out, or it is the newest.
+function updRelease(k) {
+  const rel = vers.rel;
+  if (!rel) return h('div', { class: 'issue' }, h('div', { class: 'what' }, h('div', { class: 'detail muted' }, vers.busy ? t('updLooking') : t('updNotYet'))));
+  if (!rel.releases) return h('div', { class: 'issue' }, h('div', { class: 'what' }, h('div', { class: 'detail status-bad' }, t('updFailed', rel.error))));
+  const st = kubeStanding(k.upstream, rel.releases);
+  const minor = k.upstream.split('.').slice(0, 2).join('.');
+  const newest = h('div', { class: 'detail' }, st.newest ? [t('updRelNewest', st.newest, ago(st.newestDate)), ' · '] : null,
+    outLink(KUBE_RELEASES, 'GitHub'), rel.error ? ' · ' + t('updFailed', rel.error) : null);
+  let title;
+  let mark;
+  let more = null;
+  if (st.state === 'ended') {
+    title = t('updRelEnded', minor);
+    more = h('div', { class: 'detail status-bad' }, t('updRelEndedHint', st.oldest),
+      st.last && st.last !== k.upstream ? ' ' + t('updRelLast', st.last) : null);
+    mark = pill('⚠ ' + t('updRelEndedPill'), 'bad');
+  } else if (st.state === 'behind') {
+    title = t('updRelBehind', st.patch, minor);
+    mark = pill(t('updRelBehindPill'), 'warn');
+  } else if (st.state === 'current') {
+    title = t('updRelCurrent', minor);
+    mark = pill('✓ ' + t('updRelCurrentPill'), 'ok');
+  } else {
+    title = t('updRelUnknown', k.upstream);
+  }
+  return h('div', { class: 'issue' }, h('div', { class: 'what' }, h('div', { class: 'title' }, title), more, newest), mark);
 }
 
 // ---------------------------------------------------------------- URL checks
