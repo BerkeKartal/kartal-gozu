@@ -228,11 +228,12 @@ where it was left. A server with a [log store](#logs) has a space for it,
   - **Kubernetes:** each cluster's versions, its API server's and its nodes'.
     For each, where it stands among Kubernetes' releases on GitHub: its
     minor version gets no more patches (the three newest do, and the fourth
-    for 14 months after its .0), told with the oldest that still does; a
-    newer patch of it is out; or it is the newest patch. Then its known
-    vulnerabilities from [OSV.dev](https://osv.dev), the
-    open source vulnerability database: how severe each is, its CVE and
-    advisories, and the version that fixes it, or that none does yet.
+    until the 28th of the 14th month after its .0's, as the project plans
+    it), told with the oldest that still does; a newer patch of it is out;
+    or it is the newest patch. Then its known vulnerabilities from
+    [OSV.dev](https://osv.dev), the open source vulnerability database: how
+    severe each is, its CVE and advisories, and the version that fixes it,
+    or that none does yet.
     Packaged Kubernetes (EKS, GKE, k3s, RKE2...) is matched by the upstream
     release it stands for; its own bulletins have the last word.
 

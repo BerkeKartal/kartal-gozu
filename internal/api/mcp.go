@@ -770,7 +770,7 @@ var mcpTools = []tool{
 			"Known vulnerabilities are not looked up by the server; OSV.dev has them: POST https://api.osv.dev/v1/query with " +
 			`{"package": {"name": "k8s.io/kubernetes", "ecosystem": "Go"}, "version": "<upstream>"}. ` +
 			"Kubernetes' releases are on GitHub (GET https://api.github.com/repos/kubernetes/kubernetes/releases): " +
-			"the three newest minor versions get patches, and the fourth for about 14 months after its .0.",
+			"the three newest minor versions get patches, and the fourth until the 28th of the 14th month after its .0's.",
 		call: func(toolArgs) (string, string, any, error) { return http.MethodGet, "/api/v1/versions", nil, nil },
 	},
 	{

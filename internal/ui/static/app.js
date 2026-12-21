@@ -7424,8 +7424,12 @@ function versStored() {
   }
 }
 
+// versFresh says a lookup need not be made again yet. One made at a time
+// still to come, as by a clock that was set ahead and put right since, is
+// not: it would otherwise stay fresh until then.
 function versFresh(entry) {
-  return !!entry && Date.now() - entry.at < (entry.error ? VERS_RETRY : VERS_TTL);
+  const age = entry ? Date.now() - entry.at : NaN;
+  return age >= 0 && age < (entry.error ? VERS_RETRY : VERS_TTL);
 }
 
 function lookupText(e) {
@@ -7435,6 +7439,14 @@ function lookupText(e) {
 // upstreamsOf are the Kubernetes releases the clusters run, each once.
 function upstreamsOf(page) {
   return [...new Set(page.clusters.flatMap(c => c.kubernetes.map(k => k.upstream)))];
+}
+
+// versDraw draws the updates page again with what the lookups found; while
+// text on it is being selected (an ID to copy, say), once it is not.
+function versDraw() {
+  if (state.view !== 'updates') return;
+  if (redrawHeld()) state.dirty = true;
+  else renderContent();
 }
 
 // checkVersions looks up what it does not know, or no longer: at most every
@@ -7450,7 +7462,7 @@ async function checkVersions(page, force) {
   const relDue = upstreamsOf(page).length > 0 && (force || !versFresh(vers.rel));
   if (!selfDue && !due.length && !relDue) return;
   vers.busy = true;
-  if (state.view === 'updates') renderContent();
+  versDraw();
   try {
     if (selfDue) {
       try {
@@ -7458,6 +7470,18 @@ async function checkVersions(page, force) {
       } catch (e) {
         vers.self = { key, at: Date.now(), error: lookupText(e) };
       }
+    }
+    // Kubernetes' releases before the vulnerabilities: two requests, drawn
+    // as soon as they come, while the vulnerabilities may take many, each
+    // waiting as long as lookup.timeoutMs where the network drops them.
+    if (relDue) {
+      try {
+        vers.rel = { at: Date.now(), releases: await lookKubeReleases() };
+      } catch (e) {
+        // What was found before stays, with why it could not be asked again.
+        vers.rel = { at: Date.now(), releases: (vers.rel && vers.rel.releases) || null, error: lookupText(e) };
+      }
+      versDraw();
     }
     for (const v of due) {
       try {
@@ -7467,13 +7491,6 @@ async function checkVersions(page, force) {
         vers.kube[v] = { at: Date.now(), vulns: (vers.kube[v] && vers.kube[v].vulns) || null, error: lookupText(e) };
       }
     }
-    if (relDue) {
-      try {
-        vers.rel = { at: Date.now(), releases: await lookKubeReleases() };
-      } catch (e) {
-        vers.rel = { at: Date.now(), releases: (vers.rel && vers.rel.releases) || null, error: lookupText(e) };
-      }
-    }
     // Releases no cluster runs any more are forgotten.
     const run = new Set(upstreamsOf(page));
     for (const v of Object.keys(vers.kube)) if (!run.has(v)) delete vers.kube[v];
@@ -7481,7 +7498,7 @@ async function checkVersions(page, force) {
   } finally {
     vers.busy = false;
   }
-  if (state.view === 'updates') renderContent();
+  versDraw();
   renderNav();
 }
 
@@ -7649,7 +7666,7 @@ function updRelease(k) {
   if (st.state === 'ended') {
     title = t('updRelEnded', minor);
     more = h('div', { class: 'detail status-bad' }, t('updRelEndedHint', st.oldest),
-      st.last && st.last !== k.upstream ? ' ' + t('updRelLast', st.last) : null);
+      st.patch ? ' ' + t('updRelLast', st.patch) : null);
     mark = pill('⚠ ' + t('updRelEndedPill'), 'bad');
   } else if (st.state === 'behind') {
     title = t('updRelBehind', st.patch, minor);

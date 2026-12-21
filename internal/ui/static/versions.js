@@ -262,11 +262,15 @@ function severityOf(e) {
 const KUBE_REPO = 'kubernetes/kubernetes';
 export const KUBE_RELEASES = GITHUB_WEB + KUBE_REPO + '/releases';
 // SUPPORT_MONTHS is how long a minor version of Kubernetes is patched after
-// its .0: a year, and two months to upgrade. The three newest are, always.
+// its .0: a year, and two months to upgrade. Its end of life is planned for
+// the 28th of the month SUPPORT_MONTHS after the month of its .0 (the
+// Kubernetes project's release schedule). The three newest are patched,
+// always.
 export const SUPPORT_MONTHS = 14;
 
 // lookKubeReleases asks GitHub for Kubernetes' newest 200 releases, more
-// than a year of them, and sums them up (kubeReleases).
+// than a year of them, and sums them up (kubeReleases). An answer without
+// any is an error, not news that there are none.
 export async function lookKubeReleases(signal) {
   const list = [];
   for (let page = 1; page <= 2; page++) {
@@ -278,7 +282,9 @@ export async function lookKubeReleases(signal) {
     }
     if (got.length < 100) break;
   }
-  return kubeReleases(list);
+  const out = kubeReleases(list);
+  if (!out.length) throw new LookupError(new URL(GITHUB).host, 'answered with no releases of ' + KUBE_REPO);
+  return out;
 }
 
 // kubeReleases are the newest patch of each minor version among releases,
@@ -310,27 +316,32 @@ function minorsBehind(newer, older) {
 }
 
 // patched says a minor version still gets patches: the three newest do;
-// the fourth for SUPPORT_MONTHS after its .0 (or, its .0 not among those
-// looked up, while it was patched in the last 45 days); older ones not.
+// the fourth until its end of life (or, its .0 not among those looked up,
+// while it was patched in the last 45 days); older ones not.
 function patched(m, newest, now) {
   const behind = minorsBehind(parseSemver(newest.newest), parseSemver(m.newest));
   if (behind <= 2) return true;
   if (behind > 3) return false;
   const first = Date.parse(m.first);
-  if (Number.isFinite(first)) {
-    const end = new Date(first);
-    end.setUTCMonth(end.getUTCMonth() + SUPPORT_MONTHS);
-    return now < end.getTime();
-  }
+  if (Number.isFinite(first)) return now < supportEnds(first);
   const last = Date.parse(m.date);
   return Number.isFinite(last) && now - last < 45 * 86400e3;
 }
 
+// supportEnds is when a minor version whose .0 came out at first gets no
+// more patches: the end, in UTC, of the 28th of the month SUPPORT_MONTHS
+// after first's.
+export function supportEnds(first) {
+  const d = new Date(first);
+  return Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + SUPPORT_MONTHS, 29);
+}
+
 // kubeStanding is how a Kubernetes release that runs ("1.31.14") stands:
 // state "ended" (its minor version gets no more patches), "behind" (a newer
-// patch of it is out: patch), "current", or "unknown" (newer than any
-// looked up). newest is the newest release, oldest the oldest minor
-// version still patched; last, the newest patch of its own, where known.
+// patch of it is out), "current", or "unknown" (newer than any looked
+// up). newest is the newest release, oldest the oldest minor version still
+// patched; last, the newest patch of its own, where known, and patch that
+// one where it is newer than the release that runs, ended or not.
 export function kubeStanding(version, releases, now = Date.now()) {
   const p = parseSemver(version);
   const out = { state: 'unknown' };
@@ -341,13 +352,15 @@ export function kubeStanding(version, releases, now = Date.now()) {
   const still = releases.filter(m => patched(m, top, now));
   Object.assign(out, { newest: top.newest, newestDate: top.date, oldest: still.length ? still[still.length - 1].minor : top.minor });
   const mine = releases.find(m => m.minor === p.n[0] + '.' + p.n[1]);
-  if (mine) out.last = mine.newest;
+  if (mine) {
+    out.last = mine.newest;
+    if (compareSemver(p, parseSemver(mine.newest)) < 0) out.patch = mine.newest;
+  }
   const behind = minorsBehind(parseSemver(top.newest), p);
   if (behind < 0) return out;
   if (mine ? !still.includes(mine) : behind > 2) return Object.assign(out, { state: 'ended' });
   if (!mine) return out;
-  if (compareSemver(p, parseSemver(mine.newest)) < 0) return Object.assign(out, { state: 'behind', patch: mine.newest });
-  return Object.assign(out, { state: 'current' });
+  return Object.assign(out, { state: out.patch ? 'behind' : 'current' });
 }
 
 // cleanSummary drops the " in k8s.io/kubernetes" Go's reports end with.
