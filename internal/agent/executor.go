@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/url"
 	"regexp"
+	"runtime/debug"
 	"slices"
 	"sort"
 	"strconv"
@@ -93,6 +95,9 @@ type Executor struct {
 	Namespaces   []string
 	MaxLogBytes  int64
 	Now          func() time.Time
+	// Log is where a command that panicked is told, with where it did;
+	// slog's default when nil.
+	Log *slog.Logger
 
 	netMu    sync.Mutex
 	netPlace *netCheckImage
@@ -140,8 +145,21 @@ func (e *Executor) now() time.Time {
 	return time.Now()
 }
 
-func (e *Executor) Run(ctx context.Context, cmd protocol.Command) protocol.Result {
-	res := protocol.Result{CommandID: cmd.ID}
+// Run runs a command. One that panics fails, with why, instead of taking
+// the agent down with it: an app scan reads whatever the sites it looks at
+// send, and the agent is what watches its cluster.
+func (e *Executor) Run(ctx context.Context, cmd protocol.Command) (res protocol.Result) {
+	res = protocol.Result{CommandID: cmd.ID}
+	defer func() {
+		if p := recover(); p != nil {
+			log := e.Log
+			if log == nil {
+				log = slog.Default()
+			}
+			log.Error("command panicked", "id", cmd.ID, "type", cmd.Type, "panic", fmt.Sprint(p), "stack", string(debug.Stack()))
+			res = protocol.Result{CommandID: cmd.ID, Error: fmt.Sprintf("the agent failed while running it (%v); its log tells where", p)}
+		}
+	}()
 	out, err := e.run(ctx, cmd)
 	if err != nil {
 		res.Error = err.Error()

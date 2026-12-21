@@ -131,6 +131,7 @@ func run(log *slog.Logger) error {
 		Collector: &agent.Collector{Kube: kc, Namespaces: namespaces, IncludeSecrets: includeSecrets, VolumeStats: volumeStats,
 			TLSSecrets: tlsSecrets, MaxEvents: 200, Version: version},
 		Executor: &agent.Executor{
+			Log:               log,
 			Kube:              kc,
 			AllowWrite:        allowWrite,
 			AllowExec:         allowExec,
