@@ -324,6 +324,47 @@ func TestRegistrySignInWhileGuessing(t *testing.T) {
 	}
 }
 
+// A session's token that is no longer live, as a CI or a node's pull secret
+// still gives it after the session ended, is refused without counting as a
+// wrong password: it would lock the person's name out, and on the way go to
+// the directory as a password, where wrong ones lock people's accounts.
+func TestRegistryDeadSessionToken(t *testing.T) {
+	e := newRegEnv(t)
+	if code, b := e.call("POST", "/api/v1/registry/projects", bossTok, `{"name":"team-a"}`); code != 201 {
+		t.Fatalf("make a project: %d %s", code, b)
+	}
+	password := "sifre-" + "ayse-2026"
+	if code, b := e.call("POST", "/api/v1/users", bossTok, `{"name":"ayse","grants":["operator@registry:team-a"],"password":"`+password+`"}`); code != 201 {
+		t.Fatalf("add ayse: %d %s", code, b)
+	}
+	code, b := e.call("POST", "/api/v1/login", "", `{"username":"ayse","password":"`+password+`"}`)
+	var session struct {
+		Token string `json:"token"`
+	}
+	if json.Unmarshal(b, &session); code != 200 || session.Token == "" {
+		t.Fatalf("ayse signs in: %d %s", code, b)
+	}
+	if _, code := e.token("ayse", session.Token, "repository:team-a/web:pull"); code != 200 {
+		t.Fatalf("the live session's token: %d", code)
+	}
+	if code, _ := e.call("POST", "/api/v1/logout", session.Token, ""); code != 204 {
+		t.Fatalf("sign out: %d", code)
+	}
+	for i := 0; i < nameFailures+2; i++ {
+		for _, user := range []string{"ayse", "token"} {
+			if _, code := e.token(user, session.Token, "repository:team-a/web:pull"); code != 401 {
+				t.Fatalf("the ended session's token as %s, try %d: %d, want 401", user, i+1, code)
+			}
+		}
+	}
+	if _, code := e.token("ayse", password, "repository:team-a/web:pull"); code != 200 {
+		t.Errorf("ayse's password after her old session's token was tried: %d", code)
+	}
+	if code, b := e.call("POST", "/api/v1/login", "", `{"username":"ayse","password":"`+password+`"}`); code != 200 {
+		t.Errorf("ayse signs in to the UI after: %d %s", code, b)
+	}
+}
+
 // A project's admins set its immutable tags; its quota is the registry's
 // admins' to give.
 func TestRegistryProjectRules(t *testing.T) {

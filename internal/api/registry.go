@@ -118,10 +118,16 @@ func (s *Server) registryUser(ctx context.Context, username, password string) (a
 		}
 		return u, http.StatusOK
 	}
+	// A session's token is only ever one (lookup): one that is not live, as
+	// an expired one a CI or a node still gives, or not of the name, is
+	// refused here. Passed on, it would count against the name as a wrong
+	// password, and go to the directory as one, towards locking the
+	// person's account there.
 	if s.sessions != nil && strings.HasPrefix(password, "kgs_") {
 		if u, ok := s.sessions.Lookup(password); ok && (strings.EqualFold(username, u.Name) || username == "token") {
 			return u, http.StatusOK
 		}
+		return auth.User{}, http.StatusUnauthorized
 	}
 	name := accountKey(username)
 	now := s.now()
