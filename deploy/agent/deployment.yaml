@@ -69,6 +69,22 @@ spec:
             # GET requests only, a few a second; only findings leave the cluster.
             - name: KARTAL_APP_SCAN
               value: "false"
+            # The databases module (switched on by an admin in the UI, under
+            # Admin, Modules): look at PostgreSQL databases of the cluster, with
+            # the passwords of Secrets labelled kartal-gozu.io/database=true,
+            # which stay in the cluster (needs rbac-databases.yaml).
+            - name: KARTAL_DATABASES
+              value: "false"
+            # Back them up to an S3 bucket with CronJobs, and try restores.
+            - name: KARTAL_DATABASE_BACKUPS
+              value: "false"
+            # Let admins run statements that read, on the databases set up for it.
+            - name: KARTAL_DATABASE_CONSOLE
+              value: "false"
+            # What runs pg_dump and the restores: {major} is the database's
+            # version. Point it at a mirror when nodes cannot reach Docker Hub.
+            # - name: KARTAL_POSTGRES_IMAGE
+            #   value: registry.example.org/library/postgres:{major}-alpine
             # Prometheus and Elasticsearch servers that only this cluster reaches,
             # which Explore may query through this agent: their base URLs,
             # separated by commas. The agent reaches nothing else for it.

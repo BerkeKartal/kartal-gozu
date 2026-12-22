@@ -47,6 +47,10 @@ type Settings struct {
 	Robots       []Robot       `json:"robots,omitempty"`
 	// AppTargets are the web apps that app scans scan.
 	AppTargets []AppTarget `json:"appTargets,omitempty"`
+	// Modules are switched on and off by admins; Databases are those of
+	// the databases module.
+	Modules   Modules    `json:"modules,omitempty"`
+	Databases []Database `json:"databases,omitempty"`
 }
 
 // maxRecipients keeps a mistake from mailing a whole address book.

@@ -209,6 +209,9 @@ func TestWhatCountsAsAProblem(t *testing.T) {
 		Jobs: []protocol.Job{
 			{Namespace: "a", Name: "backup-1", Completions: 1, Failed: 3, Condition: "Failed"},
 			{Namespace: "a", Name: "backup-2", Completions: 1, Failed: 1}, // between retries
+			// The databases' backups have alerts of their own.
+			{Namespace: "a", Name: "kartal-backup-shop-29963040", Completions: 1, Failed: 2, Condition: "Failed"},
+			{Namespace: "a", Name: "kartal-drill-shop-tk1x2", Completions: 1, Failed: 1, Condition: "Failed"},
 		},
 	}, time.Now())
 	var got []string
@@ -764,7 +767,7 @@ func TestEveryKindHasATitle(t *testing.T) {
 	kinds := []string{"AgentOffline", "NodeNotReady", "NodePressure", "PodFailing", "WorkloadDegraded", "JobFailed",
 		"VolumeClaimUnbound", "VolumeFilling", "NodeDiskFilling", "CertificateExpiring", "URLDown", MetricLimit, LogLimit,
 		RolloutStuck, AgentVersion, RegistryUnreachable, RegistryMetadata, RegistryJobFailed, RegistryDamaged, RegistryQuota,
-		RegistryVulnerableRunning, RegistryStoreFull, RegistryStoreProblem, SecurityFinding, AppFinding}
+		RegistryVulnerableRunning, RegistryStoreFull, RegistryStoreProblem, SecurityFinding, AppFinding, BackupFailed, BackupLate, RestoreFailed}
 	for _, k := range kinds {
 		if titles[k] == "" {
 			t.Errorf("%s has no title", k)

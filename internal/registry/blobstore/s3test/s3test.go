@@ -33,6 +33,7 @@ type Fake struct {
 	mu      sync.Mutex
 	Objects map[string]Object
 	Uploads map[string]map[int][]byte
+	sums    map[string]string
 	nextID  int
 	// Page is how many objects a listing gives at once; Fail how many of
 	// the next requests fail with 500; Clock what time objects are written
@@ -47,6 +48,8 @@ type Fake struct {
 type Object struct {
 	Data []byte
 	Mod  time.Time
+	// Sum is the SHA-256 the object was stored with, as metadata.
+	Sum string
 }
 
 // New starts a fake S3, closed when the test ends.
@@ -128,6 +131,10 @@ func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 		f.nextID++
 		id := "up+" + strconv.Itoa(f.nextID) + "/x="
 		f.Uploads[id] = map[int][]byte{}
+		if f.sums == nil {
+			f.sums = map[string]string{}
+		}
+		f.sums[id] = r.Header.Get("X-Amz-Meta-Sha256")
 		fmt.Fprintf(w, "<InitiateMultipartUploadResult><UploadId>%s</UploadId></InitiateMultipartUploadResult>", id)
 	case r.Method == http.MethodPut && q.Has("uploadId"):
 		parts, ok := f.Uploads[q.Get("uploadId")]
@@ -165,13 +172,13 @@ func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 			all = append(all, parts[p.Number]...)
 		}
 		delete(f.Uploads, q.Get("uploadId"))
-		f.Objects[key] = Object{Data: all, Mod: f.Clock()}
+		f.Objects[key] = Object{Data: all, Mod: f.Clock(), Sum: f.sums[q.Get("uploadId")]}
 		fmt.Fprint(w, "<CompleteMultipartUploadResult><Key>"+key+"</Key></CompleteMultipartUploadResult>")
 	case r.Method == http.MethodDelete && q.Has("uploadId"):
 		delete(f.Uploads, q.Get("uploadId"))
 		w.WriteHeader(http.StatusNoContent)
 	case r.Method == http.MethodPut:
-		f.Objects[key] = Object{Data: body, Mod: f.Clock()}
+		f.Objects[key] = Object{Data: body, Mod: f.Clock(), Sum: r.Header.Get("X-Amz-Meta-Sha256")}
 	case r.Method == http.MethodHead || r.Method == http.MethodGet:
 		o, ok := f.Objects[key]
 		if !ok {
@@ -183,6 +190,9 @@ func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		w.Header().Set("Last-Modified", o.Mod.UTC().Format(http.TimeFormat))
+		if o.Sum != "" {
+			w.Header().Set("X-Amz-Meta-Sha256", o.Sum)
+		}
 		if r.Method == http.MethodHead {
 			w.Header().Set("Content-Length", strconv.Itoa(len(o.Data)))
 			return

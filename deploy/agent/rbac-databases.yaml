@@ -1,0 +1,68 @@
+# Optional: the databases module. Look at PostgreSQL databases of the
+# cluster (also set KARTAL_DATABASES to "true") and back them up with
+# CronJobs (KARTAL_DATABASE_BACKUPS).
+#
+# The agent signs in with the password of a Secret that is labelled for it,
+# in the database's own namespace:
+#
+#   kubectl -n shop label secret shop-db kartal-gozu.io/database=true
+#
+# and must be allowed to read that Secret. rbac-browse.yaml lets it read all
+# of them; without it, give it a Role for just the Secrets it needs in each
+# database's namespace, such as the one at the end of this file.
+#
+# The CronJobs and Jobs are written by the agent from a few checked fields;
+# the server cannot give it a pod to run. Still, who may make Jobs in a
+# namespace can use its Secrets: to keep the agent to some namespaces, turn
+# the ClusterRoleBinding into RoleBindings there (and set KARTAL_NAMESPACES).
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: kartal-agent-backups
+rules:
+  - apiGroups: ["batch"]
+    resources: ["cronjobs"]
+    verbs: ["get", "list", "create", "patch", "delete"]
+  # A backup now, and trying a restore; the last few of those are kept.
+  - apiGroups: ["batch"]
+    resources: ["jobs"]
+    verbs: ["get", "list", "create", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: kartal-agent-backups
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: kartal-agent-backups
+subjects:
+  - kind: ServiceAccount
+    name: kartal-agent
+# For each database's namespace, unless rbac-browse.yaml is included (apply
+# it by hand: kustomize would move it to the agent's own namespace):
+#
+# apiVersion: rbac.authorization.k8s.io/v1
+# kind: Role
+# metadata:
+#   name: kartal-agent-databases
+#   namespace: shop
+# rules:
+#   - apiGroups: [""]
+#     resources: ["secrets"]
+#     resourceNames: ["shop-db", "backup-bucket"]
+#     verbs: ["get"]
+# ---
+# apiVersion: rbac.authorization.k8s.io/v1
+# kind: RoleBinding
+# metadata:
+#   name: kartal-agent-databases
+#   namespace: shop
+# roleRef:
+#   apiGroup: rbac.authorization.k8s.io
+#   kind: Role
+#   name: kartal-agent-databases
+# subjects:
+#   - kind: ServiceAccount
+#     name: kartal-agent
+#     namespace: kartal-gozu

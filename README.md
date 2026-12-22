@@ -98,6 +98,10 @@ tunnel), and the server works under any URL path without configuration.
   robot accounts for CI and the nodes: multi-arch images, Helm charts,
   signatures and SBOMs, each artifact's layers and the steps that built
   them, and every push in the audit log. Optional, and a binary of its own.
+- **PostgreSQL databases.** How each is doing (locks and who holds them up,
+  long queries, the heaviest ones, replication), scheduled `pg_dump` backups
+  to an S3 bucket, and restores that prove the backups work. A module that
+  admins switch on in the UI.
 - **AI assistants through MCP.** Claude, Copilot or any other MCP client can
   look into the clusters (lists, logs, events, any object, alerts, changes,
   metrics) and, with an operator's token, restart, scale or roll back: with
@@ -307,6 +311,10 @@ where it was left. A server with a [log store](#logs) has a space for it,
 - **App scan** (for admins of the whole cluster): web apps of the cluster,
   or at an address, scanned from the outside as a browser would, with
   users' tokens if given; see [App scans](#app-scans).
+- **Databases** (for admins of the whole cluster, when the module is on):
+  PostgreSQL databases and their backups; see [Databases](#databases).
+- **Modules** (for admins of everything, under Admin): the image registry,
+  the logs and the databases, switched on and off; see [Modules](#modules).
 - **Network map:** how traffic reaches the pods, left to right, a namespace
   at a time: where it comes in (Traefik's entry points with their ports,
   and the hostPort, host network, LoadBalancer or NodePort that opens them;
@@ -487,6 +495,7 @@ kind of action, set its variable to `"true"` and enable its RBAC file in
 | `rbac-pod-metrics.yaml` | `KARTAL_POD_METRICS` | The metrics that pods expose, read through the API server: a pod's page on request, the watched metrics every 30 seconds, and the collected workloads |
 | `rbac-network-checks.yaml` | `KARTAL_NETWORK_CHECKS` | Network checks: starting short-lived pods from the agent's own image in its namespace, on the nodes chosen, reading their logs and removing them |
 | `rbac-security.yaml` | `KARTAL_SECURITY_SCAN` | The roles and bindings of the whole cluster, for the [security scan](#security-scans)'s checks of who may do what (roles hold no secrets). The scan runs without it, knowing only the built-in `cluster-admin`, `admin` and `edit` by name |
+| `rbac-databases.yaml` | `KARTAL_DATABASES`, `KARTAL_DATABASE_BACKUPS` | The CronJobs and Jobs that back [databases](#databases) up and try restores. The agent must also be allowed to read the Secrets with the databases' passwords, which the file says how to |
 
 Three of these grant more than their feature needs, because Kubernetes
 cannot grant less: `rbac-volumes.yaml` gives `get` on `nodes/proxy`, which
@@ -732,6 +741,9 @@ problem that is still there once more.
 | Agent version differs | a cluster's agent has run another version than the server for 30 minutes, which may not report all the server asks of it; nothing is told while either was built without a version |
 | Security finding | the latest [security scan](#security-scans) found something high or critical in an object (a privileged container, a password in a ConfigMap, a workload whose token can do everything; the level is `KARTAL_SECURITY_ALERT_SEVERITY`): one alert per object, a warning, until a scan no longer finds it or it is accepted. The cluster's own namespaces raise none |
 | App scan finding | the latest [app scan](#app-scans) of an app found something high or critical (a `.env` or `.git` left open, a secret in a page, a token whose signature is not checked; the level is `KARTAL_SECURITY_ALERT_SEVERITY`): one alert per app, a warning, until a scan no longer finds it or it is accepted |
+| Database backup failed | the last backup of a [database](#databases) failed, until one works |
+| No recent database backup | the last good backup of a database backed up daily is more than 26 hours old (critical) |
+| Database backup does not restore | the last tried restore failed (critical) |
 
 The levels can be changed with `KARTAL_ALERT_VOLUME_WARNING` and
 `KARTAL_ALERT_VOLUME_CRITICAL` (percent), `KARTAL_ALERT_NODE_DISK_WARNING`
@@ -1328,6 +1340,111 @@ The agent reaches the app as any client in the cluster does: a
 NetworkPolicy that limits what reaches the app, or what the agent's
 namespace may reach, must let it through.
 
+## Modules
+
+Three parts of Kartal Gözü can be switched off and on in the UI, under
+**Admin → Modules**, by an admin of everything. The switches are kept with
+the other settings, act at once, for everyone, and are in the audit log.
+
+| Module | At first | Switched off |
+|---|---|---|
+| Image registry | on, where `KARTAL_REGISTRY_URL` sets it up | Its pages, API, MCP tools and alerts are gone. **Docker still signs in, pushes and pulls**, since nodes and CI rely on it, and jobs already scheduled run. To stop the registry itself, scale `kartal-registry` to 0 |
+| Logs | on, where `KARTAL_LOGS_URL` sets it up | Its pages and API are gone. Lines are still collected and stored. To stop that, scale `kartal-logs` to 0 |
+| Databases | off | Its pages, API, MCP tools and alerts are gone, and **the scheduled backups are paused** (their CronJobs are suspended). What was set up is kept, and so are the backups in the buckets |
+
+## Databases
+
+A module for the PostgreSQL databases (12 and newer) that run in the
+clusters: how they are doing, their backups, and whether the backups
+restore. It is for admins of the whole cluster. The cluster's agent connects
+to the database; the server never does, and it never sees a password.
+
+**Setting it up:**
+
+1. Switch the module on under **Admin → Modules**.
+2. In the cluster's agent, set `KARTAL_DATABASES` to `"true"`, and
+   `KARTAL_DATABASE_BACKUPS` for backups and `KARTAL_DATABASE_CONSOLE` for
+   the SQL console if you want them; include `rbac-databases.yaml`.
+3. In PostgreSQL, make a user of its own, no superuser:
+
+   ```sql
+   CREATE ROLE kartal LOGIN PASSWORD '…';
+   GRANT pg_monitor, pg_read_all_data, pg_signal_backend TO kartal;
+   ```
+
+   `pg_monitor` shows everyone's queries, `pg_read_all_data` lets `pg_dump`
+   read every table, and `pg_signal_backend` lets admins end sessions: leave
+   out what you do not want. For tables with row security `pg_dump` also
+   needs `ALTER ROLE kartal BYPASSRLS`. PostgreSQL 13 and older have no
+   `pg_read_all_data`: grant `USAGE` on the schemas and `SELECT` on all of
+   their tables and sequences instead, and by default on new ones.
+4. Put the password in a Secret of the database's own namespace, and the
+   bucket's keys in one there too, and label both. The agent uses no Secret
+   without the label, whoever asks:
+
+   ```sh
+   kubectl -n shop create secret generic shop-db --from-literal=username=kartal --from-literal=password='…'
+   kubectl -n shop create secret generic backup-bucket --from-literal=accessKey='…' --from-literal=secretKey='…'
+   kubectl -n shop label secret shop-db backup-bucket kartal-gozu.io/database=true
+   ```
+
+   A bucket behind a private CA has it in the key `ca.crt` of its Secret.
+5. Add the database on the **Databases** page: its Service, the Secrets'
+   names, and when to back it up, for how long and to where.
+
+**How it is doing** is asked live when the page is opened: connections
+against the limit, sessions with what they run, who waits for whose lock,
+the heaviest queries (with the extension `pg_stat_statements`), replicas and
+how far behind they are, replication slots nobody reads, the largest tables
+with their dead rows. A session's query can be cancelled, or the session
+ended, if the agent has `KARTAL_ALLOW_WRITE`; both are in the audit log.
+Queries that mention a password or a key are shown without their values.
+
+**The SQL console** needs `KARTAL_DATABASE_CONSOLE` in the agent and is
+switched on for each database. It runs one statement at a time in a
+transaction that cannot write, for 15 seconds at most, and shows up to 500
+rows. It refuses to run as a superuser, or as a user that may reach the
+server's files or run programs there; and, where the agent has no
+`KARTAL_ALLOW_WRITE`, as one with `pg_signal_backend`. The audit log keeps
+each statement, without its values.
+
+**Backups** are CronJobs named `kartal-backup-<name>` in the database's
+namespace, so they go on while Kartal Gözü is away. Each runs `pg_dump` of
+the server's own major version, then uploads the file to
+`<folder>/<cluster>/<name>/<time>.dump`. Backups older than the days to keep
+are deleted after a good one; the newest never is, nor are files of other
+names. An alert says when a backup failed, and when the last good one is
+more than 26 hours old.
+
+- The pod needs room for the dump on its node (`emptyDir`), up to the limit
+  set in the form.
+- It runs `postgres:{major}-alpine` and Kartal Gözü's own image. For a
+  mirror, or an image with what a restore needs and the small one lacks
+  (extensions such as PostGIS, the system's collations), set
+  `KARTAL_POSTGRES_IMAGE`. If the agent's own pod pulls its image
+  with a pull secret, one of the same name must be in the database's
+  namespace.
+- One database is backed up, not the server's roles: keep the statements that
+  make them (`pg_dumpall --roles-only`).
+- This is a daily copy, not point-in-time recovery: what changed since the
+  last backup is lost with the disk.
+
+**Tried restores** show that a backup is worth something. Every so many days,
+or on request, a Job downloads the latest backup, restores it into an empty
+PostgreSQL of its own that ends with the pod, and counts the tables and rows
+that came back. The database is then marked *restorable*; an alert says when
+one did not restore. The real database is not touched.
+
+To restore a backup for real, download it from the bucket and run, with a
+`pg_restore` of the same major version or newer:
+
+```sh
+createdb -h HOST -U postgres shop_restored
+pg_restore --no-owner --exit-on-error -h HOST -U postgres -d shop_restored 20261222T003000Z.dump
+```
+
+Look at the new database first, then point the app at it or rename it.
+
 ## Configuration
 
 ### Server
@@ -1400,6 +1517,10 @@ namespace may reach, must let it through.
 | `KARTAL_SECURITY_SCAN` | `false` | Allow [security scans](#security-scans) (with `rbac-security.yaml` for the cluster's roles) |
 | `KARTAL_SECURITY_KEY` / `_FILE` | *(the agent's token)* | Keys the fingerprints of the secrets a scan finds; the same key in several clusters makes a password used in more than one show the same fingerprint |
 | `KARTAL_APP_SCAN` | `false` | Allow [app scans](#app-scans): the agent asks the apps admins add for their pages, from inside the cluster or, for an address, through its proxy |
+| `KARTAL_DATABASES` | `false` | Look at the PostgreSQL [databases](#databases) admins add, with the passwords of Secrets labelled for it |
+| `KARTAL_DATABASE_BACKUPS` | `false` | Also back them up with CronJobs and try restores (with `rbac-databases.yaml`) |
+| `KARTAL_DATABASE_CONSOLE` | `false` | Also run the statements that admins type, which only read |
+| `KARTAL_POSTGRES_IMAGE` | `postgres:{major}-alpine` | What runs `pg_dump` and the tried restores; `{major}` is the database's version |
 | `KARTAL_DATASOURCE_URLS` | — | Base URLs of the Prometheus and Elasticsearch servers that Explore may query through this agent, separated by commas |
 | `KARTAL_CA_FILE` | — | Extra CA file, if the server uses a private CA |
 | `KARTAL_INSECURE_SKIP_VERIFY` | `false` | Skip TLS verification (testing only) |
@@ -1824,6 +1945,8 @@ Clients set up with JSON take the same address and header:
 | `security_scan` | admin | Starts a security scan of a cluster, which changes nothing |
 | `app_scan_findings` | admin | The apps set up for [app scans](#app-scans) in a cluster, with their ids, and what the latest scan of each found, the most severe first, optionally of one app, a severity and worse or a check; without the accepted unless asked. Needs the admin role of the whole cluster |
 | `app_scan` | admin | Starts a scan of an app, by its id; it asks the app with GET alone, and sends test values only where the app's active checks are on |
+| `list_databases` | admin | The [databases](#databases) set up, with their last backups and tried restores, while the module is on |
+| `database_overview` | admin | How a database's server is doing now: connections, sessions and locks, the heaviest queries, replication, tables; without the values in the queries |
 | `audit_log` | operator | The changes people (and assistants) made |
 | `restart_workload`, `scale_workload`, `rollback_deployment`, `delete_pod`, `cordon_node`, `run_cronjob`, `suspend_cronjob` | operator | The actions of the UI, where the token's user is an operator and the cluster's agent allows changes |
 | `exec_in_pod` | admin | Runs a command in a container with `sh -c` and returns its output and exit code, where the agent allows `exec` |
@@ -1935,6 +2058,16 @@ is the least role a call needs. In the table, `{c}` is the cluster name.
 | POST | `/api/v1/clusters/{c}/namespaces/{ns}/watches` | admin everywhere | Body: `{"name", "target", "port", "path", "metric", "labels", "rate", "aggregate", "above", "below"}`; `target` is `Deployment/web` (each of its running pods), a StatefulSet, a DaemonSet or `Pod/web-1`; `aggregate` is `sum`, `avg`, `max` or `min`. A name that another watch of the namespace has gets a number, such as `requests (2)` |
 | PUT | `/api/v1/clusters/{c}/namespaces/{ns}/watches/{id}` | admin everywhere | Same body; changes a watch of that namespace |
 | DELETE | `/api/v1/clusters/{c}/namespaces/{ns}/watches/{id}` | admin everywhere | Removes a watch, its history and its alert |
+| GET | `/api/v1/modules` | admin everywhere | The [modules](#modules): whether each is installed and on |
+| PUT | `/api/v1/modules/{name}` | admin everywhere | Body: `{"on": true}`; switches `registry`, `logs` or `databases` |
+| GET | `/api/v1/databases` | admin | The [databases](#databases) of the clusters whose whole the user administers, with their last backups, and the CronJobs of databases no longer there |
+| POST | `/api/v1/clusters/{c}/databases` | admin | Body: `{"name", "namespace", "service", "port", "database", "user" or "userKey", "secret", "passwordKey", "tls", "console", "backup": {"enabled", "hour", "minute", "timeZone", "keepDays", "maxGB", "drillDays", "endpoint", "region", "bucket", "prefix", "pathStyle", "secret", "accessKey", "secretKey"}}` |
+| GET, PUT, DELETE | `/api/v1/clusters/{c}/databases/{id}` | admin | A database with its backups' history; changes it (not its name); removes it with its CronJob, not its backups. The name works as the id |
+| GET | `/api/v1/clusters/{c}/databases/{id}/overview?mask=` | admin | How the server is doing, asked live; `mask=true` leaves the values out of the queries |
+| POST | `/api/v1/clusters/{c}/databases/{id}/sessions/{pid}/cancel`, `/terminate` | admin | Body: `{"started"}`, as the overview says it, so that a new session with the same PID is left alone |
+| POST | `/api/v1/clusters/{c}/databases/{id}/query` | admin | Body: `{"sql"}`; returns `{"columns", "rows", "truncated", "millis"}` |
+| POST | `/api/v1/clusters/{c}/databases/{id}/backup`, `/drill` | admin | Starts a backup, or tries restoring the latest one |
+| DELETE | `/api/v1/clusters/{c}/databases/orphans/{id}` | admin | Deletes the CronJob of a database no longer there |
 | GET | `/api/v1/store` | admin everywhere | The metric store: its directory, each day's size, today's series, the interval and how long data is kept |
 | GET | `/api/v1/store/metrics?from=&to=&cluster=&namespace=` | admin everywhere | The stored metrics, by name, with their type and number of series, between two moments (Unix milliseconds; the last hour by default) |
 | GET | `/api/v1/store/targets?cluster=&namespace=` | admin everywhere | The collected workloads and how their last reading went |
@@ -1993,6 +2126,12 @@ are `api/v1/`, `agent/v1/` and `_ui/`.
   server's own RBAC covers a single Secret, its settings.
 - For certificates, the agent reads only the `tls.crt` of TLS Secrets: the
   key is never decoded or kept, and only names and dates leave the cluster.
+- The passwords of [databases](#databases) and buckets are read by the agent
+  from Secrets that someone in the cluster labelled for it, and are sent to
+  a Service of the Secret's own namespace and nowhere else; the server never
+  has them. The backups' CronJobs refer to the Secrets, and are written by
+  the agent from a few checked fields: the server cannot give it a pod to
+  run.
 - Directory sign-in builds its LDAP search from the user name as encoded
   data, never as filter text, so a name cannot change the search. An empty
   password is refused before the directory is asked (LDAP would take it as an

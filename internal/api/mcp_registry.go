@@ -17,7 +17,10 @@ func init() { mcpTools = append(mcpTools, registryTools...) }
 // toolFor tells whether a user may use a tool.
 func (s *Server) toolFor(u auth.User, t *tool) bool {
 	if t.registry {
-		return s.cfg.RegistryURL != "" && u.RegistryRole() >= t.role
+		return s.moduleOn(moduleRegistry) && u.RegistryRole() >= t.role
+	}
+	if t.module != "" && !s.moduleOn(t.module) {
+		return false
 	}
 	if t.everywhere {
 		return u.Everywhere() >= t.role

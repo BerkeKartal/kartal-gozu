@@ -85,6 +85,9 @@ var titles = map[string]string{
 	AgentVersion:              "Agent version differs",
 	SecurityFinding:           "Security finding",
 	AppFinding:                "App scan finding",
+	BackupFailed:              "Database backup failed",
+	BackupLate:                "No recent database backup",
+	RestoreFailed:             "Database backup does not restore",
 }
 
 // podFailing are the pod reasons worth telling someone about; a pod merely
@@ -312,7 +315,9 @@ func (m *Manager) Observe(cluster string, snap *protocol.Snapshot, now time.Time
 	}
 	for _, j := range snap.Jobs {
 		// Only a Job that gave up; one between retries has failed pods too.
-		if j.HasFailed() {
+		// A database's backup that failed has an alert of its own, which
+		// says why and ends with the next good one.
+		if j.HasFailed() && !j.OfDatabaseBackup() {
 			add(Alert{Kind: "JobFailed", Severity: warning, Namespace: j.Namespace, Object: j.Name, Detail: fmt.Sprintf("%d failed", j.Failed)})
 		}
 	}
@@ -340,6 +345,7 @@ func (m *Manager) Observe(cluster string, snap *protocol.Snapshot, now time.Time
 // than its snapshot finds.
 var ownedElsewhere = map[string]bool{
 	"AgentOffline": true, MetricLimit: true, RolloutStuck: true, AgentVersion: true, SecurityFinding: true, AppFinding: true,
+	BackupFailed: true, BackupLate: true, RestoreFailed: true,
 }
 
 // VolumeLevels are how full a volume may get, in percent, before it is a
@@ -573,6 +579,25 @@ func (m *Manager) ObserveApp(cluster, object string, alerts []Alert, now time.Ti
 // objects names: the others are no longer scanned.
 func (m *Manager) KeepApps(cluster string, objects []string, now time.Time) {
 	m.update(cluster, map[string]Alert{}, func(a *Alert) bool { return a.Kind == AppFinding && !slices.Contains(objects, a.Object) }, true, now)
+}
+
+// The kinds of the databases' alerts: a backup that failed, a last good
+// backup that is too old, and one that could not be restored when it was
+// tried.
+const (
+	BackupFailed  = "BackupFailed"
+	BackupLate    = "BackupLate"
+	RestoreFailed = "RestoreFailed"
+)
+
+// ObserveDatabases replaces a cluster's alerts about its databases.
+func (m *Manager) ObserveDatabases(cluster string, alerts []Alert, now time.Time) {
+	found := map[string]Alert{}
+	for _, a := range alerts {
+		a.Cluster = cluster
+		found[a.key()] = a
+	}
+	m.update(cluster, found, func(a *Alert) bool { return a.Kind == BackupFailed || a.Kind == BackupLate || a.Kind == RestoreFailed }, true, now)
 }
 
 // The kinds of the image registry's alerts, which belong to no cluster.

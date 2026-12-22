@@ -178,8 +178,9 @@ func (s *Server) me(w http.ResponseWriter, r *http.Request) {
 	ownPassword := s.cfg.Accounts != nil && s.cfg.Accounts.Has(u.Name)
 	// role is over the clusters; the image registry's roles are apart.
 	writeJSON(w, http.StatusOK, map[string]any{"name": u.Name, "role": u.ClusterRole().String(), "everywhere": u.Everywhere().String(), "grants": grants,
-		"registry": s.cfg.RegistryURL != "", "registryRole": u.RegistryRole().String(), "registryAdmin": u.RegistryAdmin(),
-		"logs":        s.cfg.LogsURL != "",
+		"registry": s.moduleOn(moduleRegistry), "registryRole": u.RegistryRole().String(), "registryAdmin": u.RegistryAdmin(),
+		"logs": s.moduleOn(moduleLogs), "databases": s.moduleOn(ModuleDatabases),
+		"modules":     s.cfg.Settings != nil && u.Everywhere() >= auth.Admin,
 		"ownPassword": ownPassword, "users": s.cfg.Accounts != nil,
 		"levels": map[string]any{"volumeWarning": volumeWarn, "volumeCritical": volumeCrit, "nodeDiskWarning": diskWarn, "nodeDiskCritical": diskCrit,
 			"certificateWarningDays": certWarn.Hours() / 24, "certificateCriticalDays": certCrit.Hours() / 24}})

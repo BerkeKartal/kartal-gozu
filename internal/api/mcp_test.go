@@ -217,10 +217,10 @@ func TestMCPToolsByRole(t *testing.T) {
 		t.Errorf("a namespace admin queried the metrics: %q", text)
 	}
 	// The console and the YAML editor are an admin's, as in the UI. The
-	// registry's tools are not there: this server has no registry.
+	// registry's and the databases' tools are not there: this server has neither.
 	clusterTools := 0
 	for _, tl := range mcpTools {
-		if !tl.registry {
+		if !tl.registry && tl.module == "" {
 			clusterTools++
 		}
 	}

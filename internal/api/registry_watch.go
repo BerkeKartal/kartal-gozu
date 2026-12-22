@@ -49,7 +49,12 @@ func (s *Server) watchRegistry(ctx context.Context) {
 	t := time.NewTicker(registryWatchEvery)
 	defer t.Stop()
 	for {
-		s.cfg.Alerts.ObserveRegistry(s.registryAlerts(ctx), s.now())
+		if s.moduleOn(moduleRegistry) {
+			s.cfg.Alerts.ObserveRegistry(s.registryAlerts(ctx), s.now())
+		} else {
+			// Switched off, it is not watched, and nobody is told of it.
+			s.cfg.Alerts.ObserveRegistry(nil, s.now())
+		}
 		select {
 		case <-ctx.Done():
 			return

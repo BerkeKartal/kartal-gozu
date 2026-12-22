@@ -31,6 +31,10 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "net-check" {
 		os.Exit(netCheck(os.Args[2:]))
 	}
+	// So do the pods of databases' backups, next to PostgreSQL's programs.
+	if len(os.Args) > 1 && (os.Args[1] == "db-upload" || os.Args[1] == "db-download") {
+		os.Exit(databaseJob(os.Args[1]))
+	}
 	log := logging.New(config.String("KARTAL_LOG_LEVEL", "info"))
 	if err := run(log); err != nil {
 		log.Error("agent stopped", "err", err)
@@ -105,6 +109,25 @@ func run(log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
+	databases, err := config.Bool("KARTAL_DATABASES", false)
+	if err != nil {
+		return err
+	}
+	console, err := config.Bool("KARTAL_DATABASE_CONSOLE", false)
+	if err != nil {
+		return err
+	}
+	backups, err := config.Bool("KARTAL_DATABASE_BACKUPS", false)
+	if err != nil {
+		return err
+	}
+	if !databases && (console || backups) {
+		return errors.New("KARTAL_DATABASE_CONSOLE and KARTAL_DATABASE_BACKUPS need KARTAL_DATABASES to be true")
+	}
+	postgresImage := config.String("KARTAL_POSTGRES_IMAGE", agent.DefaultPostgresImage)
+	if err := agent.CheckPostgresImage(postgresImage); err != nil {
+		return fmt.Errorf("KARTAL_POSTGRES_IMAGE: %w", err)
+	}
 	securityKey, err := config.Secret("KARTAL_SECURITY_KEY")
 	if err != nil {
 		return err
@@ -144,6 +167,10 @@ func run(log *slog.Logger) error {
 			AllowSecurity:     securityScan,
 			SecurityKey:       fingerprintKey(securityKey, token),
 			AllowAppScan:      appScan,
+			AllowDatabases:    databases,
+			AllowConsole:      console,
+			AllowBackups:      backups,
+			PostgresImage:     postgresImage,
 			Namespaces:        namespaces,
 			MaxLogBytes:       1 << 20,
 		},
@@ -165,7 +192,8 @@ func run(log *slog.Logger) error {
 	if len(namespaces) > 0 {
 		scope = fmt.Sprint(namespaces)
 	}
-	log.Info("kartal-agent started", "version", version, "server", serverURL, "scope", scope, "interval", interval, "allow_write", allowWrite, "allow_exec", allowExec, "allow_edit", allowEdit, "data_sources", len(dataSources), "security_scan", securityScan, "app_scan", appScan)
+	log.Info("kartal-agent started", "version", version, "server", serverURL, "scope", scope, "interval", interval, "allow_write", allowWrite, "allow_exec", allowExec, "allow_edit", allowEdit, "data_sources", len(dataSources), "security_scan", securityScan, "app_scan", appScan,
+		"databases", databases, "database_console", console, "database_backups", backups)
 	a.Run(ctx)
 	log.Info("agent stopped")
 	return nil

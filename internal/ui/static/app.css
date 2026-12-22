@@ -164,7 +164,7 @@ code, kbd, pre, samp { font-family: var(--mono); font-size: .9em; }
 }
 .badge.bad { background: var(--bad); border-color: var(--bad); color: #fff; }
 .badge.warn { background: var(--accent-soft); border-color: var(--warn); color: var(--warn); }
-input[type="text"], input[type="password"], input[type="url"], input[type="number"], input[type="datetime-local"], select {
+input[type="text"], input[type="password"], input[type="url"], input[type="number"], input[type="time"], input[type="datetime-local"], select {
   font: inherit; color: var(--text); background: var(--panel-2);
   border: 1px solid var(--line); border-radius: var(--radius); padding: 6px 9px; outline: none;
 }
@@ -1233,3 +1233,34 @@ table.flat tr.chosen td { background: var(--accent-soft); }
 @media (max-width: 900px) {
   .field-row.app-user { grid-template-columns: minmax(0, 1fr); }
 }
+
+/* The databases (databases.js), a space of their own. */
+.shell.space-databases, .space-card.databases { --accent: #8db4ff; --accent-soft: rgba(141, 180, 255, .13); --accent-ink: #04122e; }
+[data-theme="light"] .shell.space-databases, [data-theme="light"] .space-card.databases { --accent: #2b56b0; --accent-soft: rgba(43, 86, 176, .10); --accent-ink: #ffffff; }
+.shell.space-databases .ns-picker { display: none; }
+.dbx-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 14px; margin-bottom: 4px; }
+.dbx-head h2 { margin: 0; font-family: var(--font-head); font-size: 20px; font-weight: 600; }
+.dbx-head .grow { flex: 1; }
+table.flat th.num, table.flat td.num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+table.dbx-wide td { vertical-align: top; }
+.dbx-why { max-width: 60ch; overflow-wrap: anywhere; }
+/* On a narrow screen the buttons go below what they are about. */
+.dbx-plan { flex-wrap: wrap; }
+.dbx-plan > .what { flex-basis: 260px; }
+.dbx-sql {
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; cursor: pointer;
+  max-width: 82ch; white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--mono); font-size: 12.5px;
+}
+.dbx-sql.open { display: block; }
+.dbx-prep { margin: 8px 0 0; padding: 10px 12px; background: var(--term-bg); color: var(--term-text); border-radius: var(--radius); font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.dbx-prepare > summary { cursor: pointer; color: var(--accent); font-size: 13px; }
+.dbx-prepare > p { margin-top: 6px; }
+.dbx-console { padding: 12px 14px; }
+.dbx-input { width: 100%; resize: vertical; font-size: 13px; padding: 8px 10px; background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: var(--radius); }
+.dbx-input:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
+.dbx-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 8px 0; }
+table.dbx-rows td { white-space: pre-wrap; max-width: 60ch; overflow-wrap: anywhere; font-size: 12.5px; }
+.dialog fieldset { margin: 0; padding: 10px 12px 12px; border: 1px solid var(--line); border-radius: var(--radius); min-width: 0; }
+.dialog fieldset legend { padding: 0 6px; font-size: 13px; font-weight: 600; }
+.dialog fieldset .field-row { margin-top: 10px; }
+.dialog input[type="time"] { width: 100%; }

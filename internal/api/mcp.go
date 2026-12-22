@@ -50,6 +50,7 @@ Actions (restart, scale, rollback, deleting a pod, cordoning a node, running or 
 Running a command in a container (exec_in_pod) and saving an object (edit_resource) need the admin role where they act, and the agent's "exec" or "edit" capability. Save with edit_resource only after a dry run the person has seen.
 An admin of a whole cluster sees with security_findings what its latest security scan found (weak settings, secrets in the open, who may do what), and starts one with security_scan.
 Web apps admins set up are scanned from the outside by the cluster's agent: app_scan_findings shows what their latest scans found, app_scan starts one.
+With the databases module on: list_databases shows the PostgreSQL databases admins set up and whether each is backed up, and database_overview how one is doing now (sessions, locks, the heaviest statements, replication).
 With an image registry: list_registry_projects, list_artifacts and image_vulnerabilities show what it holds and what its scans found (vulnerabilities, and secrets left in images' files, masked), and running_vulnerabilities which vulnerable images run where.
 Every action is written to the audit log with your user's name. Ask the person you work for before you change anything.`
 
@@ -251,6 +252,8 @@ type tool struct {
 	role             auth.Role
 	// registry says the role is one in the image registry.
 	registry bool
+	// module is the module the tool is of, which may be switched off.
+	module string
 	// everywhere says the role is needed over every cluster and namespace,
 	// as for the metrics.
 	everywhere                    bool
@@ -390,7 +393,13 @@ func (s *Server) callTool(r *http.Request, t *tool, raw map[string]any) toolResu
 			if s.cfg.RegistryURL == "" {
 				return toolFailed("this server has no image registry")
 			}
+			if !s.moduleOn(moduleRegistry) {
+				return toolFailed("the image registry's module is switched off on this server")
+			}
 			return toolFailed("this needs the " + t.role.String() + " role in the image registry; you have " + u.RegistryRole().String())
+		}
+		if t.module != "" && !s.moduleOn(t.module) {
+			return toolFailed("the " + t.module + " module is switched off on this server")
 		}
 		if t.everywhere {
 			return toolFailed("this needs the " + t.role.String() + " role over every cluster and namespace; you have " + u.Everywhere().String() + " there")

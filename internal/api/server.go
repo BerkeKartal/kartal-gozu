@@ -30,6 +30,7 @@ import (
 	"github.com/BerkeKartal/kartal-gozu/internal/collect"
 	"github.com/BerkeKartal/kartal-gozu/internal/dashboard"
 	"github.com/BerkeKartal/kartal-gozu/internal/datasource"
+	"github.com/BerkeKartal/kartal-gozu/internal/dbtarget"
 	"github.com/BerkeKartal/kartal-gozu/internal/history"
 	"github.com/BerkeKartal/kartal-gozu/internal/httpx"
 	"github.com/BerkeKartal/kartal-gozu/internal/logwatch"
@@ -97,6 +98,11 @@ type Config struct {
 	SecurityAlert     string
 	// AppTargets, when set, are the web apps admins scan (app scans).
 	AppTargets *apptarget.Manager
+	// Settings, when set, are where admins switch modules on and off
+	// (modules.go); Databases, when set, are the PostgreSQL databases they
+	// look at and back up (databases.go).
+	Settings  *settings.Keeper
+	Databases *dbtarget.Manager
 	// LogRules, when set, count the log lines that match admins' queries.
 	LogRules *logwatch.Monitor
 	// Login, when set, lets people sign in with a name and password, for a
@@ -170,6 +176,9 @@ type Server struct {
 	security securityScans
 	// apps holds the latest scan of each app (appscan.go).
 	apps appScans
+	// backups holds what the agents last said of the databases' backups
+	// (databases.go).
+	backups backupLooks
 }
 
 // New returns the server. It answers under any path prefix (see
@@ -194,6 +203,7 @@ func New(cfg Config, st *store.Store, log *slog.Logger) *Server {
 	s := &Server{cfg: cfg, st: st, log: log, now: time.Now, users: auth.NewDirectory(users), history: hist, sizing: sz,
 		changes: changes.New(), rollouts: rollout.New(), audit: newAuditLog(), agentSince: map[string]time.Time{},
 		security: securityScans{of: map[string]*securityState{}},
+		backups:  backupLooks{wake: make(chan struct{}, 1)},
 		apps:     appScans{of: map[string]*appScanState{}, running: map[string]string{}, alerted: map[string]time.Time{}}}
 	if cfg.Login != nil {
 		ttl := cfg.SessionTTL
@@ -282,6 +292,10 @@ func New(cfg Config, st *store.Store, log *slog.Logger) *Server {
 	s.routeMCP(mux)
 	s.routeRegistry(mux)
 	s.routeLogs(mux)
+	s.routeModules(mux)
+	if cfg.Databases != nil {
+		s.routeDatabases(mux)
+	}
 	if cfg.DataSources != nil {
 		cfg.DataSources.Attach(s.ask)
 	}
@@ -290,7 +304,7 @@ func New(cfg Config, st *store.Store, log *slog.Logger) *Server {
 	mux.Handle("GET /_ui/", ui.Assets())
 	mux.HandleFunc("GET /", s.page)
 
-	s.handler = withAnyPrefix(mux)
+	s.handler = withAnyPrefix(s.modulesOnly(mux))
 	return s
 }
 
@@ -309,10 +323,14 @@ func (s *Server) Watch(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			return
+		case <-s.backups.wake:
+			s.scheduleBackups(s.now())
+			continue
 		case <-t.C:
 		}
 		s.scheduleSecurity(s.now())
 		s.scheduleApps(s.now())
+		s.scheduleBackups(s.now())
 		if s.cfg.Alerts == nil {
 			continue
 		}

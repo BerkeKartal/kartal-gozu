@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"sync"
 	"time"
@@ -178,5 +179,28 @@ func (s Settings) clone() Settings {
 		s.AppTargets[i].Exclude = slices.Clone(t.Exclude)
 		s.AppTargets[i].Identities = slices.Clone(t.Identities)
 	}
+	s.Modules = maps.Clone(s.Modules)
+	s.Databases = slices.Clone(s.Databases)
 	return s
+}
+
+// Module tells whether an admin switched a module on or off; set is false
+// when none did.
+func (k *Keeper) Module(name string) (on, set bool) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	on, set = k.all.Modules[name]
+	return on, set
+}
+
+// SetModule switches a module on or off.
+func (k *Keeper) SetModule(ctx context.Context, name string, on bool) error {
+	_, err := k.Update(ctx, func(s *Settings) error {
+		if s.Modules == nil {
+			s.Modules = Modules{}
+		}
+		s.Modules[name] = on
+		return nil
+	})
+	return err
 }

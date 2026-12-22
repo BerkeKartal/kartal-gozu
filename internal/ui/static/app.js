@@ -11,6 +11,7 @@ import { lookSelf, lookVulns, lookKubeReleases, kubeStanding, KUBE_RELEASES, Loo
 import { REGISTRY_VIEWS, loadRegistry, renderRegistry, membersTable } from './registry.js';
 import { renderNetMap } from './netmap.js';
 import { LOG_VIEWS, loadLogs, renderLogs, logFacets, encodeX, searchNamespaces, inNamespace } from './logs.js';
+import { DB_VIEWS, loadDatabases, renderDatabases, databasesBusy } from './databases.js';
 
 const REFRESH_MS = 10000;
 const FOLLOW_MS = 3000;
@@ -21,14 +22,15 @@ const TOKEN_KEY = 'kartal.token';
 const VIEWS = ['overview', 'pods', 'deployments', 'statefulsets', 'daemonsets', 'jobs', 'cronjobs', 'workloads',
   'netmap', 'services', 'ingresses', 'configmaps', 'secrets', 'certificates', 'volumeclaims', 'helm', 'nodes', 'namespaces', 'events',
   'alerts', 'appmetrics', 'explore', 'dashboards', 'uptime', 'changes', 'releases', 'audit', 'users', 'resources',
-  'placement', 'netcheck', 'security', 'appscan', 'sizing', 'probes', 'rollouts', 'updates', ...REGISTRY_VIEWS, ...LOG_VIEWS, 'groups', 'access', 'sessions', 'adminlog'];
+  'placement', 'netcheck', 'security', 'appscan', 'sizing', 'probes', 'rollouts', 'updates', ...REGISTRY_VIEWS, ...LOG_VIEWS, ...DB_VIEWS,
+  'groups', 'access', 'sessions', 'modules', 'adminlog'];
 // Views that are not about one namespace.
 const CLUSTER_SCOPED = new Set(['nodes', 'namespaces', 'alerts', 'uptime', 'releases', 'audit', 'explore', 'dashboards', 'users',
-  'placement', 'netcheck', 'security', 'appscan', 'updates', ...REGISTRY_VIEWS, ...LOG_VIEWS, 'groups', 'access', 'sessions', 'adminlog']);
+  'placement', 'netcheck', 'security', 'appscan', 'updates', ...REGISTRY_VIEWS, ...LOG_VIEWS, ...DB_VIEWS, 'groups', 'access', 'sessions', 'modules', 'adminlog']);
 // Views that show every cluster at once.
 const ALL_CLUSTERS = new Set(['alerts', 'releases', 'audit', 'explore', 'dashboards', 'updates']);
 // Views of the server itself: the addresses it checks, its users.
-const SERVER_VIEWS = new Set(['uptime', 'users']);
+const SERVER_VIEWS = new Set(['uptime', 'users', 'modules']);
 // Views whose data the agent fetches live, or that are large and change
 // seldom (a security scan's report); they reload on demand only.
 const LIVE_VIEWS = new Set(['resources', 'helm', 'explore', 'dashboards', 'netcheck', 'security', 'appscan', ...LOG_VIEWS]);
@@ -65,17 +67,23 @@ const REGISTRY_SET = new Set(REGISTRY_VIEWS);
 const LOGS_SET = new Set(LOG_VIEWS);
 // The registry's pages under its projects, which the menu does not list.
 const REGISTRY_PAGES = new Set(['regproject', 'regrepo', 'regartifact']);
+// The databases (databases.js), of no one cluster either, and the page of
+// one of them, which the menu does not list.
+const DB_SET = new Set(DB_VIEWS);
+const DB_PAGES = new Set(['database']);
 // The admin space: who may do what, of no cluster. The admins of
 // everything see all of it; the registry's admins its robot accounts.
-const ADMIN_VIEWS = ['users', 'groups', 'robots', 'access', 'sessions', 'adminlog'];
+const ADMIN_VIEWS = ['users', 'groups', 'robots', 'access', 'sessions', 'modules', 'adminlog'];
 const ADMIN_SET = new Set(ADMIN_VIEWS);
-const spaceOf = view => (ADMIN_SET.has(view) ? 'admin' : REGISTRY_SET.has(view) ? 'registry' : LOGS_SET.has(view) ? 'logs' : OBSERVE_VIEWS.has(view) ? 'observe' : 'cluster');
+const spaceOf = view => (ADMIN_SET.has(view) ? 'admin' : REGISTRY_SET.has(view) ? 'registry' : LOGS_SET.has(view) ? 'logs' : DB_SET.has(view) ? 'databases'
+  : OBSERVE_VIEWS.has(view) ? 'observe' : 'cluster');
 // Spaces of no cluster: the top bar has no clusters there.
-const clusterless = view => spaceOf(view) === 'registry' || spaceOf(view) === 'admin' || spaceOf(view) === 'logs';
-const SPACE_HOME = { cluster: 'overview', observe: 'dashboards', logs: 'logsearch', registry: 'registry', admin: 'users' };
-const SPACE_NAME = { cluster: 'spaceCluster', observe: 'spaceObserve', logs: 'spaceLogs', registry: 'spaceRegistry', admin: 'spaceAdmin' };
-const SPACE_TITLE = { cluster: 'spaceClusterTitle', observe: 'spaceObserveTitle', logs: 'spaceLogsTitle', registry: 'spaceRegistryTitle', admin: 'spaceAdminTitle' };
-const SPACE_HELP = { cluster: 'spaceClusterHelp', observe: 'spaceObserveHelp', logs: 'spaceLogsHelp', registry: 'spaceRegistryHelp', admin: 'spaceAdminHelp' };
+const CLUSTERLESS = new Set(['registry', 'admin', 'logs', 'databases']);
+const clusterless = view => CLUSTERLESS.has(spaceOf(view));
+const SPACE_HOME = { cluster: 'overview', observe: 'dashboards', logs: 'logsearch', databases: 'databases', registry: 'registry', admin: 'users' };
+const SPACE_NAME = { cluster: 'spaceCluster', observe: 'spaceObserve', logs: 'spaceLogs', databases: 'databases', registry: 'spaceRegistry', admin: 'spaceAdmin' };
+const SPACE_TITLE = { cluster: 'spaceClusterTitle', observe: 'spaceObserveTitle', logs: 'spaceLogsTitle', databases: 'databases', registry: 'spaceRegistryTitle', admin: 'spaceAdminTitle' };
+const SPACE_HELP = { cluster: 'spaceClusterHelp', observe: 'spaceObserveHelp', logs: 'spaceLogsHelp', databases: 'spaceDatabasesHelp', registry: 'spaceRegistryHelp', admin: 'spaceAdminHelp' };
 const LAST_VIEW_KEY = 'kartal.lastView.';
 
 // NAV is the sidebar: groups of views, each with its count from the
@@ -94,6 +102,7 @@ const NAV = [
   { items: ['resources'] },
   { items: ['dashboards', 'explore', 'appmetrics', 'alerts', 'uptime'] },
   { items: LOG_VIEWS },
+  { items: ['databases'] },
   { items: ['registry', 'regrunning', 'reglogs', 'regjobs', 'regreplication', 'regsources', 'regstores'] },
   { items: ADMIN_VIEWS },
 ];
@@ -631,6 +640,7 @@ const STRINGS = {
     'alert.RegistryQuota': 'Image registry project near its quota',
     'alert.RegistryVulnerableRunning': 'Vulnerable image running', 'alert.RegistryStoreFull': 'Image registry blob store filling up',
     'alert.RegistryStoreProblem': 'Image registry blob store not answering', 'alert.SecurityFinding': 'Security finding', 'alert.AppFinding': 'App scan finding',
+    'alert.BackupFailed': 'Database backup failed', 'alert.BackupLate': 'No recent database backup', 'alert.RestoreFailed': 'Database backup does not restore',
     updates: 'Updates & security',
     updHint: 'What runs, and what is newer. Your browser asks GitHub and OSV.dev, the open source vulnerability database, itself: the server may have no way out to the internet. Only the repositories’ names (Kartal Gözü’s and Kubernetes’) and the version numbers are sent.',
     updOff: 'Looking up what is newer is turned off on this server (KARTAL_VERSION_LOOKUPS=false): the versions are only compared with each other.',
@@ -866,11 +876,81 @@ const STRINGS = {
     spaceRegistry: 'Images', spaceRegistryTitle: 'Image registry',
     spaceAdmin: 'Admin', spaceAdminTitle: 'Admin',
     spaceAdminHelp: 'Who may do what: users, groups and robot accounts, and who reaches a cluster, a namespace or a registry project.',
-    groups: 'Groups', access: 'Access', sessions: 'Sessions', adminlog: 'Admin log',
+    groups: 'Groups', access: 'Access', sessions: 'Sessions', adminlog: 'Admin log', modules: 'Modules',
+    'mod.registry': 'Image registry', 'mod.logs': 'Logs', 'mod.databases': 'Databases', 'mod.on': 'on', 'mod.isOff': 'off', 'mod.missing': 'not installed',
+    'mod.turnOn': 'Switch on', 'mod.turnOff': 'Switch off', 'mod.open': 'Open', 'mod.nowOn': '{0} is on.', 'mod.nowOff': '{0} is off.', 'mod.offTitle': 'Switch off {0}?',
+    'mod.about.registry': 'The images’ projects, scans, clean-up and replication, in a space of their own.',
+    'mod.about.logs': 'Searching the stored lines of every pod and server, in a space of their own.',
+    'mod.about.databases': 'PostgreSQL databases: how they are doing, scheduled backups to a bucket, and restores that prove the backups work.',
+    'mod.install.registry': 'Install kartal-registry and set KARTAL_REGISTRY_URL on the server first.',
+    'mod.install.logs': 'Install kartal-logs and set KARTAL_LOGS_URL on the server first.',
+    'mod.install.databases': 'This server was started without it.',
+    'mod.off.registry': 'Its pages, alerts and MCP tools go away. Pushing and pulling images and robot accounts go on working, as nodes and CI need them. To stop the registry itself, scale kartal-registry to 0.',
+    'mod.off.logs': 'Its pages and log alerts go away. Lines go on being collected and stored. To stop that, scale kartal-logs to 0.',
+    'mod.off.databases': 'Its pages and alerts go away, and scheduled backups STOP until it is switched on again. What was set up and the backups in the buckets stay.',
+    'mod.agents': 'Set up in the agents of {0} of {1} clusters: {2}',
+    'mod.hint': 'A module that is off is off for everyone. Every switch is written to the admin log.',
+    databases: 'Databases', database: 'Database', spaceDatabasesHelp: 'PostgreSQL databases: how they are doing, their backups, and whether the backups restore.',
+    'dbx.off': 'The databases module is off, or you are not an admin of a whole cluster. An admin of everything switches it on under Admin → Modules.',
+    'dbx.cardRestore': 'Tried restores', 'dbx.hint': 'What each database says of itself comes live from its cluster’s agent. Backups run in the cluster and go straight to your bucket.',
+    'dbx.noClusters': 'You are not an admin of any whole cluster.',
+    'dbx.noneCapable': 'No cluster’s agent is set up for databases yet: set KARTAL_DATABASES (and KARTAL_DATABASE_BACKUPS for backups) to "true" in the agent’s deployment, and apply rbac-databases.yaml.',
+    'dbx.offline': 'The agent of {0} is offline.', 'dbx.agentOff': 'The agent of {0} does not look at databases: set KARTAL_DATABASES to "true" in its deployment.',
+    'dbx.lookFailed': 'The backups of {0} could not be looked at:', 'dbx.add': 'Add database', 'dbx.none': 'No databases yet. Add the first one.', 'dbx.open': 'Open',
+    'dbx.noBackup': 'no backups', 'dbx.running': 'backup running for {0}', 'dbx.failed': 'last backup failed {0} ago', 'dbx.lastGood': '{0} ago', 'dbx.notKnown': 'not looked at yet',
+    'dbx.neverBacked': 'none yet', 'dbx.byHand': 'by hand', 'dbx.daily': 'every day {0} ({1}), kept {2} days', 'dbx.notTried': 'not tried yet', 'dbx.trying': 'restoring…',
+    'dbx.restorable': 'restorable', 'dbx.notRestorable': 'does not restore', 'dbx.cameBack': '{0} ago · {1} tables, {2} rows',
+    'dbx.backupNow': 'Back up now', 'dbx.drillNow': 'Try restoring', 'dbx.drillTitle': 'Restores the latest backup into a temporary PostgreSQL and counts what came back; the database itself is not touched',
+    'dbx.backupStarted': 'The backup of {0} has started.', 'dbx.drillStarted': 'Restoring the latest backup of {0} into a temporary database.',
+    'dbx.removeTitle': 'Remove {0}?', 'dbx.removeText': 'Only Kartal Gözü forgets it; the database itself is not touched.',
+    'dbx.removeWithBackups': 'Its scheduled backups STOP. The database itself and the backups in the bucket are not touched; old backups are no longer deleted.',
+    'dbx.orphans': 'Backups nobody asked for', 'dbx.orphansHint': 'These CronJobs back up databases this server does not know: they were removed while the agent was away, or belong to another server.',
+    'dbx.orphanRemove': 'Remove the CronJob', 'dbx.orphanText': '{0} is deleted, and its backups stop. The backups in the bucket stay.',
+    'dbx.col.name': 'Database', 'dbx.col.schedule': 'Schedule', 'dbx.col.backup': 'Last good backup', 'dbx.col.restore': 'Tried restore', 'dbx.col.database': 'Database', 'dbx.col.size': 'Size',
+    'dbx.col.sessions': 'Sessions', 'dbx.col.hit': 'From cache', 'dbx.col.commits': 'Commits', 'dbx.col.rollbacks': 'Rollbacks', 'dbx.col.deadlocks': 'Deadlocks', 'dbx.col.temp': 'Temp files',
+    'dbx.col.replica': 'Replica', 'dbx.col.client': 'Address', 'dbx.col.state': 'State', 'dbx.col.sync': 'Sync', 'dbx.col.behind': 'Behind', 'dbx.col.lag': 'Lag', 'dbx.col.slot': 'Slot', 'dbx.col.type': 'Type',
+    'dbx.col.kept': 'WAL kept', 'dbx.col.session': 'Session', 'dbx.col.statement': 'Statement', 'dbx.col.age': 'For', 'dbx.col.total': 'Total time', 'dbx.col.calls': 'Calls', 'dbx.col.mean': 'Mean',
+    'dbx.col.rows': 'Rows', 'dbx.col.table': 'Table', 'dbx.col.live': 'Rows', 'dbx.col.dead': 'Dead rows', 'dbx.col.seq': 'Full scans', 'dbx.col.idx': 'Index scans', 'dbx.col.vacuum': 'Last vacuum',
+    'dbx.col.when': 'Started', 'dbx.col.took': 'Took', 'dbx.col.result': 'Result',
+    'dbx.tab.status': 'Status', 'dbx.tab.sessions': 'Sessions and locks', 'dbx.tab.statements': 'Heaviest queries', 'dbx.tab.tables': 'Tables', 'dbx.tab.backups': 'Backups', 'dbx.tab.console': 'SQL console',
+    'dbx.asked': 'asked at {0} ({1} ms)', 'dbx.cannotAsk': 'The database could not be asked', 'dbx.wholeStatement': 'Click to show all of it',
+    'dbx.w.connections': '{0} of {1} connections are in use: new ones will soon be refused.', 'dbx.w.blocked': '{0} sessions wait for a lock that another holds.',
+    'dbx.w.idle': 'Session {0} ({1}) has kept a transaction open for {2} without doing anything.', 'dbx.w.long': 'Session {0} ({1}) has run one query for {2}.',
+    'dbx.w.slot': 'Nobody reads the replication slot {0}, and it keeps {1} of WAL: the disk will fill up.', 'dbx.w.replica': 'The replica {0} is {1} behind.', 'dbx.w.behind': 'This replica is {0} behind.',
+    'dbx.w.xid': '{0} is {1} transactions old: it needs a VACUUM FREEZE before 2 billion.',
+    'dbx.seesLittle': 'The user {0} sees only its own sessions and queries. Give it the role pg_monitor.',
+    'dbx.connections': 'Connections', 'dbx.active': 'Active now', 'dbx.idleInTx': 'Idle in transaction', 'dbx.size': 'Size', 'dbx.hit': 'From cache', 'dbx.up': 'Up for', 'dbx.attention': 'Needs attention',
+    'dbx.databases': 'Databases on this server', 'dbx.replication': 'Replication', 'dbx.isReplica': 'This server is a read-only replica, {0} behind.', 'dbx.replicas': 'Replicas', 'dbx.slots': 'Replication slots',
+    'dbx.inUse': 'in use', 'dbx.unused': 'nobody reads it', 'dbx.slotsHint': 'A slot nobody reads keeps WAL for ever. If its replica is gone for good, drop it with pg_drop_replication_slot.',
+    'dbx.skipped': 'Could not be read', 'dbx.signedInAs': 'signed in as {0}', 'dbx.encrypted': 'over TLS', 'dbx.plain': 'without TLS',
+    'dbx.sessionsHint': 'What is connected now, the ones that wait and the ones that hold them up first. Values in the queries may be personal: only admins of the whole cluster see them.',
+    'dbx.noSignal': 'To cancel queries here, give the user the role pg_signal_backend.', 'dbx.noWrite': 'To cancel queries here, the agent must allow changes (KARTAL_ALLOW_WRITE).',
+    'dbx.blockedBy': 'waits for PID {0}', 'dbx.holds': 'holds up {0}', 'dbx.xact': 'transaction {0}', 'dbx.cancel': 'Cancel query', 'dbx.terminate': 'Disconnect', 'dbx.noSessions': 'Nobody is connected.',
+    'dbx.cancelTitle': 'Cancel the query of {0}?', 'dbx.cancelText': 'The query stops and its transaction fails; the connection stays.',
+    'dbx.terminateTitle': 'Disconnect {0}?', 'dbx.terminateText': 'Its transaction is rolled back and the connection is closed. Most apps connect again on their own.',
+    'dbx.statements.missing': 'PostgreSQL keeps no query statistics here yet. An admin of the database switches them on with:',
+    'dbx.statements.unloaded': 'pg_stat_statements is not loaded: put it in postgresql.conf, restart PostgreSQL, then run:',
+    'dbx.statementsHint': 'The queries that took the most time in all since the statistics were last reset. PostgreSQL itself leaves their values out.', 'dbx.noStatements': 'No queries yet.',
+    'dbx.tablesHint': 'The largest tables of this database. Many dead rows mean autovacuum does not keep up; many full scans of a large table, that an index may be missing.', 'dbx.never': 'never', 'dbx.agoSpan': '{0} ago',
+    'dbx.noTables': 'No tables.', 'dbx.noBackupYet': 'No backups are set up for this database. Edit it to name a bucket and a time.', 'dbx.backupsOff': 'The agent of this cluster makes no backups: set KARTAL_DATABASE_BACKUPS to "true" in its deployment.',
+    'dbx.kept': '{0} backups, {1} in all', 'dbx.drillEvery': 'The latest backup is restored into a temporary database every {0} days.', 'dbx.drillByHand': 'Restores are tried by hand only.',
+    'dbx.done': 'done', 'dbx.runs': 'running', 'dbx.didFail': 'failed', 'dbx.broughtBack': '{0} tables and {1} rows came back', 'dbx.runsTitle': 'Backups', 'dbx.drillsTitle': 'Tried restores',
+    'dbx.noRuns': 'No backups yet.', 'dbx.noDrills': 'No restore tried yet.', 'dbx.backupsHint': 'The files are pg_dump’s custom format. To restore one: pg_restore --no-owner -d NEW_DATABASE file.dump',
+    'dbx.consoleOff': 'The SQL console of this database is off. Edit the database to switch it on.', 'dbx.consoleAgentOff': 'The agent of this cluster runs no statements: set KARTAL_DATABASE_CONSOLE to "true" in its deployment.',
+    'dbx.run': 'Run', 'dbx.consoleHint': 'Read-only: one statement, cut off after a while. It is written to the audit log without its values.', 'dbx.rowsIn': '{0} rows, {1} ms', 'dbx.cut': 'there are more, which are not shown',
+    'dbx.addTitle': 'Add database', 'dbx.editTitle': 'Edit {0}', 'dbx.save': 'Save', 'dbx.saved': '{0} saved.', 'dbx.prepare': 'What to do in the cluster first',
+    'dbx.prepareHelp': 'Passwords are never typed here: the agent reads them from Secrets in the database’s own namespace, and only from those that carry this label.',
+    'dbx.f.name': 'Name', 'dbx.f.nameHelp': 'Lower-case letters, digits and dashes; it cannot be changed later.', 'dbx.f.cluster': 'Cluster', 'dbx.f.namespace': 'Namespace', 'dbx.f.service': 'Service', 'dbx.f.serviceHelp': 'The Service in front of PostgreSQL.',
+    'dbx.f.port': 'Port', 'dbx.f.database': 'Database name', 'dbx.f.secret': 'Secret', 'dbx.f.secretHelp': 'The one with the password.', 'dbx.f.passwordKey': 'Field with the password', 'dbx.f.user': 'User',
+    'dbx.f.userKey': 'or the Secret’s field with it', 'dbx.f.userKeyHelp': 'Fill in one of the two.', 'dbx.f.tls': 'TLS', 'dbx.tls.prefer': 'if it offers it', 'dbx.tls.require': 'always', 'dbx.tls.disable': 'never',
+    'dbx.f.console': 'SQL console: admins may run read-only statements here', 'dbx.f.backups': 'Backups', 'dbx.f.enabled': 'Back up every day', 'dbx.f.time': 'Time', 'dbx.f.zone': 'Time zone', 'dbx.f.keep': 'Keep (days)',
+    'dbx.f.keepHelp': 'The latest is never deleted.', 'dbx.f.drill': 'Try restoring every (days)', 'dbx.f.drillHelp': '0: by hand only.', 'dbx.f.max': 'Room it may use (GiB)', 'dbx.f.maxHelp': 'Disk of the backup’s and the restore’s pod.',
+    'dbx.f.endpoint': 'S3 address', 'dbx.f.bucket': 'Bucket', 'dbx.f.prefix': 'Folder', 'dbx.f.region': 'Region', 'dbx.f.pathStyle': 'Bucket in the path (MinIO and most others)', 'dbx.f.bucketSecret': 'Bucket’s Secret',
+    'dbx.f.bucketSecretHelp': 'In the same namespace, labelled too.', 'dbx.f.accessKey': 'Field with the access key', 'dbx.f.secretKey': 'Field with the secret key',
     spaceRegistryHelp: 'Projects, repositories and the images in them: push and pull, tags, layers, signatures, robot accounts.',
     registry: 'Projects', regproject: 'Project', regrepo: 'Repository', regartifact: 'Artifact', robots: 'Robot accounts',
     'role.none': 'no role', viaRegistry: 'Happened in the image registry',
-    'reg.off': 'This server has no image registry (KARTAL_REGISTRY_URL).',
+    'reg.off': 'The image registry is switched off under Admin → Modules, or was never installed (KARTAL_REGISTRY_URL).',
     'reg.unreachable': 'The image registry could not be reached; what it holds may be missing here.',
     'reg.cardRepos': 'Repositories, tags and layers', 'reg.cardPull': 'docker push and pull, with your own sign-in',
     'reg.tab.repos': 'Repositories', 'reg.tab.members': 'Members',
@@ -1748,6 +1828,7 @@ const STRINGS = {
     'alert.RegistryQuota': 'İmaj deposu projesi kotasına yakın',
     'alert.RegistryVulnerableRunning': 'Zafiyetli imaj çalışıyor', 'alert.RegistryStoreFull': 'İmaj deposunun blob store’u doluyor',
     'alert.RegistryStoreProblem': 'İmaj deposunun blob store’u yanıt vermiyor', 'alert.SecurityFinding': 'Güvenlik bulgusu', 'alert.AppFinding': 'Uygulama taraması bulgusu',
+    'alert.BackupFailed': 'Veritabanı yedeği alınamadı', 'alert.BackupLate': 'Veritabanının yeni yedeği yok', 'alert.RestoreFailed': 'Veritabanı yedeği geri dönmüyor',
     updates: 'Güncellemeler ve güvenlik',
     updHint: 'Çalışan sürümler ve daha yenileri. GitHub’a ve açık kaynak zafiyet veritabanı OSV.dev’e tarayıcınız kendisi sorar, çünkü sunucunun internete çıkışı olmayabilir. Yalnızca depoların adları (Kartal Gözü’nün ve Kubernetes’in) ve sürüm numaraları gönderilir.',
     updOff: 'Bu sunucuda yeni sürüm sorgusu kapalı (KARTAL_VERSION_LOOKUPS=false): sürümler yalnızca birbiriyle karşılaştırılıyor.',
@@ -1983,11 +2064,81 @@ const STRINGS = {
     spaceRegistry: 'İmajlar', spaceRegistryTitle: 'İmaj deposu',
     spaceAdmin: 'Yönetim', spaceAdminTitle: 'Yönetim',
     spaceAdminHelp: 'Kim neyi yapabilir: kullanıcılar, gruplar ve robot hesapları; bir cluster’a, namespace’e ya da imaj deposu projesine kimin eriştiği.',
-    groups: 'Gruplar', access: 'Erişim', sessions: 'Oturumlar', adminlog: 'Denetim',
+    groups: 'Gruplar', access: 'Erişim', sessions: 'Oturumlar', adminlog: 'Denetim', modules: 'Modüller',
+    'mod.registry': 'İmaj deposu', 'mod.logs': 'Loglar', 'mod.databases': 'Veritabanları', 'mod.on': 'açık', 'mod.isOff': 'kapalı', 'mod.missing': 'kurulu değil',
+    'mod.turnOn': 'Aç', 'mod.turnOff': 'Kapat', 'mod.open': 'Sayfasına git', 'mod.nowOn': '{0} açıldı.', 'mod.nowOff': '{0} kapatıldı.', 'mod.offTitle': '{0} kapatılsın mı?',
+    'mod.about.registry': 'İmajların projeleri, taramaları, temizliği ve kopyalanması; kendi bölümünde.',
+    'mod.about.logs': 'Bütün pod’ların ve sunucuların saklanan satırlarında arama; kendi bölümünde.',
+    'mod.about.databases': 'PostgreSQL veritabanları: anlık durumları, bucket’a zamanlanmış yedekler ve yedeğin işe yaradığını gösteren geri dönüş denemeleri.',
+    'mod.install.registry': 'Önce kartal-registry kurulmalı ve sunucuya KARTAL_REGISTRY_URL verilmeli.',
+    'mod.install.logs': 'Önce kartal-logs kurulmalı ve sunucuya KARTAL_LOGS_URL verilmeli.',
+    'mod.install.databases': 'Bu sunucu onsuz başlatılmış.',
+    'mod.off.registry': 'Sayfaları, uyarıları ve MCP araçları kalkar. İmaj çekme, gönderme ve robot hesapları çalışmaya devam eder; node’lar ve CI bunlara ihtiyaç duyar. Deponun kendisini durdurmak için kartal-registry’yi 0’a ölçekleyin.',
+    'mod.off.logs': 'Sayfaları ve log uyarıları kalkar. Satırlar toplanmaya ve saklanmaya devam eder. Onu durdurmak için kartal-logs’u 0’a ölçekleyin.',
+    'mod.off.databases': 'Sayfaları ve uyarıları kalkar, zamanlanmış yedekler yeniden açılana kadar DURUR. Yapılan ayarlar ve bucket’lardaki yedekler kalır.',
+    'mod.agents': '{1} cluster’dan {0} tanesinin agent’ında hazır: {2}',
+    'mod.hint': 'Kapalı bir modül herkes için kapalıdır. Her açma ve kapatma denetim kaydına yazılır.',
+    databases: 'Veritabanları', database: 'Veritabanı', spaceDatabasesHelp: 'PostgreSQL veritabanları: nasıl oldukları, yedekleri ve yedeklerin geri dönüp dönmediği.',
+    'dbx.off': 'Veritabanları modülü kapalı ya da bir cluster’ın tamamında admin değilsiniz. Her şeyin admini onu Yönetim → Modüller’den açar.',
+    'dbx.cardRestore': 'Geri dönüş denemeleri', 'dbx.hint': 'Her veritabanının kendi hakkında söyledikleri, cluster’ının agent’ından canlı gelir. Yedekler cluster’ın içinde alınır ve doğrudan sizin bucket’ınıza gider.',
+    'dbx.noClusters': 'Hiçbir cluster’ın tamamında admin değilsiniz.',
+    'dbx.noneCapable': 'Henüz hiçbir cluster’ın agent’ı veritabanları için ayarlı değil: agent’ın deployment’ında KARTAL_DATABASES (yedekler için KARTAL_DATABASE_BACKUPS) "true" yapılmalı ve rbac-databases.yaml uygulanmalı.',
+    'dbx.offline': '{0} agent’ı çevrimdışı.', 'dbx.agentOff': '{0} agent’ı veritabanlarına bakmıyor: deployment’ında KARTAL_DATABASES "true" yapılmalı.',
+    'dbx.lookFailed': '{0} yedeklerine bakılamadı:', 'dbx.add': 'Veritabanı ekle', 'dbx.none': 'Henüz veritabanı yok. İlkini ekleyin.', 'dbx.open': 'Aç',
+    'dbx.noBackup': 'yedeği yok', 'dbx.running': '{0} önce başladı, yedek alınıyor', 'dbx.failed': 'son yedek {0} önce başarısız oldu', 'dbx.lastGood': '{0} önce', 'dbx.notKnown': 'henüz bakılmadı',
+    'dbx.neverBacked': 'henüz yok', 'dbx.byHand': 'elle', 'dbx.daily': 'her gün {0} ({1}), {2} gün saklanır', 'dbx.notTried': 'henüz denenmedi', 'dbx.trying': 'geri yükleniyor…',
+    'dbx.restorable': 'geri dönülebilir', 'dbx.notRestorable': 'geri dönmüyor', 'dbx.cameBack': '{0} önce · {1} tablo, {2} satır',
+    'dbx.backupNow': 'Şimdi yedekle', 'dbx.drillNow': 'Geri dönmeyi dene', 'dbx.drillTitle': 'Son yedeği geçici bir PostgreSQL’e geri yükler ve gelenleri sayar; veritabanının kendisine dokunulmaz',
+    'dbx.backupStarted': '{0} yedeği başladı.', 'dbx.drillStarted': '{0} son yedeği geçici bir veritabanına geri yükleniyor.',
+    'dbx.removeTitle': '{0} kaldırılsın mı?', 'dbx.removeText': 'Yalnızca Kartal Gözü onu unutur; veritabanının kendisine dokunulmaz.',
+    'dbx.removeWithBackups': 'Zamanlanmış yedekleri DURUR. Veritabanına ve bucket’taki yedeklere dokunulmaz; eski yedekler de artık silinmez.',
+    'dbx.orphans': 'Kimsenin istemediği yedekler', 'dbx.orphansHint': 'Bu CronJob’lar bu sunucunun tanımadığı veritabanlarını yedekliyor: ya agent yokken kaldırıldılar ya da başka bir sunucuya aitler.',
+    'dbx.orphanRemove': 'CronJob’ı kaldır', 'dbx.orphanText': '{0} silinir ve aldığı yedekler durur. Bucket’taki yedekler kalır.',
+    'dbx.col.name': 'Veritabanı', 'dbx.col.schedule': 'Zamanı', 'dbx.col.backup': 'Son sağlam yedek', 'dbx.col.restore': 'Geri dönüş denemesi', 'dbx.col.database': 'Veritabanı', 'dbx.col.size': 'Boyut',
+    'dbx.col.sessions': 'Oturum', 'dbx.col.hit': 'Önbellekten', 'dbx.col.commits': 'Commit', 'dbx.col.rollbacks': 'Rollback', 'dbx.col.deadlocks': 'Deadlock', 'dbx.col.temp': 'Geçici dosya',
+    'dbx.col.replica': 'Replika', 'dbx.col.client': 'Adres', 'dbx.col.state': 'Durum', 'dbx.col.sync': 'Eşleme', 'dbx.col.behind': 'Geride', 'dbx.col.lag': 'Gecikme', 'dbx.col.slot': 'Slot', 'dbx.col.type': 'Tür',
+    'dbx.col.kept': 'Tutulan WAL', 'dbx.col.session': 'Oturum', 'dbx.col.statement': 'Sorgu', 'dbx.col.age': 'Süre', 'dbx.col.total': 'Toplam süre', 'dbx.col.calls': 'Çağrı', 'dbx.col.mean': 'Ortalama',
+    'dbx.col.rows': 'Satır', 'dbx.col.table': 'Tablo', 'dbx.col.live': 'Satır', 'dbx.col.dead': 'Ölü satır', 'dbx.col.seq': 'Tam tarama', 'dbx.col.idx': 'İndeks taraması', 'dbx.col.vacuum': 'Son vacuum',
+    'dbx.col.when': 'Başladı', 'dbx.col.took': 'Sürdü', 'dbx.col.result': 'Sonuç',
+    'dbx.tab.status': 'Durum', 'dbx.tab.sessions': 'Oturumlar ve kilitler', 'dbx.tab.statements': 'En ağır sorgular', 'dbx.tab.tables': 'Tablolar', 'dbx.tab.backups': 'Yedekler', 'dbx.tab.console': 'SQL konsolu',
+    'dbx.asked': '{0} itibarıyla ({1} ms)', 'dbx.cannotAsk': 'Veritabanına sorulamadı', 'dbx.wholeStatement': 'Tamamını görmek için tıklayın',
+    'dbx.w.connections': '{1} bağlantıdan {0} tanesi kullanımda: yakında yenileri reddedilecek.', 'dbx.w.blocked': '{0} oturum, başkasının tuttuğu bir kilidi bekliyor.',
+    'dbx.w.idle': '{0} numaralı oturum ({1}) {2} süredir hiçbir şey yapmadan açık bir transaction tutuyor.', 'dbx.w.long': '{0} numaralı oturum ({1}) {2} süredir tek bir sorgu çalıştırıyor.',
+    'dbx.w.slot': '{0} replikasyon slotunu kimse okumuyor ve {1} WAL tutuyor: disk dolacak.', 'dbx.w.replica': '{0} replikası {1} geride.', 'dbx.w.behind': 'Bu replika {0} geride.',
+    'dbx.w.xid': '{0} {1} transaction yaşında: 2 milyara varmadan VACUUM FREEZE gerekiyor.',
+    'dbx.seesLittle': '{0} kullanıcısı yalnızca kendi oturumlarını ve sorgularını görüyor. Ona pg_monitor rolünü verin.',
+    'dbx.connections': 'Bağlantı', 'dbx.active': 'Şu an çalışan', 'dbx.idleInTx': 'Boşta transaction', 'dbx.size': 'Boyut', 'dbx.hit': 'Önbellekten', 'dbx.up': 'Ayakta', 'dbx.attention': 'İlgilenilmesi gerekenler',
+    'dbx.databases': 'Bu sunucudaki veritabanları', 'dbx.replication': 'Replikasyon', 'dbx.isReplica': 'Bu sunucu yalnızca okunan bir replika, {0} geride.', 'dbx.replicas': 'Replikalar', 'dbx.slots': 'Replikasyon slotları',
+    'dbx.inUse': 'kullanımda', 'dbx.unused': 'okuyan yok', 'dbx.slotsHint': 'Kimsenin okumadığı bir slot WAL’i sonsuza kadar tutar. Replikası bir daha gelmeyecekse pg_drop_replication_slot ile silin.',
+    'dbx.skipped': 'Okunamayanlar', 'dbx.signedInAs': '{0} olarak bağlanıldı', 'dbx.encrypted': 'TLS ile', 'dbx.plain': 'TLS’siz',
+    'dbx.sessionsHint': 'Şu an bağlı olanlar; önce bekleyenler ve onları bekletenler. Sorgulardaki değerler kişisel olabilir: yalnızca cluster’ın tamamının adminleri görür.',
+    'dbx.noSignal': 'Buradan sorgu iptal etmek için kullanıcıya pg_signal_backend rolünü verin.', 'dbx.noWrite': 'Buradan sorgu iptal etmek için agent değişikliğe izin vermeli (KARTAL_ALLOW_WRITE).',
+    'dbx.blockedBy': 'PID {0} bekleniyor', 'dbx.holds': '{0} oturumu bekletiyor', 'dbx.xact': 'transaction {0}', 'dbx.cancel': 'Sorguyu iptal et', 'dbx.terminate': 'Bağlantıyı kes', 'dbx.noSessions': 'Bağlı kimse yok.',
+    'dbx.cancelTitle': '{0} sorgusu iptal edilsin mi?', 'dbx.cancelText': 'Sorgu durur ve transaction’ı başarısız olur; bağlantı kalır.',
+    'dbx.terminateTitle': '{0} bağlantısı kesilsin mi?', 'dbx.terminateText': 'Transaction’ı geri alınır ve bağlantı kapanır. Çoğu uygulama kendiliğinden yeniden bağlanır.',
+    'dbx.statements.missing': 'PostgreSQL burada henüz sorgu istatistiği tutmuyor. Veritabanının admini şununla açar:',
+    'dbx.statements.unloaded': 'pg_stat_statements yüklü değil: postgresql.conf’a ekleyin, PostgreSQL’i yeniden başlatın, sonra çalıştırın:',
+    'dbx.statementsHint': 'İstatistikler son sıfırlandığından beri toplamda en çok süre alan sorgular. Değerlerini PostgreSQL kendisi dışarıda bırakır.', 'dbx.noStatements': 'Henüz sorgu yok.',
+    'dbx.tablesHint': 'Bu veritabanının en büyük tabloları. Çok ölü satır, autovacuum’un yetişemediğini; büyük bir tabloda çok tam tarama, bir indeksin eksik olabileceğini gösterir.', 'dbx.never': 'hiç', 'dbx.agoSpan': '{0} önce',
+    'dbx.noTables': 'Tablo yok.', 'dbx.noBackupYet': 'Bu veritabanı için yedek ayarlanmamış. Düzenleyip bir bucket ve saat verin.', 'dbx.backupsOff': 'Bu cluster’ın agent’ı yedek almıyor: deployment’ında KARTAL_DATABASE_BACKUPS "true" yapılmalı.',
+    'dbx.kept': '{0} yedek, toplam {1}', 'dbx.drillEvery': 'Son yedek {0} günde bir geçici bir veritabanına geri yüklenir.', 'dbx.drillByHand': 'Geri dönüş yalnızca elle denenir.',
+    'dbx.done': 'bitti', 'dbx.runs': 'sürüyor', 'dbx.didFail': 'başarısız', 'dbx.broughtBack': '{0} tablo ve {1} satır geri geldi', 'dbx.runsTitle': 'Yedekler', 'dbx.drillsTitle': 'Geri dönüş denemeleri',
+    'dbx.noRuns': 'Henüz yedek yok.', 'dbx.noDrills': 'Geri dönüş henüz denenmedi.', 'dbx.backupsHint': 'Dosyalar pg_dump’ın custom biçimindedir. Birini geri yüklemek için: pg_restore --no-owner -d YENI_VERITABANI dosya.dump',
+    'dbx.consoleOff': 'Bu veritabanının SQL konsolu kapalı. Açmak için veritabanını düzenleyin.', 'dbx.consoleAgentOff': 'Bu cluster’ın agent’ı sorgu çalıştırmıyor: deployment’ında KARTAL_DATABASE_CONSOLE "true" yapılmalı.',
+    'dbx.run': 'Çalıştır', 'dbx.consoleHint': 'Yalnızca okur: tek sorgu, uzarsa kesilir. Denetim kaydına değerleri olmadan yazılır.', 'dbx.rowsIn': '{0} satır, {1} ms', 'dbx.cut': 'devamı var, gösterilmiyor',
+    'dbx.addTitle': 'Veritabanı ekle', 'dbx.editTitle': '{0} düzenle', 'dbx.save': 'Kaydet', 'dbx.saved': '{0} kaydedildi.', 'dbx.prepare': 'Önce cluster’da yapılacaklar',
+    'dbx.prepareHelp': 'Parolalar buraya hiç yazılmaz: agent onları veritabanının kendi namespace’indeki Secret’lardan okur, yalnızca bu etiketi taşıyanlardan.',
+    'dbx.f.name': 'Ad', 'dbx.f.nameHelp': 'Küçük harf, rakam ve tire; sonradan değiştirilemez.', 'dbx.f.cluster': 'Cluster', 'dbx.f.namespace': 'Namespace', 'dbx.f.service': 'Service', 'dbx.f.serviceHelp': 'PostgreSQL’in önündeki Service.',
+    'dbx.f.port': 'Port', 'dbx.f.database': 'Veritabanı adı', 'dbx.f.secret': 'Secret', 'dbx.f.secretHelp': 'Parolanın olduğu Secret.', 'dbx.f.passwordKey': 'Parolanın olduğu alan', 'dbx.f.user': 'Kullanıcı',
+    'dbx.f.userKey': 'ya da Secret’taki alanı', 'dbx.f.userKeyHelp': 'İkisinden birini doldurun.', 'dbx.f.tls': 'TLS', 'dbx.tls.prefer': 'sunuyorsa', 'dbx.tls.require': 'her zaman', 'dbx.tls.disable': 'hiçbir zaman',
+    'dbx.f.console': 'SQL konsolu: adminler burada yalnızca okuyan sorgular çalıştırabilir', 'dbx.f.backups': 'Yedekler', 'dbx.f.enabled': 'Her gün yedekle', 'dbx.f.time': 'Saat', 'dbx.f.zone': 'Saat dilimi', 'dbx.f.keep': 'Sakla (gün)',
+    'dbx.f.keepHelp': 'En yenisi hiç silinmez.', 'dbx.f.drill': 'Geri dönmeyi dene (kaç günde bir)', 'dbx.f.drillHelp': '0: yalnızca elle.', 'dbx.f.max': 'Kullanabileceği yer (GiB)', 'dbx.f.maxHelp': 'Yedek ve geri dönüş pod’unun diski.',
+    'dbx.f.endpoint': 'S3 adresi', 'dbx.f.bucket': 'Bucket', 'dbx.f.prefix': 'Klasör', 'dbx.f.region': 'Bölge', 'dbx.f.pathStyle': 'Bucket adı yolda (MinIO ve çoğu diğeri)', 'dbx.f.bucketSecret': 'Bucket’ın Secret’ı',
+    'dbx.f.bucketSecretHelp': 'Aynı namespace’te, o da etiketli.', 'dbx.f.accessKey': 'Erişim anahtarının alanı', 'dbx.f.secretKey': 'Gizli anahtarın alanı',
     spaceRegistryHelp: 'Projeler, repolar ve içlerindeki imajlar: push ve pull, tag’ler, katmanlar, imzalar, robot hesapları.',
     registry: 'Projeler', regproject: 'Proje', regrepo: 'Repo', regartifact: 'Artifact', robots: 'Robot hesapları',
     'role.none': 'rol yok', viaRegistry: 'İmaj deposunda oldu',
-    'reg.off': 'Bu sunucunun imaj deposu yok (KARTAL_REGISTRY_URL).',
+    'reg.off': 'İmaj deposu Yönetim → Modüller’den kapatılmış ya da hiç kurulmamış (KARTAL_REGISTRY_URL).',
     'reg.unreachable': 'İmaj deposuna ulaşılamadı; tuttukları burada eksik görünebilir.',
     'reg.cardRepos': 'Repolar, tag’ler ve katmanlar', 'reg.cardPull': 'Kendi girişinizle docker push ve pull',
     'reg.tab.repos': 'Repolar', 'reg.tab.members': 'Üyeler',
@@ -2783,6 +2934,7 @@ function onRoute() {
     els.shell.classList.toggle('space-registry', spaceOf(state.view) === 'registry');
     els.shell.classList.toggle('space-admin', spaceOf(state.view) === 'admin');
     els.shell.classList.toggle('space-logs', spaceOf(state.view) === 'logs');
+    els.shell.classList.toggle('space-databases', spaceOf(state.view) === 'databases');
   }
   // Each half opens again where it was left.
   writeStore('localStorage', LAST_VIEW_KEY + spaceOf(state.view), state.view);
@@ -2909,6 +3061,10 @@ async function refresh({ auto = false } = {}) {
       await refreshRegistry(my, signal, auto);
       return;
     }
+    if (DB_SET.has(state.view)) {
+      await refreshDatabases(my, signal, auto);
+      return;
+    }
     // A role in the image registry alone reaches no cluster.
     if (me.role === 'none') {
       if (me.registry) {
@@ -3011,6 +3167,30 @@ async function refreshRegistry(my, signal, auto) {
   updateStamp();
 }
 
+// refreshDatabases loads a page of the databases, which are of every
+// cluster. What a server says of itself is asked for again on demand only.
+async function refreshDatabases(my, signal, auto) {
+  if (!state.me.databases) {
+    state.data = null;
+    state.error = new ApiError(-1, t('dbx.off'));
+    renderContent();
+    return;
+  }
+  // A statement being written is not drawn over.
+  if (auto && state.data && databasesBusy(state.view, state.rest)) return;
+  const data = await loadDatabases(state.view, state.rest, api, signal, auto ? state.data : null);
+  if (my !== seq) return;
+  const changed = state.error != null || JSON.stringify(data) !== JSON.stringify(state.data) || Date.now() - drawnAt > 60000;
+  state.data = data;
+  state.error = null;
+  refreshSide(false);
+  if (changed) {
+    if (auto && redrawHeld()) state.dirty = true;
+    else renderContent();
+  }
+  updateStamp();
+}
+
 // sameData tells whether a refresh brought nothing new. Unchanged lists are
 // the very same objects (see memo); the overview's summary is compared by the
 // parts it shows.
@@ -3081,6 +3261,8 @@ async function loadView(signal) {
       return { checks: await api('checks', { signal }) };
     case 'users': case 'groups': case 'access': case 'sessions': case 'adminlog':
       return await loadAdmin(signal);
+    case 'modules':
+      return await api('modules', { signal });
     case 'placement': {
       const [nodes, workloads, pods] = await Promise.all([api(c + '/nodes', { signal }), api(c + '/workloads', { signal }), api(c + '/pods', { signal })]);
       return { nodes, workloads, pods };
@@ -3270,7 +3452,7 @@ function lastView(space) {
   const v = readStore('localStorage', LAST_VIEW_KEY + space);
   // A page under the registry's projects needs what it shows; its space
   // opens on the projects again.
-  if (VIEWS.includes(v) && spaceOf(v) === space && !REGISTRY_PAGES.has(v) && (!state.me || viewAllowed(v))) return v;
+  if (VIEWS.includes(v) && spaceOf(v) === space && !REGISTRY_PAGES.has(v) && !DB_PAGES.has(v) && (!state.me || viewAllowed(v))) return v;
   // The admin space of a registry admin is its robot accounts.
   if (space === 'admin' && state.me) return ADMIN_VIEWS.find(viewAllowed) || SPACE_HOME.admin;
   // Those who may not see the metrics open it on its alerts.
@@ -3303,7 +3485,7 @@ function renderChooser() {
     whoAmI().then(m => {
       if (m && els.chooser && !state.me) {
         state.me = m;
-        if (m.registry || ADMIN_VIEWS.some(viewAllowed)) renderChooser();
+        if (m.registry || m.logs || m.databases || ADMIN_VIEWS.some(viewAllowed)) renderChooser();
       }
     });
   }
@@ -3321,6 +3503,7 @@ function renderChooser() {
       card('cluster', '⎈', ['overview', 'workloads', 'nodes', 'changes']),
       card('observe', '∿', ['dashboards', 'explore', 'appmetrics', 'alerts', 'uptime'].filter(id => !me || viewAllowed(id)).slice(0, 4)),
       me && me.logs ? card('logs', '☰', ['logsearch', 'logpatterns', 'logpods', 'logsources']) : null,
+      me && me.databases ? card('databases', '⛁', ['dbx.tab.backups', 'dbx.cardRestore', 'dbx.tab.sessions', 'dbx.tab.statements']) : null,
       me && me.registry ? card('registry', '⬡', ['registry', 'reg.cardRepos', 'reg.cardPull', 'regrunning']) : null,
       me && ADMIN_VIEWS.some(viewAllowed) ? card('admin', '⚿', ADMIN_VIEWS.filter(viewAllowed)) : null));
   fill(root, els.chooser, toasts);
@@ -3388,6 +3571,7 @@ function spaces() {
   const me = state.me;
   const out = !me || me.role !== 'none' ? ['cluster', 'observe'] : [];
   if (me && me.logs && me.role !== 'none') out.push('logs');
+  if (me && me.databases) out.push('databases');
   if (me && me.registry) out.push('registry');
   if (me && ADMIN_VIEWS.some(viewAllowed)) out.push('admin');
   return out;
@@ -3666,6 +3850,8 @@ function metricsAllowed() {
 function viewAllowed(id) {
   const me = state.me;
   if (id === 'robots') return !!me && !!me.registry && !!me.registryAdmin;
+  if (id === 'modules') return !!me && !!me.modules;
+  if (DB_SET.has(id)) return !!me && !!me.databases && !DB_PAGES.has(id);
   if (ADMIN_SET.has(id)) return !!me && !!me.users && me.everywhere === 'admin';
   if (spaceOf(id) === 'registry') {
     // The registry's projects; its access log, jobs, replication and stores
@@ -3862,8 +4048,9 @@ function navItem(id, counts, other) {
   const totalKey = (NAV_COUNT[id] || [])[0];
   const total = totalKey ? counts[totalKey] : null;
   const problems = navProblems(id, counts);
-  // The registry's pages under its projects belong to its Projects.
-  const active = id === state.view || (id === 'registry' && REGISTRY_PAGES.has(state.view));
+  // The registry's pages under its projects belong to its Projects, a
+  // database's to the databases.
+  const active = id === state.view || (id === 'registry' && REGISTRY_PAGES.has(state.view)) || (id === 'databases' && DB_PAGES.has(state.view));
   const fav = navFavs.includes(id);
   return h('div', { class: 'nav-row' },
     h('a', {
@@ -3912,6 +4099,8 @@ const NAV_ICONS = {
   sizing: ['M4 18a8 8 0 1 1 16 0', 'M12 18l4-6', [12, 18, 1.2]],
   probes: ['M3 12h4l2-5 4 10 2-5h6'],
   logsearch: [[10.5, 10.5, 6.5], 'M15.2 15.2L21 21', 'M7.5 10.5h6'],
+  databases: ['M4 6c0-1.7 3.1-3 7-3s7 1.3 7 3-3.1 3-7 3-7-1.3-7-3z', 'M4 6v11c0 1.7 3.1 3 7 3', 'M18 6v4', 'M4 11.5c0 1.7 3.1 3 7 3', 'M14 17.5l2.5 2.5 4.5-5'],
+  modules: [[3.5, 3.5, 7, 7, 1.5], [3.5, 13.5, 7, 7, 1.5], [13.5, 13.5, 7, 7, 1.5], 'M17 3.5v7', 'M13.5 7h7'],
   logpatterns: ['M4 6h16', 'M4 10h10', 'M4 14h16', 'M4 18h10', [19, 16, 2.5]],
   logpods: ['M12 3l8 4.5v9L12 21l-8-4.5v-9z', 'M8 10h8', 'M8 13h6'],
   logsources: [[3, 4, 18, 6, 1.5], [3, 14, 18, 6, 1.5], 'M7 7h.01', 'M7 17h.01', 'M12 10v4'],
@@ -4008,7 +4197,8 @@ function renderHead() {
   if (!els.head) return;
   const v = state.view;
   const table = TABLES[v];
-  els.filter = v === 'overview' || v === 'regartifact' || (v === 'dashboards' && state.rest[0]) ? null : h('input', {
+  els.filter = v === 'overview' || v === 'regartifact' || v === 'modules' || (v === 'dashboards' && state.rest[0]) ||
+    (v === 'database' && !['sessions', 'statements', 'tables'].includes(state.rest[2])) ? null : h('input', {
     type: 'text', class: 'filter', value: state.q, placeholder: t('filterRows'), 'aria-label': t('filterRows'),
     oninput: e => {
       state.q = e.target.value;
@@ -4083,6 +4273,13 @@ const regUI = {
   },
 };
 
+// The databases' helpers (databases.js).
+const dbUI = {
+  h, t, button, pill, panel, emptyState, mono, bytes, age, ago, span, duration, modal, ask, toast, dialogField, formNote, api, matches, routeHash,
+  refresh: () => refresh(), view: () => state.view, selecting: () => selectionInside(els.content),
+  words: () => state.q.toLowerCase().split(/\s+/).filter(Boolean),
+};
+
 // renderSideFacets puts the logs' counts by label in the sidebar, drawn with
 // the page they narrow.
 function renderSideFacets() {
@@ -4130,6 +4327,8 @@ function renderContent() {
     case 'probes': body = renderProbes(state.data); break;
     case 'netmap': body = renderNetMap(state.data.map, nmUI); break;
     case 'logsearch': case 'logpatterns': case 'logpods': case 'logsources': body = renderLogs(state.view, state.data, logsUI); break;
+    case 'databases': case 'database': body = renderDatabases(state.view, state.data, dbUI); break;
+    case 'modules': body = renderModules(state.data); break;
     case 'rollouts': body = renderRollouts(state.data.items); break;
     case 'appmetrics': body = renderAppMetrics(state.data.watches, state.data.store); break;
     case 'explore': body = renderExplore(); break;
@@ -4903,7 +5102,7 @@ function alertPlace(a) {
 const ALERT_KINDS = ['AgentOffline', 'NodeNotReady', 'NodePressure', 'NodeDiskFilling', 'PodFailing', 'WorkloadDegraded', 'JobFailed',
   'VolumeClaimUnbound', 'VolumeFilling', 'CertificateExpiring', 'URLDown', 'MetricLimit', 'LogLimit', 'RolloutStuck', 'AgentVersion',
   'RegistryUnreachable', 'RegistryMetadata', 'RegistryJobFailed', 'RegistryDamaged', 'RegistryQuota', 'RegistryVulnerableRunning',
-  'RegistryStoreFull', 'RegistryStoreProblem', 'SecurityFinding', 'AppFinding'];
+  'RegistryStoreFull', 'RegistryStoreProblem', 'SecurityFinding', 'AppFinding', 'BackupFailed', 'BackupLate', 'RestoreFailed'];
 const SIL_FOR = [['1h', 3600e3], ['4h', 4 * 3600e3], ['1d', 86400e3], ['7d', 7 * 86400e3]];
 
 // maySilence tells whether the user may set or end a silence over a
@@ -5133,6 +5332,11 @@ async function removeLogRule(r) {
 
 // alertObject links an alert to the object when it is in this cluster.
 function alertObject(a) {
+  // A backup's alert leads to the database's backups.
+  if ((a.object || '').startsWith('Database/')) {
+    const name = a.object.slice('Database/'.length);
+    return state.me && state.me.databases ? h('a', { class: 'ns-link', href: routeHash({ view: 'database', ns: '', rest: [a.cluster, name, 'backups'] }) }, name) : name;
+  }
   if (a.cluster !== state.cluster) return a.object;
   // A watched metric's alert leads to its chart.
   if (a.kind === 'MetricLimit') return metricsAllowed() ? h('a', { class: 'ns-link', href: routeHash({ view: 'appmetrics', ns: a.namespace, q: a.object }) }, a.object) : a.object;
@@ -5276,7 +5480,8 @@ async function mailDialog() {
 // may do what where, the live sessions and what admins changed; the robot
 // accounts are the registry's pages (registry.js).
 const ADMIN_ACTIONS = new Set(['add-user', 'change-user', 'remove-user', 'add-group', 'change-group', 'remove-group',
-  'end-session', 'sign-in', 'change-own-password', 'registry-member', 'robot-add', 'robot-change', 'robot-rotate', 'robot-remove']);
+  'end-session', 'sign-in', 'change-own-password', 'registry-member', 'robot-add', 'robot-change', 'robot-rotate', 'robot-remove',
+  'module-on', 'module-off', 'add-database', 'change-database', 'remove-database']);
 
 async function loadAdmin(signal) {
   const v = state.view;
@@ -5286,6 +5491,40 @@ async function loadAdmin(signal) {
     v === 'adminlog' ? api('audit', { signal }) : null,
   ]);
   return Object.assign({ sessions, audit }, base);
+}
+
+// The modules page switches parts of the server on and off.
+function renderModules(data) {
+  const turn = async m => {
+    if (m.on && !await ask({ title: t('mod.offTitle', t('mod.' + m.name)), message: t('mod.off.' + m.name), confirm: t('mod.turnOff'), danger: true })) return;
+    try {
+      await api('modules/' + enc(m.name), { method: 'PUT', body: { on: !m.on } });
+      // What the menus show is the user's to see, and has just changed.
+      state.me = await api('me');
+    } catch (e) {
+      if (e.status !== 401) toast(e.message, true);
+      refresh();
+      return;
+    }
+    toast(t(m.on ? 'mod.nowOff' : 'mod.nowOn', t('mod.' + m.name)));
+    renderTop();
+    refresh();
+  };
+  return [
+    data.where ? null : h('div', { class: 'banner' }, t('mailNotKept')),
+    h('section', { class: 'panel' }, data.modules.map(m => h('div', { class: 'issue module' },
+      h('div', { class: 'what' },
+        h('div', { class: 'title' }, t('mod.' + m.name), ' ', pill(m.on ? '✓ ' + t('mod.on') : t(m.installed ? 'mod.isOff' : 'mod.missing'), m.on ? 'ok' : 'idle')),
+        h('div', { class: 'detail' }, t('mod.about.' + m.name)),
+        m.installed ? null : h('div', { class: 'detail' }, t('mod.install.' + m.name)),
+        m.installed && m.all != null && m.name === 'databases' ? h('div', { class: (m.clusters || []).length ? 'detail' : 'detail status-warn' },
+          (m.clusters || []).length ? t('mod.agents', m.clusters.length, m.all, m.clusters.join(', ')) : t('dbx.noneCapable')) : null),
+      h('div', { class: 'actions' },
+        m.on && m.name === 'databases' ? h('a', { class: 'btn', href: routeHash({ view: 'databases', ns: '' }) }, t('mod.open')) : null,
+        h('button', { type: 'button', class: m.on ? 'btn' : 'btn primary', disabled: !m.installed, role: 'switch', 'aria-checked': String(m.on), onclick: () => turn(m) },
+          t(m.on ? 'mod.turnOff' : 'mod.turnOn')))))),
+    h('div', { class: 'more-note' }, t('mod.hint')),
+  ];
 }
 
 // A grant is written as the server reads it: "operator", or

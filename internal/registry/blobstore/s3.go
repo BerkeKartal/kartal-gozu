@@ -81,6 +81,21 @@ const (
 
 // NewS3 makes an S3 store; it asks the bucket nothing yet (Check does).
 func NewS3(cfg S3Config) (*S3, error) {
+	s, err := newS3(cfg)
+	if err != nil {
+		return nil, err
+	}
+	if cfg.Staging == "" {
+		return nil, errors.New("an S3 store needs a local directory for the uploads under way")
+	}
+	if s.local, err = NewFile(cfg.Staging); err != nil {
+		return nil, err
+	}
+	return s, nil
+}
+
+// newS3 makes what asks a bucket, without a place for uploads under way.
+func newS3(cfg S3Config) (*S3, error) {
 	base, err := url.Parse(strings.TrimSuffix(strings.TrimSpace(cfg.Endpoint), "/"))
 	if err != nil || (base.Scheme != "http" && base.Scheme != "https") || base.Host == "" {
 		return nil, fmt.Errorf("%q is not an S3 endpoint, such as https://s3.eu-central-1.amazonaws.com", cfg.Endpoint)
@@ -108,13 +123,6 @@ func NewS3(cfg S3Config) (*S3, error) {
 	if part < minPartSize {
 		return nil, fmt.Errorf("a part is at least %d bytes, as S3 takes them", minPartSize)
 	}
-	if cfg.Staging == "" {
-		return nil, errors.New("an S3 store needs a local directory for the uploads under way")
-	}
-	local, err := NewFile(cfg.Staging)
-	if err != nil {
-		return nil, err
-	}
 	client := cfg.HTTP
 	if client == nil {
 		tr := http.DefaultTransport.(*http.Transport).Clone()
@@ -135,7 +143,7 @@ func NewS3(cfg S3Config) (*S3, error) {
 		tr.TLSClientConfig = tlsCfg
 		client = &http.Client{Transport: tr}
 	}
-	return &S3{cfg: cfg, base: base, client: client, local: local, partSize: part, now: time.Now, recent: map[string]time.Time{}}, nil
+	return &S3{cfg: cfg, base: base, client: client, partSize: part, now: time.Now, recent: map[string]time.Time{}}, nil
 }
 
 func (s *S3) key(digest string) (string, error) {
@@ -375,7 +383,20 @@ func (s *S3) Put(digest string, b []byte) error {
 }
 
 func (s *S3) putObject(key string, body io.ReadSeeker, size int64, sha string) error {
-	resp, err := s.do(http.MethodPut, key, nil, body, size, sha, http.Header{"Content-Type": {"application/octet-stream"}})
+	return s.putObjectWith(key, body, size, sha, nil)
+}
+
+// objectHeader is what an object is stored with: its type, and more.
+func objectHeader(more http.Header) http.Header {
+	h := http.Header{"Content-Type": {"application/octet-stream"}}
+	for k, v := range more {
+		h[k] = v
+	}
+	return h
+}
+
+func (s *S3) putObjectWith(key string, body io.ReadSeeker, size int64, sha string, more http.Header) error {
+	resp, err := s.do(http.MethodPut, key, nil, body, size, sha, objectHeader(more))
 	if err != nil {
 		return err
 	}
@@ -519,15 +540,19 @@ func (s *S3) Finish(id, digest string) (int64, error) {
 // upload stores a file as an object: in one request, or in parts when it
 // is large.
 func (s *S3) upload(key, path string, size int64, sha string) error {
+	return s.uploadWith(key, path, size, sha, nil)
+}
+
+func (s *S3) uploadWith(key, path string, size int64, sha string, more http.Header) error {
 	f, err := os.Open(path)
 	if err != nil {
 		return err
 	}
 	defer f.Close()
 	if size <= s.partSize {
-		return s.putObject(key, io.NewSectionReader(f, 0, size), size, sha)
+		return s.putObjectWith(key, io.NewSectionReader(f, 0, size), size, sha, more)
 	}
-	resp, err := s.do(http.MethodPost, key, url.Values{"uploads": {""}}, nil, 0, emptySHA256, http.Header{"Content-Type": {"application/octet-stream"}})
+	resp, err := s.do(http.MethodPost, key, url.Values{"uploads": {""}}, nil, 0, emptySHA256, objectHeader(more))
 	if err != nil {
 		return err
 	}

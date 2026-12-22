@@ -38,6 +38,7 @@ import (
 	"github.com/BerkeKartal/kartal-gozu/internal/collect"
 	"github.com/BerkeKartal/kartal-gozu/internal/dashboard"
 	"github.com/BerkeKartal/kartal-gozu/internal/datasource"
+	"github.com/BerkeKartal/kartal-gozu/internal/dbtarget"
 	"github.com/BerkeKartal/kartal-gozu/internal/fakees"
 	"github.com/BerkeKartal/kartal-gozu/internal/fakekube"
 	"github.com/BerkeKartal/kartal-gozu/internal/history"
@@ -162,6 +163,8 @@ func run(listen, adminToken string, namespaces int, withLDAP, withRegistry bool,
 		Silences:       silences,
 		Suppressions:   suppress.New(keeper),
 		AppTargets:     apptarget.New(keeper),
+		Settings:       keeper,
+		Databases:      dbtarget.New(keeper),
 		// The clusters are scanned for security once they are up, then daily.
 		SecurityScanEvery: 24 * time.Hour,
 		LogRules:          logRules,
@@ -264,6 +267,10 @@ func run(listen, adminToken string, namespaces int, withLDAP, withRegistry bool,
 	if err := demoAppTarget(ctx, cfg.AppTargets); err != nil {
 		return err
 	}
+	if err := demoDatabases(ctx, keeper, cfg.Databases, clusters[0].kube); err != nil {
+		return err
+	}
+	databases := databaseDialer()
 	// Two log rules: team-03's app fails a share of its requests, and
 	// nothing times out.
 	for _, r := range []settings.LogRule{
@@ -293,7 +300,9 @@ func run(listen, adminToken string, namespaces int, withLDAP, withRegistry bool,
 				AllowNetCheck: true, NetCheckNamespace: "kartal-gozu", NetCheckImage: "kartal-gozu:demo",
 				// The fake API holds a made-up password for the scan to find.
 				AllowSecurity: true, SecurityKey: []byte(fmt.Sprintf("demo-security-key-%02d", i)),
-				AllowAppScan: true, AppDial: weakApp},
+				AllowAppScan: true, AppDial: weakApp,
+				// Staging's agent is not set up for databases.
+				AllowDatabases: i == 0, AllowConsole: i == 0, AllowBackups: i == 0, DatabaseDial: databases},
 			Interval:    5 * time.Second,
 			PollWait:    15 * time.Second,
 			Concurrency: 2,

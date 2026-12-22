@@ -474,6 +474,12 @@ type Job struct {
 // that failed some pods but is still retrying has not.
 func (j Job) HasFailed() bool { return j.Condition == "Failed" }
 
+// OfDatabaseBackup reports whether the Job backs a database up for the
+// server or tries restoring it (databases.go).
+func (j Job) OfDatabaseBackup() bool {
+	return strings.HasPrefix(j.Name, BackupJobPrefix) || strings.HasPrefix(j.Name, DrillJobPrefix)
+}
+
 type CronJob struct {
 	Namespace    string     `json:"namespace"`
 	Name         string     `json:"name"`
@@ -889,6 +895,9 @@ type Command struct {
 	HTTP *HTTPRequest `json:"http,omitempty"`
 	// AppScan is what CommandAppScan scans.
 	AppScan *AppScanRequest `json:"appScan,omitempty"`
+	// Database is what CommandDatabase does, and Backup what CommandBackup.
+	Database *DatabaseRequest `json:"database,omitempty"`
+	Backup   *BackupRequest   `json:"backup,omitempty"`
 }
 
 // AppScanRequest is a web app to scan, and how. The app is at URL (Kind

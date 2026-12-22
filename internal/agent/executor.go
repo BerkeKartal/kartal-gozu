@@ -92,9 +92,19 @@ type Executor struct {
 	// makes their connections (the demo).
 	AllowAppScan bool
 	AppDial      func(ctx context.Context, network, addr string) (net.Conn, error)
-	Namespaces   []string
-	MaxLogBytes  int64
-	Now          func() time.Time
+	// AllowDatabases enables looking at PostgreSQL servers (databases.go),
+	// AllowConsole running the statements that admins type there, and
+	// AllowBackups backing them up with CronJobs (backups.go), whose
+	// containers run PostgresImage. DatabaseDial, when set, makes the
+	// connections (the demo).
+	AllowDatabases bool
+	AllowConsole   bool
+	AllowBackups   bool
+	PostgresImage  string
+	DatabaseDial   func(ctx context.Context, network, addr string) (net.Conn, error)
+	Namespaces     []string
+	MaxLogBytes    int64
+	Now            func() time.Time
 	// Log is where a command that panicked is told, with where it did;
 	// slog's default when nil.
 	Log *slog.Logger
@@ -134,6 +144,15 @@ func (e *Executor) Capabilities() []string {
 	}
 	if e.AllowAppScan {
 		out = append(out, protocol.CapabilityAppScan)
+	}
+	if e.AllowDatabases {
+		out = append(out, protocol.CapabilityDatabases)
+		if e.AllowConsole {
+			out = append(out, protocol.CapabilityConsole)
+		}
+		if e.AllowBackups {
+			out = append(out, protocol.CapabilityBackups)
+		}
 	}
 	return out
 }
@@ -291,6 +310,16 @@ func (e *Executor) run(ctx context.Context, cmd protocol.Command) (string, error
 			return "", errAppScanDisabled
 		}
 		return e.appScan(ctx, cmd)
+	case protocol.CommandDatabase:
+		if !e.AllowDatabases {
+			return "", errDatabasesDisabled
+		}
+		return e.database(ctx, cmd)
+	case protocol.CommandBackup:
+		if !e.AllowDatabases || !e.AllowBackups {
+			return "", errBackupsDisabled
+		}
+		return e.backup(ctx, cmd)
 	case protocol.CommandScrape, protocol.CommandSample, protocol.CommandCollect:
 		if cmd.Path == "" {
 			cmd.Path = "/metrics"

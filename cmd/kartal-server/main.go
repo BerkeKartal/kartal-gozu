@@ -30,6 +30,7 @@ import (
 	"github.com/BerkeKartal/kartal-gozu/internal/config"
 	"github.com/BerkeKartal/kartal-gozu/internal/dashboard"
 	"github.com/BerkeKartal/kartal-gozu/internal/datasource"
+	"github.com/BerkeKartal/kartal-gozu/internal/dbtarget"
 	"github.com/BerkeKartal/kartal-gozu/internal/kube"
 	"github.com/BerkeKartal/kartal-gozu/internal/ldap"
 	"github.com/BerkeKartal/kartal-gozu/internal/logging"
@@ -273,6 +274,8 @@ func run(log *slog.Logger) error {
 		SecurityScanEvery: securityEvery,
 		SecurityAlert:     securityAlert,
 		AppTargets:        apptarget.New(keeper),
+		Settings:          keeper,
+		Databases:         dbtarget.New(keeper),
 		LogRules:          logRules,
 		SessionTTL:        sessionTTL,
 		Version:           version,

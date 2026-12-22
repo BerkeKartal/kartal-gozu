@@ -41,6 +41,8 @@ type Server struct {
 	Variant string
 	// NetCheckDelay is how long the pods of network checks take to finish.
 	NetCheckDelay time.Duration
+	// BackupTakes is how long the Jobs of databases' backups take.
+	BackupTakes time.Duration
 	// Network adds a Traefik in front of the generated namespaces, and
 	// their Services and routes of every kind, some of them broken.
 	Network bool
@@ -55,6 +57,9 @@ type Server struct {
 	logQuery url.Values
 	netSeq   int
 	netPods  map[string]*netPod
+	backups  []*backupObj
+	secrets  map[string]map[string]any
+	jobsFail *[2]string
 }
 
 func (f *Server) Patches() []Patch {
@@ -310,7 +315,7 @@ func (f *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.serveExec(w, r)
 		return
 	}
-	if f.serveNetPods(w, r) {
+	if f.serveBackups(w, r) || f.serveNetPods(w, r) {
 		return
 	}
 	if r.Method != http.MethodGet {
@@ -408,9 +413,9 @@ func (f *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "/api/v1/namespaces/demo/persistentvolumeclaims":
 		io.WriteString(w, list(pvcData))
 	case "/apis/batch/v1/jobs", "/apis/batch/v1/namespaces/demo/jobs":
-		io.WriteString(w, list(jobBackup))
+		io.WriteString(w, list(append([]string{jobBackup}, f.backupItems("jobs")...)...))
 	case "/apis/batch/v1/cronjobs", "/apis/batch/v1/namespaces/demo/cronjobs":
-		io.WriteString(w, list(cronBackup))
+		io.WriteString(w, list(append([]string{cronBackup}, f.backupItems("cronjobs")...)...))
 	case "/api/v1/events", "/api/v1/namespaces/demo/events":
 		if r.URL.Query().Get("fieldSelector") != "type=Warning" {
 			writeStatus(w, http.StatusBadRequest, "BadRequest", "expected warning selector")

@@ -167,7 +167,7 @@ func (a *Agent) commandLoop(ctx context.Context) {
 				// Changes are worth a line each; reads (logs, lists, a "follow"
 				// every few seconds) would drown them.
 				level := slog.LevelDebug
-				if changes[cmd.Type] && !cmd.DryRun {
+				if altering(cmd) && !cmd.DryRun {
 					level = slog.LevelInfo
 				}
 				a.Log.Log(ctx, level, "running command", "id", cmd.ID, "type", cmd.Type, "namespace", cmd.Namespace, "kind", cmd.Kind, "name", cmd.Name)
@@ -185,6 +185,19 @@ var changes = map[string]bool{
 	protocol.CommandRestart: true, protocol.CommandScale: true, protocol.CommandDelete: true,
 	protocol.CommandCordon: true, protocol.CommandSuspend: true, protocol.CommandTrigger: true,
 	protocol.CommandRollback: true, protocol.CommandExec: true, protocol.CommandApply: true,
+}
+
+// altering tells whether a command alters the cluster or runs something in
+// it. The databases' commands do by what they ask for: the server keeps
+// their backups' CronJobs as they should be every few minutes.
+func altering(cmd protocol.Command) bool {
+	switch {
+	case cmd.Type == protocol.CommandDatabase && cmd.Database != nil:
+		return cmd.Database.Op != protocol.DatabaseOverviewOp
+	case cmd.Type == protocol.CommandBackup && cmd.Backup != nil:
+		return cmd.Backup.Op != protocol.BackupSync
+	}
+	return changes[cmd.Type]
 }
 
 func (a *Agent) poll(ctx context.Context) ([]protocol.Command, error) {

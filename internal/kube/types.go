@@ -410,6 +410,7 @@ type ContainerState struct {
 	Terminated *struct {
 		Reason     string     `json:"reason"`
 		ExitCode   int32      `json:"exitCode"`
+		Message    string     `json:"message"`
 		FinishedAt *time.Time `json:"finishedAt"`
 	} `json:"terminated"`
 }
@@ -438,6 +439,7 @@ type Pod struct {
 	} `json:"spec"`
 	Status struct {
 		Phase                 string            `json:"phase"`
+		Message               string            `json:"message"`
 		Reason                string            `json:"reason"`
 		PodIP                 string            `json:"podIP"`
 		StartTime             *time.Time        `json:"startTime"`
