@@ -242,8 +242,9 @@ type Workload struct {
 	// ObservedGeneration is the generation the controller has acted on; until
 	// it reaches Generation, Ready and Updated describe the spec before.
 	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
-	// ManualRollout says new pods replace old ones only as someone deletes
-	// them (an OnDelete or partitioned update strategy).
+	// ManualRollout says new pods wait for someone: to delete the old ones
+	// (an OnDelete or partitioned update strategy), or to resume a paused
+	// Deployment.
 	ManualRollout bool `json:"manualRollout,omitempty"`
 	// NodeSelector and NodeAffinity say which nodes the pods may run on:
 	// the pod template's node selector, and the node labels its required
@@ -309,16 +310,21 @@ func (w Workload) RolledOut() bool {
 func (w Workload) Degraded() bool { return w.Ready < w.Desired }
 
 type Pod struct {
-	Namespace  string     `json:"namespace"`
-	Name       string     `json:"name"`
-	Phase      string     `json:"phase"`
-	Reason     string     `json:"reason,omitempty"`
-	Node       string     `json:"node"`
-	IP         string     `json:"ip"`
-	Ready      int        `json:"ready"`
-	Total      int        `json:"total"`
-	Restarts   int32      `json:"restarts"`
-	Owner      string     `json:"owner,omitempty"`
+	Namespace string `json:"namespace"`
+	Name      string `json:"name"`
+	Phase     string `json:"phase"`
+	Reason    string `json:"reason,omitempty"`
+	// Terminating says that the pod is being deleted. Its Reason says so
+	// too once that takes much longer than it should.
+	Terminating bool   `json:"terminating,omitempty"`
+	Node        string `json:"node"`
+	IP          string `json:"ip"`
+	Ready       int    `json:"ready"`
+	Total       int    `json:"total"`
+	Restarts    int32  `json:"restarts"`
+	Owner       string `json:"owner,omitempty"`
+	// Containers are those that run as long as the pod does, sidecars
+	// (init containers that keep running) too; Total counts them.
 	Containers []string   `json:"containers"`
 	Usage      *Resources `json:"usage,omitempty"`
 	// Requests and Limits are the pod's effective values, as the scheduler
@@ -344,11 +350,14 @@ type Pod struct {
 	ImageIDs []string `json:"imageIDs,omitempty"`
 }
 
-// Healthy reports whether the pod is running with all containers ready, or
-// finished successfully.
+// Healthy reports whether the pod is running with all containers ready,
+// finished successfully or is going away in time.
 func (p Pod) Healthy() bool {
 	if p.Phase == "Succeeded" {
 		return true
+	}
+	if p.Terminating {
+		return p.Reason == ""
 	}
 	return p.Phase == "Running" && p.Ready == p.Total && p.Reason == ""
 }
@@ -546,6 +555,8 @@ type Job struct {
 	CompletedAt *time.Time `json:"completedAt,omitempty"`
 	// Condition is how the Job ended: "Complete" or "Failed"; empty while it runs.
 	Condition string `json:"condition,omitempty"`
+	// Suspended says that it runs no pods until someone resumes it.
+	Suspended bool `json:"suspended,omitempty"`
 	// Images are those of a Job that has not ended, its init containers'
 	// too: one that is suspended, or waits to try again, has no pod that
 	// runs them.

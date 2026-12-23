@@ -14,6 +14,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/BerkeKartal/kartal-gozu/internal/auth"
 )
@@ -75,7 +76,10 @@ func (e *resultError) Error() string {
 	return fmt.Sprintf("ldap result %d", e.code)
 }
 
-const codeInvalidCredentials = 49
+const (
+	codeNoSuchObject       = 32
+	codeInvalidCredentials = 49
+)
 
 // Authenticate checks a user's password and returns their entry.
 func (c Config) Authenticate(ctx context.Context, user, password string) (Entry, error) {
@@ -128,15 +132,7 @@ func (c Config) Authenticate(ctx context.Context, user, password string) (Entry,
 		entry.Name = user
 	}
 	if c.NestedGroups {
-		// The direct groups still count when the search cannot be made,
-		// such as in a directory other than Active Directory.
-		if all, err := conn.groupsInChain(c.groupBase(), entry.DN); err == nil {
-			for _, g := range all {
-				if !hasDN(entry.Groups, g) {
-					entry.Groups = append(entry.Groups, g)
-				}
-			}
-		}
+		entry.Groups = conn.allGroups(c, entry)
 	}
 	return entry, nil
 }
@@ -159,13 +155,29 @@ func (c Config) groupBase() string {
 	return strings.Join(dc, ",")
 }
 
-func hasDN(list []string, dn string) bool {
-	for _, x := range list {
-		if normalizeDN(x) == normalizeDN(dn) {
-			return true
+// allGroups are the direct groups of an entry and those these are in. The
+// direct ones still count when the search cannot be made, such as in a
+// directory other than Active Directory.
+func (cn *conn) allGroups(c Config, e Entry) []string {
+	// Not as the person, who may not be let read the groups.
+	if c.BindDN != "" && cn.bind(c.BindDN, c.BindPassword) != nil {
+		return e.Groups
+	}
+	chain, err := cn.groupsInChain(c.groupBase(), e.DN)
+	if err != nil {
+		return e.Groups
+	}
+	out, seen := e.Groups, map[string]bool{}
+	for _, g := range out {
+		seen[normalizeDN(g)] = true
+	}
+	for _, g := range chain {
+		if k := normalizeDN(g); !seen[k] {
+			seen[k] = true
+			out = append(out, g)
 		}
 	}
-	return false
+	return out
 }
 
 // inChain is Active Directory's LDAP_MATCHING_RULE_IN_CHAIN: a group's
@@ -436,10 +448,17 @@ func (cn *conn) startTLS(tc *tls.Config) error {
 
 // findUser looks for exactly one entry whose attr equals name, and reads
 // its name from nameAttr. The filter is built as BER, never parsed from
-// text, so no name can change it.
+// text, so no name can change it. A directory may find more than what was
+// asked for, such as "ayse" for "ａyse" (a wide a): such a one is not found here, as the
+// limits on guessing passwords would count it as another name, and each
+// spelling would give a guesser more tries.
 func (cn *conn) findUser(base, attr, nameAttr, name string) (Entry, error) {
 	filter := seq(tagEqualityMatch, octets(tagOctetString, attr), octets(tagOctetString, name))
-	attrs := seq(tagSequence, octets(tagOctetString, "memberOf"), octets(tagOctetString, "displayName"), octets(tagOctetString, nameAttr))
+	want := [][]byte{octets(tagOctetString, "memberOf"), octets(tagOctetString, "displayName"), octets(tagOctetString, nameAttr)}
+	if !strings.EqualFold(attr, nameAttr) {
+		want = append(want, octets(tagOctetString, attr))
+	}
+	attrs := seq(tagSequence, want...)
 	id, err := cn.send(seq(tagSearchRequest,
 		octets(tagOctetString, base),
 		tlv(tagEnumerated, []byte{2}), // whole subtree
@@ -452,6 +471,7 @@ func (cn *conn) findUser(base, attr, nameAttr, name string) (Entry, error) {
 		return Entry{}, err
 	}
 	var found []Entry
+	var spelled bool
 	for {
 		op, err := cn.receive(id)
 		if err != nil {
@@ -459,21 +479,24 @@ func (cn *conn) findUser(base, attr, nameAttr, name string) (Entry, error) {
 		}
 		switch op.tag {
 		case tagSearchEntry:
-			e, err := decodeEntry(op, nameAttr)
+			e, names, err := decodeEntry(op, nameAttr, attr)
 			if err != nil {
 				return Entry{}, err
 			}
-			found = append(found, e)
+			found, spelled = append(found, e), isNamed(names, name)
 		case tagSearchReference: // a referral elsewhere
 		case tagSearchDone:
 			var re *resultError
 			if err := result(op); err != nil && !(errors.As(err, &re) && re.code == 4 && len(found) > 1) {
-				return Entry{}, err
+				return Entry{}, searchError(err, base)
 			}
 			switch len(found) {
 			case 0:
 				return Entry{}, errNotFound
 			case 1:
+				if !spelled {
+					return Entry{}, errNotFound
+				}
 				return found[0], nil
 			}
 			return Entry{}, fmt.Errorf("more than one directory entry has %s=%s", attr, name)
@@ -483,27 +506,57 @@ func (cn *conn) findUser(base, attr, nameAttr, name string) (Entry, error) {
 	}
 }
 
-// decodeEntry reads a search result entry; nameAttr holds the user name.
-func decodeEntry(op packet, nameAttr string) (Entry, error) {
+// isNamed tells whether one of an entry's names is the name asked for,
+// written another way at most. A directory that keeps the names to itself
+// is believed for a name of plain letters only.
+func isNamed(names []string, name string) bool {
+	if len(names) == 0 {
+		return !strings.ContainsFunc(name, func(r rune) bool { return r > unicode.MaxASCII })
+	}
+	for _, n := range names {
+		if auth.FoldName(n) == auth.FoldName(name) {
+			return true
+		}
+	}
+	return false
+}
+
+// searchError says which base a directory does not have.
+func searchError(err error, base string) error {
+	var re *resultError
+	if errors.As(err, &re) && re.code == codeNoSuchObject {
+		return fmt.Errorf("the directory has no %q to look for people in: %w", base, err)
+	}
+	return err
+}
+
+// decodeEntry reads a search result entry; nameAttr holds the user name,
+// and names are the values of lookup, what the entry was found by.
+func decodeEntry(op packet, nameAttr, lookup string) (e Entry, names []string, err error) {
 	parts, err := op.kids()
 	if err != nil || len(parts) < 2 {
-		return Entry{}, errors.New("ldap: bad entry")
+		return Entry{}, nil, errors.New("ldap: bad entry")
 	}
-	e := Entry{DN: parts[0].str()}
+	e.DN = parts[0].str()
 	attrs, err := parts[1].kids()
 	if err != nil {
-		return Entry{}, err
+		return Entry{}, nil, err
 	}
 	for _, a := range attrs {
 		kv, err := a.kids()
 		if err != nil || len(kv) < 2 {
-			return Entry{}, errors.New("ldap: bad attribute")
+			return Entry{}, nil, errors.New("ldap: bad attribute")
 		}
 		vals, err := kv[1].kids()
 		if err != nil {
-			return Entry{}, err
+			return Entry{}, nil, err
 		}
 		name := kv[0].str()
+		if strings.EqualFold(name, lookup) {
+			for _, v := range vals {
+				names = append(names, v.str())
+			}
+		}
 		switch {
 		case strings.EqualFold(name, "memberOf"):
 			for _, v := range vals {
@@ -515,5 +568,5 @@ func decodeEntry(op packet, nameAttr string) (Entry, error) {
 			e.Name = vals[0].str()
 		}
 	}
-	return e, nil
+	return e, names, nil
 }

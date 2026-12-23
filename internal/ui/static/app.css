@@ -88,6 +88,8 @@ code, kbd, pre, samp { font-family: var(--mono); font-size: .9em; }
   grid-template-columns: 290px 1fr;
   grid-template-areas: "top top" "side main";
   height: 100vh;
+  /* Without what a phone's browser covers with its own bars. */
+  height: 100dvh;
 }
 .top {
   grid-area: top;
@@ -123,7 +125,16 @@ code, kbd, pre, samp { font-family: var(--mono); font-size: .9em; }
 .space-switch a.active { color: var(--accent); box-shadow: inset 0 -2px 0 var(--accent); }
 /* Five spaces do not fit a phone's width: they scroll, and the buttons
    after them stay on the page. */
-@media (max-width: 720px) { .space-switch { flex: 0 1 auto; min-width: 0; overflow-x: auto; scrollbar-width: none; } }
+@media (max-width: 720px) {
+  .space-switch { flex: 1 1 0; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+  .top > .icon-btn, .top > .search-btn { flex: none; }
+  /* The clusters get a row of their own: next to the spaces there is no
+     room left for them. */
+  .shell { grid-template-rows: auto 1fr; }
+  .top { flex-wrap: wrap; gap: 8px; padding: 10px 12px; }
+  .top > .clusters { order: 1; flex: 1 0 100%; }
+  .top > .clusters:empty { display: none; }
+}
 .space-label { padding: 2px 10px 10px; color: var(--accent); font-family: var(--font-head); font-size: 14.5px; font-weight: 600; }
 .side {
   grid-area: side;
@@ -800,6 +811,8 @@ tr.clickable:hover td { background: var(--panel-2); }
 .plot-empty { padding: 60px 0; text-align: center; color: var(--muted); font-size: 13px; }
 @media (max-width: 720px) {
   .ex-qhead { flex-wrap: wrap; }
+  .ex-qhead > .ex-expr-box { order: 1; flex: 1 0 100%; }
+  .ex-qhead > .ex-legend { order: 1; }
   .ex-legend { width: 100%; }
   .ex-leg { grid-template-columns: 14px minmax(0, 1fr) 80px; }
   .ex-leg > span:nth-child(3), .ex-leg > span:nth-child(4) { display: none; }
@@ -1152,7 +1165,7 @@ table.sizing td > div + div { margin-top: 2px; }
 .lv-text-error { color: var(--bad); }
 .lv-text-warn { color: var(--warn); }
 .lg-hist-wrap { padding: 4px 14px 10px; }
-.lg-hist { width: 100%; height: 96px; display: block; }
+.lg-hist { width: 100%; height: 78px; display: block; }
 .lg-hist .lg-hbar { cursor: zoom-in; }
 .lg-hist .lg-hit { fill: transparent; }
 .lg-hist .lg-hbar:hover .lg-hit { fill: var(--panel-2); }
@@ -1160,7 +1173,7 @@ table.sizing td > div + div { margin-top: 2px; }
 .lg-hist .lv-warn { fill: var(--warn); }
 .lg-hist .lv-info { fill: var(--req); opacity: .75; }
 .lg-hist .lv-debug, .lg-hist .lv-none { fill: var(--idle); opacity: .6; }
-.lg-hist .lg-axis { fill: var(--muted); font-size: 11px; }
+.lg-axis { display: flex; justify-content: space-between; gap: 8px; margin-top: 3px; color: var(--muted); font-size: 11.5px; }
 .lg-lines { overflow: hidden; }
 .lg-line { border-bottom: 1px solid var(--line); }
 .lg-line:last-child { border-bottom: 0; }

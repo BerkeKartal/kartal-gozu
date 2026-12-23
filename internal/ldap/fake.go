@@ -19,6 +19,11 @@ type Fake struct {
 	// Nested lists, by group DN, the groups that group is a member of, for
 	// the searches of groups in a chain.
 	Nested map[string][]string
+	// SameName is how the directory compares names; strings.EqualFold when
+	// nil. Some take a letter with an accent for the one without.
+	SameName func(a, b string) bool
+	// GroupsHidden keeps the groups from everyone but the service account.
+	GroupsHidden bool
 
 	ln   net.Listener
 	wg   sync.WaitGroup
@@ -82,18 +87,26 @@ func (f *Fake) Close() {
 }
 
 func (f *Fake) person(bindName string) (string, FakePerson, bool) {
+	user, isUPN := strings.CutSuffix(strings.ToLower(bindName), "@"+strings.ToLower(f.Domain))
 	for name, p := range f.People {
-		if strings.EqualFold(bindName, name+"@"+f.Domain) || strings.EqualFold(bindName, f.DN(name)) {
+		if (isUPN && f.same(user, name)) || strings.EqualFold(bindName, f.DN(name)) {
 			return name, p, true
 		}
 	}
 	return "", FakePerson{}, false
 }
 
+func (f *Fake) same(a, b string) bool {
+	if f.SameName != nil {
+		return f.SameName(a, b)
+	}
+	return strings.EqualFold(a, b)
+}
+
 func (f *Fake) serve(c net.Conn) {
 	defer c.Close()
 	r := bufio.NewReader(c)
-	bound := false
+	bound, service := false, false
 	reply := func(id int, op []byte) { c.Write(seq(tagSequence, integer(tagInteger, id), op)) }
 	done := func(tag byte, code int, msg string) []byte {
 		return seq(tag, tlv(tagEnumerated, []byte{byte(code)}), octets(tagOctetString, ""), octets(tagOctetString, msg))
@@ -130,6 +143,7 @@ func (f *Fake) serve(c net.Conn) {
 				reply(id, done(tagBindResponse, codeInvalidCredentials, "80090308: LdapErr: DSID-0C09044E, comment: AcceptSecurityContext error, data "+p.Refusal+", v4563"))
 			case (f.BindDN != "" && name == f.BindDN && password == f.BindPassword) || (isPerson && password == p.Password):
 				bound = true
+				service = !isPerson
 				reply(id, done(tagBindResponse, 0, ""))
 			default:
 				bound = false
@@ -145,17 +159,16 @@ func (f *Fake) serve(c net.Conn) {
 				return
 			}
 			kv, _ := args[6].kids()
-			if args[6].tag == tagAnd {
+			if args[6].tag == tagAnd && (service || !f.GroupsHidden) {
 				for _, g := range f.groupsInChain(kv) {
 					reply(id, seq(tagSearchEntry, octets(tagOctetString, g), seq(tagSequence)))
 				}
 			}
 			if len(kv) == 2 && args[6].tag == tagEqualityMatch {
 				attr, value := kv[0].str(), kv[1].str()
-				// Like Active Directory, names match whatever their case.
 				for name, p := range f.People {
-					if !(strings.EqualFold(attr, "sAMAccountName") && strings.EqualFold(value, name)) &&
-						!(strings.EqualFold(attr, "userPrincipalName") && strings.EqualFold(value, name+"@"+f.Domain)) {
+					if !(strings.EqualFold(attr, "sAMAccountName") && f.same(value, name)) &&
+						!(strings.EqualFold(attr, "userPrincipalName") && f.same(value, name+"@"+f.Domain)) {
 						continue
 					}
 					groups := make([][]byte, len(p.Groups))
@@ -164,6 +177,7 @@ func (f *Fake) serve(c net.Conn) {
 					}
 					reply(id, seq(tagSearchEntry, octets(tagOctetString, f.DN(name)), seq(tagSequence,
 						seq(tagSequence, octets(tagOctetString, "sAMAccountName"), seq(tagSet, octets(tagOctetString, name))),
+						seq(tagSequence, octets(tagOctetString, "userPrincipalName"), seq(tagSet, octets(tagOctetString, name+"@"+f.Domain))),
 						seq(tagSequence, octets(tagOctetString, "memberOf"), seq(tagSet, groups...)),
 						seq(tagSequence, octets(tagOctetString, "displayName"), seq(tagSet, octets(tagOctetString, p.DisplayName))))))
 				}

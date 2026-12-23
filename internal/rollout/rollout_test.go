@@ -141,3 +141,35 @@ func TestListsThatFail(t *testing.T) {
 		t.Errorf("while shop cannot be listed: %v", state)
 	}
 }
+
+// A paused Deployment is not stuck, however long, and neither is one that
+// was just resumed: it has as long as any other to get done.
+func TestPausedRollout(t *testing.T) {
+	at := time.Date(2026, 7, 1, 12, 0, 0, 0, time.UTC)
+	web := protocol.Workload{Kind: "Deployment", Namespace: "shop", Name: "web", Images: []string{"web:1"}, Desired: 2, Updated: 2, Ready: 2}
+	tr := New()
+	state := func(after time.Duration) string {
+		tr.Observe("prod", &protocol.Snapshot{Workloads: []protocol.Workload{web}}, at.Add(after))
+		if r := tr.Recent(nil, 1); len(r) > 0 {
+			return r[0].State
+		}
+		return ""
+	}
+	state(0)
+	web.Images, web.Updated, web.ManualRollout = []string{"web:2"}, 0, true
+	state(time.Minute)
+	if got := state(5 * time.Hour); got != "progressing" {
+		t.Errorf("paused for hours: %s", got)
+	}
+	web.ManualRollout = false
+	if got := state(5*time.Hour + time.Minute); got != "progressing" {
+		t.Errorf("just resumed: %s", got)
+	}
+	if got := state(5*time.Hour + StuckAfter); got != "stuck" {
+		t.Errorf("no further long after it was resumed: %s", got)
+	}
+	web.ManualRollout = true
+	if got := state(6 * time.Hour); got != "progressing" {
+		t.Errorf("paused once stuck: %s", got)
+	}
+}

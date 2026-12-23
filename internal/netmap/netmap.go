@@ -200,7 +200,7 @@ func Build(snap *protocol.Snapshot, ns string, whole bool) *Map {
 	for i := range snap.Pods {
 		p := &snap.Pods[i]
 		b.pods[p.Namespace+"/"+p.Name] = p
-		if p.Owner == "" || !running(*p) {
+		if p.Owner == "" || !running(*p) || p.Terminating {
 			continue
 		}
 		c := b.owned[p.Namespace+"/"+p.Owner]

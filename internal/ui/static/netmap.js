@@ -10,10 +10,17 @@ const COLUMNS = ['nm.colEntry', 'nm.colRoute', 'nm.colService', 'nm.colBackend']
 const KIND_WORD = { EntryPoint: 'nm.kindEntry', IngressClass: 'nm.kindClass', Address: 'nm.kindAddress' };
 const RANK = { bad: 2, warn: 1 };
 
-// What the page keeps across redraws: the box chosen, and the filters.
-const nm = { focus: null, problems: false, system: false };
+// AT_ONCE is about how many boxes are drawn at a time: a big cluster has
+// more than a browser can lay out without halting.
+const AT_ONCE = 1200;
+
+// What the page keeps across redraws: the box chosen, the filters and how
+// many boxes to draw.
+const nm = { focus: null, problems: false, system: false, limit: AT_ONCE };
 // The sections drawn last, whose links follow their size.
 let observers = [];
+// How many boxes come up to the end of the section that a box is in.
+let upTo = new Map();
 
 function worst(problems) {
   let w = '';
@@ -33,28 +40,31 @@ function graph(map) {
   const owner = id => ownerOf.get(id) || id;
   const out = new Map();
   const inn = new Map();
+  const links = new Map(); // by the box they come from
   const add = (m, k, v) => { if (!m.has(k)) m.set(k, new Set()); m.get(k).add(v); };
   for (const l of map.links) {
     const f = owner(l.from);
     const to = owner(l.to);
     if (byId.has(f) && byId.has(to)) {
+      add(links, f, l);
       add(out, f, to);
       add(inn, to, f);
     }
   }
-  return { byId, owner, out, inn };
+  return { byId, owner, out, inn, links };
 }
 
 // along is a box and all it leads from and to, each way on its own: the
-// path through it, not everything that shares an entry point with it.
-function along(g, id) {
+// path through it, not everything that shares an entry point with it. Given
+// within, the path stays among those boxes.
+function along(g, id, within) {
   const seen = new Set([id]);
   for (const next of [g.inn, g.out]) {
     const queue = [id];
     const mine = new Set([id]);
     while (queue.length) {
       for (const y of next.get(queue.pop()) || []) {
-        if (!mine.has(y)) {
+        if (!mine.has(y) && (!within || within.has(y))) {
           mine.add(y);
           seen.add(y);
           queue.push(y);
@@ -103,7 +113,7 @@ function keep(g, ids, test) {
   const out = new Set();
   for (const id of ids) {
     if (!test(g.byId.get(id))) continue;
-    for (const x of along(g, id)) if (ids.has(x)) out.add(x);
+    for (const x of along(g, id, ids)) out.add(x);
   }
   return out;
 }
@@ -149,8 +159,10 @@ export function renderNetMap(map, ui) {
   const words = ui.words();
   const system = ns => /^kube-/.test(ns);
   let hiddenSystem = 0;
-  const parts = [];
+  const found = [];
   const problems = [];
+  let boxes = 0;
+  upTo = new Map();
   for (const [ns, all] of sections(map, g, ui.namespace())) {
     if (!nm.system && system(ns)) {
       hiddenSystem++;
@@ -169,8 +181,11 @@ export function renderNetMap(map, ui) {
       for (const p of b.problems || []) if (b.column < 3 && p.code !== 'missing') problems.push({ b, p });
       for (const r of b.rows || []) for (const p of r.problems || []) problems.push({ b, p, r });
     }
-    parts.push(section(ns, ids, g, map, ui));
+    found.push({ ns, ids, before: boxes });
+    boxes += ids.size;
+    for (const id of ids) if (!upTo.has(id)) upTo.set(id, boxes);
   }
+  const parts = found.filter(x => x.before < nm.limit).map(x => section(x.ns, x.ids, g, ui));
   // Each problem once, though a box may be drawn in two sections.
   const seen = new Set();
   const unique = problems.filter(x => {
@@ -192,7 +207,8 @@ export function renderNetMap(map, ui) {
           : parts.length ? h('span', { class: 'status-ok' }, '✓ ' + t('nm.allFine')) : null),
       h('div', { class: 'nm-hint' }, h('p', null, t('nm.hint')), h('p', null, t('nm.outbound'))),
       unique.length ? problemList(unique, ui) : null),
-    parts.length ? parts : h('div', { class: 'panel' }, h('div', { class: 'empty-note' }, map.boxes.length ? t('noMatch') : t('nm.empty'))),
+    parts.length ? [parts, parts.length < found.length ? h('div', { class: 'more-note' }, t('nm.shown', parts.length, found.length), ' ',
+      h('button', { type: 'button', class: 'btn', onclick: () => { nm.limit += AT_ONCE; ui.redraw(); } }, t('showMore'))) : null] : h('div', { class: 'panel' }, h('div', { class: 'empty-note' }, map.boxes.length ? t('noMatch') : t('nm.empty'))),
   ];
 }
 
@@ -210,7 +226,11 @@ function problemList(items, ui) {
   const show = items.slice(0, 12);
   return h('ul', { class: 'nm-problems' }, show.map(({ b, p, r }) => h('li', null,
     h('span', { class: 'status-' + p.severity }, p.severity === 'bad' ? '✗ ' : '⚠ '),
-    h('button', { type: 'button', class: 'link-button', onclick: () => focusOn(b.id, true) },
+    h('button', { type: 'button', class: 'link-button', onclick: () => {
+      // One further down than what is drawn has its section drawn first.
+      if (upTo.get(b.id) > nm.limit) { nm.limit = upTo.get(b.id); ui.redraw(); }
+      focusOn(b.id, true);
+    } },
       (b.namespace ? b.namespace + ' / ' : '') + kindText(t, b.kind) + ' ' + b.name),
     r ? h('span', { class: 'mono muted' }, ' ' + r.text) : null,
     h('span', null, ' — ' + problemText(t, p)))),
@@ -229,9 +249,24 @@ function focusOn(id, scroll) {
   }
 }
 
-function section(ns, ids, g, map, ui) {
+// drawSoon draws the links of all the sections that changed at once: first
+// every place is read, then every link written. One after the other, each
+// link would have the browser lay out the whole page again.
+let waiting = [];
+function drawSoon(measure) {
+  if (!waiting.length) {
+    requestAnimationFrame(() => {
+      const all = waiting;
+      waiting = [];
+      for (const write of all.map(m => m())) write();
+    });
+  }
+  waiting.push(measure);
+}
+
+function section(ns, ids, g, ui) {
   const { h, t } = ui;
-  const links = map.links.filter(l => ids.has(g.owner(l.from)) && ids.has(g.owner(l.to)));
+  const links = [...ids].flatMap(id => [...g.links.get(id) || []]).filter(l => ids.has(g.owner(l.to)));
   const cols = order(g, ids, links);
   const els = new Map();
   const grid = h('div', { class: 'nm-grid' },
@@ -251,9 +286,11 @@ function section(ns, ids, g, map, ui) {
   });
   svg.append(...paths.map(x => x.p));
 
-  const draw = () => {
+  // measure reads where everything is, and gives what then draws it.
+  const measure = () => {
+    if (!grid.isConnected) return () => {};
     const at = grid.getBoundingClientRect();
-    svg.setAttribute('viewBox', '0 0 ' + at.width + ' ' + at.height);
+    const lines = [];
     for (const { l, p } of paths) {
       const a = els.get(l.from) || els.get(g.owner(l.from));
       const b = els.get(l.to) || els.get(g.owner(l.to));
@@ -265,8 +302,12 @@ function section(ns, ids, g, map, ui) {
       const x1 = ab.right - at.left;
       const x2 = bb.left - at.left;
       const dx = Math.max(24, (x2 - x1) / 2);
-      p.setAttribute('d', `M${x1} ${ay} C${x1 + dx} ${ay} ${x2 - dx} ${by} ${x2} ${by}`);
+      lines.push([p, `M${x1} ${ay} C${x1 + dx} ${ay} ${x2 - dx} ${by} ${x2} ${by}`]);
     }
+    return () => {
+      svg.setAttribute('viewBox', '0 0 ' + at.width + ' ' + at.height);
+      for (const [p, d] of lines) p.setAttribute('d', d);
+    };
   };
   grid._light = id => {
     const on = id && ids.has(id) ? along(g, id) : null;
@@ -285,7 +326,7 @@ function section(ns, ids, g, map, ui) {
   grid.addEventListener('mouseleave', () => grid._light(nm.focus));
   const ro = new ResizeObserver(() => {
     if (!grid.isConnected) ro.disconnect();
-    else draw();
+    else drawSoon(measure);
   });
   ro.observe(grid);
   observers.push(ro);

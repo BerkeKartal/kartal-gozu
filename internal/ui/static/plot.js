@@ -65,12 +65,17 @@ const TIME_STEPS = [1, 5, 10, 15, 30].map(s => s * 1000)
 function timeTicks(t0, t1, n) {
   const want = (t1 - t0) / Math.max(1, n);
   const step = TIME_STEPS.find(s => s >= want) || TIME_STEPS[TIME_STEPS.length - 1];
-  // Ticks fall on round local times.
-  const off = new Date(t0).getTimezoneOffset() * 60000;
-  const first = Math.ceil((t0 - off) / step) * step + off;
+  // Ticks fall on round local times, by the offset each of them has: the
+  // clocks may change within the range. By the hour or less, a change of an
+  // hour makes no difference.
+  const off = t => new Date(t).getTimezoneOffset() * 60000;
+  const from = off(t0);
   const out = [];
-  for (let t = first; t <= t1; t += step) out.push(t);
-  return out;
+  for (let at = Math.ceil((t0 - from) / step) * step; ; at += step) {
+    const t = at + (step > 3600000 ? off(at + off(at + from)) : from);
+    if (t > t1) return out;
+    if (t >= t0) out.push(t);
+  }
 }
 
 export function timeLabel(t, span) {

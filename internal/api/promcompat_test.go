@@ -112,6 +112,24 @@ func TestPrometheusAPI(t *testing.T) {
 	if rec := do(s, "GET", series, adminTok, ""); rec.Code != 200 || !strings.Contains(rec.Body.String(), "team-a") || !strings.Contains(rec.Body.String(), "team-b") {
 		t.Errorf("series: %d %s", rec.Code, rec.Body)
 	}
+	// Grafana asks for so many, and for the type of one metric.
+	for path, want := range map[string]string{
+		"label/namespace/values?limit=1":             `"data":["team-a"],"status":"success","warnings":[`,
+		"label/namespace/values?limit=2":             `"data":["team-a","team-b"],"status":"success"}`,
+		"label/namespace/values?limit=0":             `"data":["team-a","team-b"],"status":"success"}`,
+		"labels?limit=1":                             `"data":["__name__"],"status"`,
+		"series?limit=1&match[]=http_requests_total": `}],"status":"success","warnings":[`,
+		"metadata?metric=http_requests_total":        `"data":{"http_requests_total":[`,
+		"metadata?metric=other":                      `"data":{}`,
+		"metadata?limit=0":                           `"data":{}`,
+		"metadata?limit=1":                           `"data":{"http_requests_total":[`,
+		"labels?limit=x":                             `"errorType":"bad_data"`,
+		"metadata?limit=-1":                          `"errorType":"bad_data"`,
+	} {
+		if rec := do(s, "GET", "/prometheus/api/v1/"+path, adminTok, ""); !strings.Contains(rec.Body.String(), want) {
+			t.Errorf("%s: %d %s", path, rec.Code, rec.Body)
+		}
+	}
 }
 
 // seconds writes a time as Prometheus's API takes it.

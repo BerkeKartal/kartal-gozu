@@ -210,6 +210,30 @@ func (s *Server) promRange(w http.ResponseWriter, r *http.Request) (int64, int64
 	return start, end, true
 }
 
+// promLimit reads how many results are asked for; def without a word on it.
+func promLimit(w http.ResponseWriter, r *http.Request, def int) (int, bool) {
+	v := r.FormValue("limit")
+	if v == "" {
+		return def, true
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n < 0 {
+		promFail(w, http.StatusBadRequest, "bad_data", fmt.Errorf("invalid limit %q", v))
+		return 0, false
+	}
+	return n, true
+}
+
+// promList answers with at most limit of the results, all of them for 0,
+// and says so when there were more.
+func promList[T any](w http.ResponseWriter, all []T, limit int) {
+	if limit > 0 && len(all) > limit {
+		promOK(w, all[:limit], []string{"results truncated due to limit"})
+		return
+	}
+	promOK(w, all, nil)
+}
+
 // promStrings gathers the names a list function finds for each selector.
 func (s *Server) promStrings(w http.ResponseWriter, r *http.Request, list func(db *tsdb.DB, from, to int64, sel tsdb.Selector) ([]string, error)) {
 	c := s.collector(w)
@@ -221,6 +245,10 @@ func (s *Server) promStrings(w http.ResponseWriter, r *http.Request, list func(d
 		return
 	}
 	sels, ok := promSelectors(w, r)
+	if !ok {
+		return
+	}
+	limit, ok := promLimit(w, r, 0)
 	if !ok {
 		return
 	}
@@ -240,7 +268,7 @@ func (s *Server) promStrings(w http.ResponseWriter, r *http.Request, list func(d
 		out = append(out, n)
 	}
 	sort.Strings(out)
-	promOK(w, out, nil)
+	promList(w, out, limit)
 }
 
 func (s *Server) promLabels(w http.ResponseWriter, r *http.Request) {
@@ -270,6 +298,10 @@ func (s *Server) promSeries(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	limit, ok := promLimit(w, r, 0)
+	if !ok {
+		return
+	}
 	out := []map[string]string{}
 	seen := map[string]bool{}
 	for _, sel := range sels {
@@ -287,7 +319,7 @@ func (s *Server) promSeries(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	promOK(w, out, nil)
+	promList(w, out, limit)
 }
 
 func (s *Server) promMetadata(w http.ResponseWriter, r *http.Request) {
@@ -295,6 +327,11 @@ func (s *Server) promMetadata(w http.ResponseWriter, r *http.Request) {
 	if c == nil {
 		return
 	}
+	limit, ok := promLimit(w, r, -1)
+	if !ok {
+		return
+	}
+	only := r.FormValue("metric")
 	now := s.now().UnixMilli()
 	metrics, err := c.DB().Metrics(now-24*time.Hour.Milliseconds(), now, tsdb.Selector{Keep: sees(userOf(r))})
 	if err != nil {
@@ -303,6 +340,12 @@ func (s *Server) promMetadata(w http.ResponseWriter, r *http.Request) {
 	}
 	out := map[string][]map[string]string{}
 	for _, m := range metrics {
+		if only != "" && m.Name != only {
+			continue
+		}
+		if limit >= 0 && len(out) >= limit {
+			break
+		}
 		out[m.Name] = []map[string]string{{"type": m.Type, "help": "", "unit": ""}}
 	}
 	promOK(w, out, nil)

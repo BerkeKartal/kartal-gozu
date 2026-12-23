@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -229,7 +230,7 @@ func TestNestedGroups(t *testing.T) {
 		cfg.NestedGroups = true
 		cfg.UserBase = "OU=People,DC=example,DC=org"
 		e, err = cfg.Authenticate(context.Background(), "ali", "pass")
-		if err != nil || len(e.Groups) != 3 || e.Groups[0] != teamA || !hasDN(e.Groups, platform) || !hasDN(e.Groups, admins) {
+		if err != nil || len(e.Groups) != 3 || e.Groups[0] != teamA || !slices.Contains(e.Groups, platform) || !slices.Contains(e.Groups, admins) {
 			t.Fatalf("service account %v: %+v %v", sa, e, err)
 		}
 		rules, _ := ParseRules("K8s-Admins => admin")
@@ -252,5 +253,89 @@ func TestGroupBase(t *testing.T) {
 	}
 	if got := (Config{UserBase: "DC=a", GroupBase: "OU=G,DC=a"}).groupBase(); got != "OU=G,DC=a" {
 		t.Errorf("a given base wins: %q", got)
+	}
+}
+
+// Directories take a wide "ａ" for an a, and some an "á" too. Signing in with
+// them would be a spelling the limits on guessing do not count with the others, and each of
+// the many would give a guesser tries of its own.
+func TestOtherLettersAreAnotherName(t *testing.T) {
+	plain := strings.NewReplacer("á", "a", "ａ", "a", "ş", "s", "Ş", "S")
+	for _, sa := range []bool{false, true} {
+		f, cfg := fakeDirectory(t, sa)
+		f.SameName = func(a, b string) bool { return strings.EqualFold(plain.Replace(a), plain.Replace(b)) }
+		f.People["şükrü"] = FakePerson{Password: "pw", Groups: []string{admins}}
+		for _, name := range []string{"áyse", "ａyse", "ayşe", "áyse@example.org", "sükrü"} {
+			password := "s3cret"
+			if name == "sükrü" {
+				password = "pw"
+			}
+			if e, err := cfg.Authenticate(context.Background(), name, password); err != ErrInvalidCredentials {
+				t.Errorf("service account %v, %q: %+v %v", sa, name, e, err)
+			}
+		}
+		for name, password := range map[string]string{"AYSE": "s3cret", "şükrü": "pw", "ŞÜKRÜ": "pw", "ALİ": "pass", "ayse@example.org": "s3cret"} {
+			if name == "ALİ" {
+				f.SameName = func(a, b string) bool { return auth.FoldName(a) == auth.FoldName(b) }
+			}
+			if _, err := cfg.Authenticate(context.Background(), name, password); err != nil {
+				t.Errorf("service account %v, %q: %v", sa, name, err)
+			}
+		}
+	}
+	// By user principal name, where that is what is looked up.
+	f, cfg := fakeDirectory(t, true)
+	f.SameName = func(a, b string) bool { return strings.EqualFold(plain.Replace(a), plain.Replace(b)) }
+	if e, err := cfg.Authenticate(context.Background(), "ayse@example.org", "s3cret"); err != nil || e.Name != "ayse" {
+		t.Errorf("by principal name: %+v %v", e, err)
+	}
+	if _, err := cfg.Authenticate(context.Background(), "áyse@example.org", "s3cret"); err != ErrInvalidCredentials {
+		t.Errorf("by another principal name: %v", err)
+	}
+}
+
+// A person may not be allowed to read the groups that the service account
+// can.
+func TestNestedGroupsOnlyTheServiceAccountReads(t *testing.T) {
+	platform := "CN=Platform,OU=Groups,DC=example,DC=org"
+	f, cfg := fakeDirectory(t, true)
+	f.Nested, f.GroupsHidden, cfg.NestedGroups = map[string][]string{teamA: {platform}}, true, true
+	e, err := cfg.Authenticate(context.Background(), "ali", "pass")
+	if err != nil || len(e.Groups) != 2 {
+		t.Errorf("%+v %v", e, err)
+	}
+}
+
+// Active Directory writes a comma in a name as \, and OpenLDAP as \2C.
+func TestSpellingsOfADN(t *testing.T) {
+	for _, same := range [][2]string{
+		{`CN=Team\, A,OU=Groups,DC=x`, `cn=Team\2C A,ou=groups,dc=x`},
+		{`CN=Team\2c A, OU=Groups , DC=x`, `CN=Team\, A,OU=Groups,DC=x`},
+		{`CN=\C3\9Cretim,DC=x`, `cn=Üretim,dc=x`},
+		{`CN=a\=b,DC=x`, `CN=a=b,DC=x`},
+		{`CN=R\+D \"x\" \<y\>,DC=x`, `cn=R\2BD \22x\22 \3Cy\3E,dc=x`},
+		{`CN=a\\b,DC=x`, `CN=a\5Cb,DC=x`},
+		{`CN=end\ ,DC=x`, `CN=end\20,DC=x`},
+	} {
+		if !MatchGroup(same[0], same[1]) || !MatchGroup(same[1], same[0]) {
+			t.Errorf("%s is not %s", same[0], same[1])
+		}
+	}
+	for _, other := range [][2]string{
+		{`CN=a\,OU=b,DC=x`, `CN=a,OU=b,DC=x`},
+		{`CN=a\+OU=b,DC=x`, `CN=a+OU=b,DC=x`},
+		{`CN=a\\,DC=x`, `CN=a\,DC=x`},
+		{`CN=end\ ,DC=x`, `CN=end,DC=x`},
+	} {
+		if MatchGroup(other[0], other[1]) || MatchGroup(other[1], other[0]) {
+			t.Errorf("%s is taken for %s", other[0], other[1])
+		}
+	}
+}
+
+func TestNoSuchUserBase(t *testing.T) {
+	err := searchError(&resultError{code: 32}, "OU=Peple,DC=example,DC=org")
+	if err == nil || !strings.Contains(err.Error(), "OU=Peple,DC=example,DC=org") {
+		t.Errorf("which base is not there: %v", err)
 	}
 }

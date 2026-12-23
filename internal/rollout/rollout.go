@@ -39,7 +39,7 @@ type Rollout struct {
 	State    string     `json:"state"`
 	Finished *time.Time `json:"finished,omitempty"`
 	// Ready and Desired are the workload's replicas the last time it was
-	// seen; Manual says its pods are replaced only as someone deletes them.
+	// seen; Manual says its new pods wait for someone (see protocol.Workload).
 	Ready   int32 `json:"ready"`
 	Desired int32 `json:"desired"`
 	Manual  bool  `json:"manual,omitempty"`
@@ -47,6 +47,10 @@ type Rollout struct {
 	Problems []string `json:"problems,omitempty"`
 	// WasStuck says it was stuck before it finished.
 	WasStuck bool `json:"wasStuck,omitempty"`
+
+	// waited is when its pods last waited for someone, or when it started:
+	// how long it has had to get done counts from then.
+	waited time.Time
 }
 
 // Done reports whether nothing more will happen to the rollout.
@@ -92,7 +96,11 @@ func (t *Tracker) Observe(cluster string, snap *protocol.Snapshot, now time.Time
 	for _, p := range snap.Pods {
 		if p.Owner != "" && p.Troubled() && p.Reason != "" {
 			key := p.Namespace + "/" + p.Owner
-			if r := strings.TrimPrefix(p.Reason, "Init:"); !contains(problems[key], r) {
+			r := p.Reason
+			if !strings.Contains(r, "/") { // "Init:1/2": one of two init containers is done
+				r = strings.TrimPrefix(r, "Init:")
+			}
+			if !contains(problems[key], r) {
 				problems[key] = append(problems[key], r)
 			}
 		}
@@ -149,12 +157,15 @@ func (t *Tracker) Observe(cluster string, snap *protocol.Snapshot, now time.Time
 		if a := cur.active; a != nil && !a.Done() {
 			a.Ready, a.Desired, a.Manual = w.Ready, w.Desired, w.ManualRollout
 			a.Problems = problems[w.Namespace+"/"+w.Kind+"/"+w.Name]
+			if w.ManualRollout || a.waited.IsZero() {
+				a.waited, a.State = now, "progressing"
+			}
 			switch {
 			case w.RolledOut():
 				done := now.UTC()
 				a.State, a.Finished = "done", &done
-			case now.Sub(a.Started) >= StuckAfter && !w.ManualRollout:
-				// One whose pods wait to be deleted by hand is not stuck.
+			case now.Sub(a.waited) >= StuckAfter:
+				// Time spent waiting for someone does not count.
 				a.State, a.WasStuck = "stuck", true
 			}
 		}

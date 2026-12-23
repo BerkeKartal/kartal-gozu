@@ -82,3 +82,25 @@ func TestToolCutKeepsWhatFollowsABadByte(t *testing.T) {
 		t.Errorf("ends with %q", last)
 	}
 }
+
+// An object that is not there is not found; what else fails on the cluster
+// is a failure beyond the server.
+func TestStatusOfAFailedCommand(t *testing.T) {
+	st, s := newMCPServer(t)
+	for text, want := range map[string]int{
+		`kubernetes api 404 NotFound: pods "gone" not found`: 404,
+		`kubernetes api 403 Forbidden: pods is forbidden`:    502,
+		`dial tcp 10.0.0.1:443: connection refused`:          502,
+	} {
+		go func() {
+			cmds, _ := st.TakeCommands(context.Background(), "demo", 5*time.Second)
+			for _, cmd := range cmds {
+				st.Deliver("demo", protocol.Result{CommandID: cmd.ID, Error: text})
+			}
+		}()
+		rec := do(s, "GET", "/api/v1/clusters/demo/resources/core/v1/pods/gone?namespace=shop", adminTok, "")
+		if rec.Code != want || !strings.Contains(rec.Body.String(), text[:14]) {
+			t.Errorf("%s: %d %s", text, rec.Code, rec.Body)
+		}
+	}
+}

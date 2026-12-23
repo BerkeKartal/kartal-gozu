@@ -406,7 +406,7 @@ func replicatedWorkload(kind string, r kube.Replicated) protocol.Workload {
 		InitImages:         initImages(r.Spec.Template),
 		Generation:         r.Metadata.Generation,
 		ObservedGeneration: r.Status.ObservedGeneration,
-		ManualRollout:      r.Spec.UpdateStrategy.Manual(),
+		ManualRollout:      r.Spec.Paused || r.Spec.UpdateStrategy.Manual(),
 		CreatedAt:          r.Metadata.CreationTimestamp,
 		NodeSelector:       r.Spec.Template.Spec.NodeSelector,
 		NodeAffinity:       affinityKeys(r.Spec.Template),
@@ -575,7 +575,6 @@ func toPod(p kube.Pod) protocol.Pod {
 		Reason:    p.Status.Reason,
 		Node:      p.Spec.NodeName,
 		IP:        p.Status.PodIP,
-		Total:     len(p.Spec.Containers),
 		Owner:     ownerOf(p.Metadata),
 	}
 	out.Requests, out.Limits = podResources(p)
@@ -583,9 +582,17 @@ func toPod(p kube.Pod) protocol.Pod {
 	if p.Status.StartTime != nil {
 		out.StartedAt = *p.Status.StartTime
 	}
+	sidecars := map[string]bool{}
+	for _, c := range p.Spec.InitContainers {
+		if c.RestartPolicy == "Always" {
+			sidecars[c.Name] = true
+			out.Containers = append(out.Containers, c.Name)
+		}
+	}
 	for _, c := range p.Spec.Containers {
 		out.Containers = append(out.Containers, c.Name)
 	}
+	out.Total = len(out.Containers)
 	for _, c := range append(append([]kube.Container(nil), p.Spec.InitContainers...), p.Spec.Containers...) {
 		if c.Image != "" && !slices.Contains(out.Images, c.Image) {
 			out.Images = append(out.Images, c.Image)
@@ -596,25 +603,93 @@ func toPod(p kube.Pod) protocol.Pod {
 			out.ImageIDs = append(out.ImageIDs, cs.ImageID)
 		}
 	}
-	for _, cs := range p.Status.InitContainerStatuses {
-		if r := stateReason(cs.State); r != "" && r != "Completed" && out.Reason == "" {
-			out.Reason = "Init:" + r
+	setPodState(&out, p, sidecars, time.Now())
+	return out
+}
+
+// deleteLate is how long after it should be gone a pod is stuck: its node
+// does not answer, or a finalizer holds it.
+const deleteLate = 5 * time.Minute
+
+// setPodState says how a pod is doing, by the rules of kubectl get pods:
+// the containers ready, the restarts and the reason it is not well.
+func setPodState(out *protocol.Pod, p kube.Pod, sidecars map[string]bool, now time.Time) {
+	initialized := false
+	for _, c := range p.Status.Conditions {
+		if c.Type == "PodScheduled" && c.Reason == "SchedulingGated" && out.Reason == "" {
+			out.Reason = c.Reason
+		}
+		initialized = initialized || c.Type == "Initialized" && c.Status == "True"
+	}
+
+	// The first init container that is not done says what the pod waits
+	// for. A sidecar is done with that once it has started.
+	initReason, initRestarts := "", int32(0)
+	for i, cs := range p.Status.InitContainerStatuses {
+		initRestarts += cs.RestartCount
+		if sidecars[cs.Name] {
+			out.Restarts += cs.RestartCount
+			noteTermination(out, cs)
+			if cs.Ready {
+				out.Ready++
+			}
+		}
+		if t := cs.State.Terminated; initReason != "" || t != nil && t.ExitCode == 0 || sidecars[cs.Name] && cs.Started {
+			continue
+		}
+		initReason = stateReason(cs.State)
+		if quiet[initReason] {
+			initReason = fmt.Sprintf("%d/%d", i, len(p.Spec.InitContainers))
 		}
 	}
+	if initReason == "" {
+		initialized = true
+	}
+	if !initialized {
+		// Until then every restart is one of an init container.
+		out.Restarts = initRestarts
+	}
+
+	reason, running := "", false
 	for _, cs := range p.Status.ContainerStatuses {
-		if t := cs.LastState.Terminated; t != nil && t.Reason != "" &&
-			(out.LastTerminatedAt == nil || (t.FinishedAt != nil && t.FinishedAt.After(*out.LastTerminatedAt))) {
-			out.LastTermination, out.LastTerminatedAt = t.Reason, t.FinishedAt
-		}
+		noteTermination(out, cs)
 		if cs.Ready {
 			out.Ready++
 		}
 		out.Restarts += cs.RestartCount
-		if r := stateReason(cs.State); r != "" && (out.Reason == "" || (quiet[out.Reason] && !quiet[r])) && p.Status.Phase != "Succeeded" {
-			out.Reason = r
+		running = running || cs.State.Running != nil
+		if r := stateReason(cs.State); reason == "" || quiet[reason] && !quiet[r] {
+			reason = r
 		}
 	}
-	return out
+	if reason == "Completed" && running {
+		// One container did its work, the pod did not: it is not ready.
+		reason = ""
+	}
+	// What is wrong with a container matters more than with a sidecar,
+	// which is stopped when the pod is done.
+	if initReason != "" && (!initialized || quiet[reason] && p.Status.Phase != "Failed") {
+		reason = "Init:" + initReason
+	}
+	if out.Reason == "" && p.Status.Phase != "Succeeded" {
+		out.Reason = reason
+	}
+
+	// Containers that stop as the pod is deleted are no trouble.
+	if at := p.Metadata.DeletionTimestamp; at != nil && p.Status.Phase != "Succeeded" && p.Status.Phase != "Failed" {
+		out.Terminating, out.Reason = true, ""
+		if now.Sub(*at) > deleteLate {
+			out.Reason = "Terminating"
+		}
+	}
+}
+
+// noteTermination keeps why a container of the pod stopped last.
+func noteTermination(out *protocol.Pod, cs kube.ContainerStatus) {
+	if t := cs.LastState.Terminated; t != nil && t.Reason != "" &&
+		(out.LastTerminatedAt == nil || (t.FinishedAt != nil && t.FinishedAt.After(*out.LastTerminatedAt))) {
+		out.LastTermination, out.LastTerminatedAt = t.Reason, t.FinishedAt
+	}
 }
 
 func toService(s kube.Service) protocol.Service {
@@ -729,6 +804,7 @@ func toJob(j kube.Job) protocol.Job {
 		Active:      j.Status.Active,
 		StartedAt:   j.Status.StartTime,
 		CompletedAt: j.Status.CompletionTime,
+		Suspended:   j.Spec.Suspend != nil && *j.Spec.Suspend,
 	}
 	for _, c := range j.Status.Conditions {
 		if (c.Type == "Complete" || c.Type == "Failed") && c.Status == "True" {

@@ -8,7 +8,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode"
 
 	"github.com/BerkeKartal/kartal-gozu/internal/auth"
 )
@@ -272,11 +271,10 @@ func (t *throttle) succeeded(name string) {
 
 // accountKey is the account a sign-in is for, however its name was written,
 // so that the limits count every spelling together: "EXAMPLE\Ayse" and
-// "ayse@example.org" are both "ayse".
+// "ayse@example.org" are both "ayse". What a directory takes for the same
+// name beyond that, it is not signed in with (ldap.Config.Authenticate).
 func accountKey(name string) string {
-	// By upper case first: accounts are found by strings.EqualFold, for
-	// which the long s of "adminſ" is an s too.
-	name = strings.Map(func(r rune) rune { return unicode.ToLower(unicode.ToUpper(r)) }, strings.TrimSpace(name))
+	name = auth.FoldName(name)
 	if i := strings.LastIndex(name, `\`); i >= 0 {
 		name = name[i+1:]
 	}

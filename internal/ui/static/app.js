@@ -184,7 +184,7 @@ const STRINGS = {
     'nm.noTraefik': 'No Traefik was found whose arguments name its entry points (or it is in a namespace you do not see), so the routes are not checked against them.',
     'nm.broken': '{0} broken', 'nm.toLook': '{0} to look at', 'nm.allFine': 'Every route reaches a ready pod',
     'nm.empty': 'Nothing to draw: there are no routes or Services here.', 'nm.counts': 'routes: {0} · Services: {1}',
-    'nm.more': '…and {0} more', 'nm.default': '(default)', 'nm.dbGuess': 'A database, by its port', 'nm.middleware': 'Middleware',
+    'nm.shown': 'The first {0} of {1} namespaces are drawn.', 'nm.more': '…and {0} more', 'nm.default': '(default)', 'nm.dbGuess': 'A database, by its port', 'nm.middleware': 'Middleware',
     'nm.defaultBackend': 'default backend', 'nm.defaultBackendHelp': 'The Ingress’s default backend: it takes what no rule does.',
     'nmf.address': 'port {0}', 'nmf.addressUnknown': 'port not known', 'nmf.allEntryPoints': 'all entry points',
     'nmf.traefik': 'Traefik {0}', 'nmf.hostPort': 'hostPort {0} on {1}', 'nmf.hostNetwork': 'port {0} of {1} itself (hostNetwork)', 'nmf.viaLoadBalancer': 'LoadBalancer {0}: {1}',
@@ -219,6 +219,7 @@ const STRINGS = {
     'ro.done': 'out in {0}', 'ro.wasStuck': 'was stuck', 'ro.progressing': '{0} · {1} of {2} ready', 'ro.stuck': 'stuck for {0} · {1} of {2} ready',
     'ro.replaced': 'replaced by a newer version', 'ro.deleted': 'workload deleted',
     'ro.manual': 'OnDelete or partitioned: new pods come as old ones are deleted by hand',
+    'ro.paused': 'Paused: new pods come once someone resumes it',
     roNone: 'No rollouts seen yet. The server follows each new version from the snapshot that shows it; the first one after a start is only the baseline.',
     'ro.col.started': 'Started', 'ro.col.namespace': 'Namespace', 'ro.col.workload': 'Workload', 'ro.col.version': 'Version',
     'ro.col.state': 'Rollout', 'ro.col.by': 'By', 'ro.template': 'new pods', 'ro.new': 'new:',
@@ -1402,7 +1403,7 @@ const STRINGS = {
     'nm.noTraefik': 'Argümanlarında giriş noktaları yazan bir Traefik bulunamadı (ya da görmediğiniz bir namespace’te); yönlendirmeler giriş noktalarına göre denetlenmiyor.',
     'nm.broken': '{0} kopuk', 'nm.toLook': '{0} bakılacak', 'nm.allFine': 'Her yönlendirme hazır bir pod’a ulaşıyor',
     'nm.empty': 'Çizilecek bir şey yok: burada yönlendirme ya da servis yok.', 'nm.counts': '{0} yönlendirme · {1} servis',
-    'nm.more': '…ve {0} tane daha', 'nm.default': '(varsayılan)', 'nm.dbGuess': 'Veritabanı, portundan tahmin', 'nm.middleware': 'Middleware',
+    'nm.shown': '{1} ad alanından ilk {0} tanesi çizildi.', 'nm.more': '…ve {0} tane daha', 'nm.default': '(varsayılan)', 'nm.dbGuess': 'Veritabanı, portundan tahmin', 'nm.middleware': 'Middleware',
     'nm.defaultBackend': 'varsayılan backend', 'nm.defaultBackendHelp': 'Ingress’in varsayılan backend’i: hiçbir kuralın almadığını alır.',
     'nmf.address': 'port {0}', 'nmf.addressUnknown': 'portu bilinmiyor', 'nmf.allEntryPoints': 'tüm giriş noktaları',
     'nmf.traefik': 'Traefik {0}', 'nmf.hostPort': '{1} üzerinde hostPort {0}', 'nmf.hostNetwork': '{1} node’unun kendi {0} portu (hostNetwork)', 'nmf.viaLoadBalancer': 'LoadBalancer {0}: {1}',
@@ -1437,6 +1438,7 @@ const STRINGS = {
     'ro.done': '{0} içinde çıktı', 'ro.wasStuck': 'takılmıştı', 'ro.progressing': '{0} · {1}/{2} hazır', 'ro.stuck': '{0} süredir takılı · {1}/{2} hazır',
     'ro.replaced': 'yerine daha yeni sürüm geldi', 'ro.deleted': 'iş yükü silindi',
     'ro.manual': 'OnDelete ya da partition: yeni pod’lar eskiler elle silindikçe gelir',
+    'ro.paused': 'Duraklatılmış: yeni pod’lar biri devam ettirince gelir',
     roNone: 'Henüz dağıtım görülmedi. Sunucu her yeni sürümü onu gösteren ilk snapshot’tan izler; açılıştan sonraki ilk snapshot yalnızca başlangıçtır.',
     'ro.col.started': 'Başladı', 'ro.col.namespace': 'Namespace', 'ro.col.workload': 'İş yükü', 'ro.col.version': 'Sürüm',
     'ro.col.state': 'Dağıtım', 'ro.col.by': 'Yapan', 'ro.template': 'yeni pod’lar', 'ro.new': 'yeni:',
@@ -2749,7 +2751,7 @@ function quantity(q, milli) {
 }
 
 function podHealthy(p) {
-  return p.phase === 'Succeeded' || (p.phase === 'Running' && p.ready === p.total && !p.reason);
+  return p.phase === 'Succeeded' || (p.terminating ? !p.reason : p.phase === 'Running' && p.ready === p.total && !p.reason);
 }
 // podReplaced: the pod stopped for good and its controller already runs
 // another in its place, like an evicted pod of a Deployment. It is only
@@ -2760,10 +2762,11 @@ function podReplaced(p) {
 }
 function podStatus(p) {
   if (podReplaced(p)) return h('span', { class: 'state idle', title: t('replacedHint') }, podState(p) + ' · ' + t('replaced'));
-  return pill(podState(p), podHealthy(p) ? 'ok' : 'bad');
+  return pill(podState(p), !podHealthy(p) ? 'bad' : p.terminating ? 'warn' : 'ok');
 }
 function podState(p) {
   if (p.reason) return p.reason;
+  if (p.terminating) return 'Terminating';
   if (p.phase === 'Running' && p.ready < p.total) return t('notReady');
   return p.phase || '—';
 }
@@ -3514,6 +3517,7 @@ function startApp() {
   els.chooser = null;
   listKey = null;
   els.top = h('header', { class: 'top' });
+  topAt = '';
   els.spaceLabel = h('div', { class: 'space-label' });
   els.nsPicker = h('div', { class: 'ns-picker' });
   els.pinned = h('div');
@@ -3649,9 +3653,14 @@ function topSignature() {
     (state.clusters || []).map(c => [c.name, c.status, c.counts, c.alerts])]);
 }
 
+let topAt = '';
 function renderTop() {
   if (!els.top) return;
   topSig = topSignature();
+  // The spaces and the clusters scroll where they do not fit. A redraw, as
+  // when a count changes, leaves them where they are.
+  const boxes = () => [...els.top.querySelectorAll('.space-switch, .clusters')];
+  const at = boxes().map(b => b.scrollLeft);
   fill(els.top,
     h('button', { type: 'button', class: 'icon-btn menu-btn', title: t('menu'), onclick: () => els.shell.classList.toggle('side-open') }, '☰'),
     // Named for whoever cannot see it, also where the name is hidden for room.
@@ -3679,6 +3688,21 @@ function renderTop() {
     h('button', { type: 'button', class: 'icon-btn', title: t('themeTitle', themeName(themeChoice()), themeName(nextTheme())), onclick: toggleTheme },
       theme() === 'dark' ? '☀' : '☾'),
     getToken() ? h('button', { type: 'button', class: 'icon-btn', title: t('logout'), onclick: logout }, '↪') : null);
+  boxes().forEach((b, i) => { b.scrollLeft = at[i] || 0; });
+  // The space and the cluster one is in show, once one gets there.
+  const here = spaceOf(state.view) + ' ' + state.cluster + ' ' + (state.clusters || []).length + ' ' + spaces().length;
+  if (here !== topAt && els.top.isConnected) {
+    topAt = here;
+    boxes().forEach(b => slideTo(b, b.querySelector('.active')));
+  }
+}
+
+// slideTo scrolls a box sideways, no further than for el to show.
+function slideTo(box, el) {
+  if (!el) return;
+  const b = box.getBoundingClientRect(), e = el.getBoundingClientRect();
+  if (e.left < b.left) box.scrollLeft -= b.left - e.left;
+  else if (e.right > b.right) box.scrollLeft += Math.min(e.right - b.right, e.left - b.left);
 }
 
 // spaces are the spaces the user may open: the clusters' two, unless the
@@ -4558,9 +4582,16 @@ function capacityCell(usage, requests, allocatable, fmt) {
 function jobStatus(j) {
   if (j.condition === 'Failed') return pill('Failed', 'bad');
   if (j.condition === 'Complete' || (j.succeeded >= (j.completions || 1) && !j.active)) return pill('Complete', 'ok');
+  if (j.suspended) return pill(t('f.suspend'), 'warn');
   if (j.failed > 0) return pill('Retrying', 'warn');
   if (j.active > 0) return pill('Running', 'ok');
   return pill('Pending', 'warn');
+}
+// moreRows is the note under a list of which only the first rows are drawn:
+// a browser halts over thousands of them.
+function moreRows(shown, rows) {
+  return rows.length > shown.length ? h('div', { class: 'more-note' }, t('showing', shown.length, rows.length), ' ',
+    button(t('showMore'), () => { state.limit += 1000; renderContent(); })) : null;
 }
 function countCell(total, bad) {
   return bad ? [String(total || 0), ' ', h('span', { class: 'badge bad' }, bad)] : String(total || 0);
@@ -4986,8 +5017,7 @@ function renderTable(view, items, { filtered = true, sortable = true, omit = [] 
           columns.map(([, cell]) => h('td', null, cell(it))),
           spec.actions ? h('td', { class: 'actions-cell' }, h('div', { class: 'actions' }, spec.actions(it))) : null);
       }))),
-    rows.length > shown.length ? h('div', { class: 'more-note' }, t('showing', shown.length, rows.length), ' ',
-      button(t('showMore'), () => { state.limit += 1000; renderContent(); })) : null,
+    moreRows(shown, rows),
   ];
 }
 
@@ -5156,8 +5186,7 @@ function renderResources({ type, items }) {
         h('td', null, age(it.createdAt)),
         h('td', { class: 'actions-cell' }, h('div', { class: 'actions' },
           button(t('details'), () => openDetail({ gvr, ns: it.namespace || '', name: it.name, kind: type.kind })))))))) : emptyState(items.length ? t('noMatch') : t('noItems')),
-    rows.length > shown.length ? h('div', { class: 'more-note' }, t('showing', shown.length, rows.length), ' ',
-      button(t('showMore'), () => { state.limit += 1000; renderContent(); })) : null,
+    moreRows(shown, rows),
   ];
 }
 
@@ -5173,6 +5202,7 @@ function renderAlerts(st) {
   const words = wordsOf(state.q);
   const wanted = a => matches(words, [a.cluster, a.kind, t('alert.' + a.kind), a.namespace, a.object, a.detail]);
   const active = st.active.filter(wanted);
+  const shown = active.slice(0, state.limit);
   const recent = st.recent.filter(wanted);
   const notify = st.channels.length > 0;
   const alertRow = a => h('tr', { class: a.severity === 'critical' && !a.silenced ? 'problem' : null },
@@ -5196,9 +5226,9 @@ function renderAlerts(st) {
       h('div', { class: 'actions' },
         st.channels.length ? actionButton(t('testNotify'), testNotification, { role: 'admin', cap: null, where: null }) : null,
         actionButton(t('mailSettings'), mailDialog, { role: 'admin', cap: null, where: null })))),
-    panel(t('alertsActive') + ' (' + st.active.length + ')', active.length ? h('table', null,
+    panel(t('alertsActive') + ' (' + st.active.length + ')', active.length ? [h('table', null,
       h('thead', null, h('tr', null, ['severity', 'problem', 'cluster', 'object', 'detail', 'since'].concat(notify ? ['notified'] : []).map(k => h('th', null, t('col.' + k))), h('th'))),
-      h('tbody', null, active.map(alertRow))) : h('div', { class: 'ok-note' }, '✓ ' + t('noAlerts'))),
+      h('tbody', null, shown.map(alertRow))), moreRows(shown, active)] : h('div', { class: 'ok-note' }, '✓ ' + t('noAlerts'))),
     silencesPanel(st.silences || []),
     logRulesPanel(st.logRules),
     recent.length ? panel(t('alertsRecent'), [h('table', null,
@@ -7357,6 +7387,7 @@ function renderSizing({ workloads, metrics, kept }) {
     matches(words, [a.namespace, a.name, a.kind, ...a.issues.map(x => t('sz.' + x))]))
     .sort((a, b) => sizeRank(a) - sizeRank(b) || (b.freeCPU + b.freeMemory / 2 ** 20) - (a.freeCPU + a.freeMemory / 2 ** 20) ||
       a.namespace.localeCompare(b.namespace) || a.name.localeCompare(b.name));
+  const shown = rows.slice(0, state.limit);
   const freeCPU = workloads.reduce((n, a) => n + (a.freeCPU || 0), 0);
   const freeMem = workloads.reduce((n, a) => n + (a.freeMemory || 0), 0);
   const risky = workloads.filter(a => a.issues.some(x => RISKY.has(x))).length;
@@ -7375,7 +7406,7 @@ function renderSizing({ workloads, metrics, kept }) {
       h('div', { class: 'issue' }, h('div', { class: 'what' }, h('div', { class: 'detail' }, t('szHint', kept ? t('szKept') : t('szMemory'))))),
       rows.length ? h('div', { class: 'table-wrap' }, h('table', { class: 'flat sizing' },
         h('thead', null, h('tr', null, ['namespace', 'workload', 'cpu', 'memory', 'issues'].map(k => h('th', null, t('sz.col.' + k))), h('th'))),
-        h('tbody', null, rows.map(a => {
+        h('tbody', null, shown.map(a => {
           const s = a.suggested;
           const req = a.requests || {};
           const lim = a.limits || {};
@@ -7396,6 +7427,7 @@ function renderSizing({ workloads, metrics, kept }) {
             }, t('sz.' + x))))),
             h('td', { class: 'actions-cell' }, s ? button(t('szCopy'), () => copyText(sizingYAML(a)), 'small') : null));
         })))) : h('div', { class: 'empty-note' }, workloads.length ? (all ? t('noMatch') : t('szAllFine')) : t('szNothing')),
+      moreRows(shown, rows),
       h('div', { class: 'more-note' }, t('szPerPod'))),
   ];
 }
@@ -7413,6 +7445,7 @@ function renderProbes(workloads) {
   const noLive = known.filter(w => w.probes.some(c => !c.liveness)).length;
   const rows = known.filter(w => (all || lacks(w)) && matches(words, [w.namespace, w.name, w.kind, ...w.probes.map(c => c.container)]))
     .sort((a, b) => a.namespace.localeCompare(b.namespace) || a.name.localeCompare(b.name) || a.kind.localeCompare(b.kind));
+  const shown = rows.slice(0, state.limit);
   const mark = (has, needed) => (has ? h('span', { class: 'status-ok' }, '✓') : needed ? h('span', { class: 'status-bad' }, '✗') : h('span', { class: 'muted' }, '—'));
   return [
     workloads.length > known.length ? h('div', { class: 'banner' }, t('prOld', workloads.length - known.length)) : null,
@@ -7425,12 +7458,13 @@ function renderProbes(workloads) {
       rows.length ? h('div', { class: 'table-wrap' }, h('table', { class: 'flat' },
         h('thead', null, h('tr', null, h('th', null, t('sz.col.namespace')), h('th', null, t('sz.col.workload')), h('th', null, t('prContainer')),
           h('th', null, t('prReadiness')), h('th', null, t('prLiveness')), h('th', null, t('prStartup')))),
-        h('tbody', null, rows.flatMap(w => w.probes.map((c, i) => h('tr', null,
+        h('tbody', null, shown.flatMap(w => w.probes.map((c, i) => h('tr', null,
           h('td', null, i ? null : nsLink(w.namespace)),
           h('td', null, i ? null : [nameLink(w.kind, w.namespace, w.name), h('div', { class: 'muted small-text' }, w.kind)]),
           h('td', { class: 'mono' }, c.container),
           h('td', null, mark(c.readiness, true)), h('td', null, mark(c.liveness, true)), h('td', null, mark(c.startup, false))))))))
-        : h('div', { class: 'empty-note' }, known.length ? (all ? t('noMatch') : '✓ ' + t('prAllFine')) : t('noItems'))),
+        : h('div', { class: 'empty-note' }, known.length ? (all ? t('noMatch') : '✓ ' + t('prAllFine')) : t('noItems')),
+      moreRows(shown, rows)),
   ];
 }
 
@@ -7456,7 +7490,7 @@ function rolloutState(r) {
       return h('span', { class: r.wasStuck ? 'status-warn' : 'status-ok' }, '✓ ' + t('ro.done', took), r.wasStuck ? ' · ' + t('ro.wasStuck') : '');
     case 'progressing':
       return h('span', { class: 'status-warn' }, '⏳ ' + t('ro.progressing', took, r.ready, r.desired), problems ? ' · ' + problems : '',
-        r.manual ? h('div', { class: 'muted small-text' }, t('ro.manual')) : null);
+        r.manual ? h('div', { class: 'muted small-text' }, t(r.kind === 'Deployment' ? 'ro.paused' : 'ro.manual')) : null);
     case 'stuck':
       return h('span', { class: 'status-bad' }, '⚠ ' + t('ro.stuck', took, r.ready, r.desired), problems ? ' · ' + problems : '');
     case 'replaced':
@@ -7697,8 +7731,7 @@ function renderAudit(items) {
         h('td', null, e.object, e.namespace ? h('span', { class: 'muted' }, ' · ' + e.namespace) : null),
         h('td', null, mono(e.detail || '')),
         h('td', null, e.ok ? pill(t('ok'), 'ok') : h('span', { class: 'status-bad' }, e.error)))))),
-    rows.length > shown.length ? h('div', { class: 'more-note' }, t('showing', shown.length, rows.length), ' ',
-      button(t('showMore'), () => { state.limit += 1000; renderContent(); })) : null,
+    moreRows(shown, rows),
     h('div', { class: 'more-note' }, t('auditHint')),
   ];
 }
@@ -7775,8 +7808,7 @@ function renderChanges(items) {
   const shown = rows.slice(0, state.limit);
   return [
     changesTable(shown),
-    rows.length > shown.length ? h('div', { class: 'more-note' }, t('showing', shown.length, rows.length), ' ',
-      button(t('showMore'), () => { state.limit += 1000; renderContent(); })) : null,
+    moreRows(shown, rows),
     h('div', { class: 'more-note' }, t('changesHint')),
   ];
 }
@@ -7825,8 +7857,7 @@ function renderReleases(items) {
           app.differs ? h('span', { class: 'badge warn', title: t('onlyDifferences') }, '≠') : null),
         h('td', null, app.namespace),
         clusters.map(c => cell(app, c)))))),
-    rows.length > shown.length ? h('div', { class: 'more-note' }, t('showing', shown.length, rows.length), ' ',
-      button(t('showMore'), () => { state.limit += 1000; renderContent(); })) : null,
+    moreRows(shown, rows),
     h('div', { class: 'more-note' }, t('versionsHint')),
   ];
 }
@@ -12065,15 +12096,37 @@ const DETAIL_TABS = {
   scrape: renderScrapeTab, compare: renderCompareTab,
 };
 
+// podOf says of a live pod what the agent says of it in its snapshot (see
+// setPodState in collector.go), so that its page and the list agree.
+const QUIET = new Set(['', 'Completed', 'ContainerCreating', 'PodInitializing']);
+function podOf(o) {
+  const spec = o.spec || {}, st = o.status || {};
+  const inits = spec.initContainers || [];
+  const isSidecar = name => inits.some(c => c.name === name && c.restartPolicy === 'Always');
+  const why = c => { const s = c.state || {}; return (s.waiting && s.waiting.reason) || (s.terminated && s.terminated.reason) || ''; };
+  const own = st.containerStatuses || [], first = st.initContainerStatuses || [];
+  const holds = (type, reason) => (st.conditions || []).some(c => c.type === type && (reason ? c.reason === reason : c.status === 'True'));
+  const at = first.findIndex(c => !(c.state && c.state.terminated && !c.state.terminated.exitCode) && !(isSidecar(c.name) && c.started));
+  const initialized = at < 0 || holds('Initialized');
+  let reason = own.map(why).reduce((a, b) => (a === '' || (QUIET.has(a) && !QUIET.has(b)) ? b : a), '');
+  if (reason === 'Completed' && own.some(c => c.state && c.state.running)) reason = '';
+  if (at >= 0 && (!initialized || (QUIET.has(reason) && st.phase !== 'Failed'))) {
+    reason = 'Init:' + (QUIET.has(why(first[at])) ? at + '/' + inits.length : why(first[at]));
+  }
+  if (st.phase === 'Succeeded') reason = '';
+  return {
+    phase: st.phase, reason: st.reason || (holds('PodScheduled', 'SchedulingGated') ? 'SchedulingGated' : reason),
+    ready: own.filter(c => c.ready).length + first.filter(c => c.ready && isSidecar(c.name)).length,
+    total: (spec.containers || []).length + inits.filter(c => c.restartPolicy === 'Always').length,
+  };
+}
 function objectStatus(kind, o) {
   const st = o.status || {};
   if (o.metadata && o.metadata.deletionTimestamp) return pill('Terminating', 'warn');
   switch (kind) {
     case 'Pod': {
-      const waiting = (st.containerStatuses || []).map(c => c.state && c.state.waiting && c.state.waiting.reason).find(Boolean);
-      const ready = (st.containerStatuses || []).every(c => c.ready);
-      const text = waiting || st.reason || st.phase || '—';
-      return pill(text, st.phase === 'Succeeded' || (st.phase === 'Running' && ready && !waiting) ? 'ok' : 'bad');
+      const p = podOf(o);
+      return pill(podState(p), podHealthy(p) ? 'ok' : 'bad');
     }
     case 'Deployment': case 'StatefulSet': {
       const want = o.spec && o.spec.replicas != null ? o.spec.replicas : 1;
@@ -12092,6 +12145,7 @@ function objectStatus(kind, o) {
     case 'Job': {
       const done = (st.conditions || []).find(c => (c.type === 'Complete' || c.type === 'Failed') && c.status === 'True');
       if (done) return pill(done.type, done.type === 'Complete' ? 'ok' : 'bad');
+      if (o.spec && o.spec.suspend) return pill(t('f.suspend'), 'warn');
       return st.active ? pill('Running', 'ok') : null;
     }
     case 'PersistentVolumeClaim':

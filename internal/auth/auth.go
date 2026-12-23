@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"unicode"
 )
 
 // Role orders what a user may do; each role includes the ones below it.
@@ -23,6 +24,13 @@ const (
 	// Admin also runs commands in containers and edits objects.
 	Admin
 )
+
+// FoldName makes the spellings of a user name that strings.EqualFold takes
+// as one the same, and both Turkish i's an i. By upper case first: to
+// EqualFold the long s of "adminſ" is an s too.
+func FoldName(name string) string {
+	return strings.Map(func(r rune) rune { return unicode.ToLower(unicode.ToUpper(r)) }, strings.TrimSpace(name))
+}
 
 func (r Role) String() string {
 	switch r {

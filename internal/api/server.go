@@ -1090,7 +1090,12 @@ func (s *Server) dispatch(w http.ResponseWriter, r *http.Request, cmd protocol.C
 	select {
 	case res := <-ch:
 		if !res.OK {
-			writeError(w, http.StatusBadGateway, res.Error)
+			status := http.StatusBadGateway
+			if strings.HasPrefix(res.Error, "kubernetes api 404 ") {
+				// An object that is not there is no failure of the agent.
+				status = http.StatusNotFound
+			}
+			writeError(w, status, res.Error)
 			return res, false
 		}
 		return res, true

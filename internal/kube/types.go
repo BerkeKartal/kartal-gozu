@@ -159,6 +159,7 @@ type Job struct {
 	Metadata Meta `json:"metadata"`
 	Spec     struct {
 		Completions *int32      `json:"completions"`
+		Suspend     *bool       `json:"suspend"`
 		Template    PodTemplate `json:"template"`
 	} `json:"spec"`
 	Status struct {
@@ -229,6 +230,9 @@ type Meta struct {
 	Name              string    `json:"name"`
 	Namespace         string    `json:"namespace"`
 	CreationTimestamp time.Time `json:"creationTimestamp"`
+	// DeletionTimestamp is by when an object that is being deleted should
+	// be gone: when it was asked for, and a pod's grace period.
+	DeletionTimestamp *time.Time `json:"deletionTimestamp"`
 	// Generation counts the changes to an object's spec.
 	Generation      int64             `json:"generation"`
 	Labels          map[string]string `json:"labels"`
@@ -366,6 +370,8 @@ type Replicated struct {
 	Spec     struct {
 		Replicas *int32      `json:"replicas"`
 		Template PodTemplate `json:"template"`
+		// Paused is a Deployment's: it starts no new pods until resumed.
+		Paused bool `json:"paused"`
 		// UpdateStrategy is a StatefulSet's (a Deployment has Strategy).
 		UpdateStrategy UpdateStrategy `json:"updateStrategy"`
 	} `json:"spec"`
@@ -405,6 +411,7 @@ type DaemonSet struct {
 }
 
 type ContainerState struct {
+	Running *struct{} `json:"running"`
 	Waiting *struct {
 		Reason  string `json:"reason"`
 		Message string `json:"message"`
@@ -424,6 +431,7 @@ type ContainerStatus struct {
 	Image        string         `json:"image"`
 	ImageID      string         `json:"imageID"`
 	Ready        bool           `json:"ready"`
+	Started      bool           `json:"started"`
 	RestartCount int32          `json:"restartCount"`
 	State        ContainerState `json:"state"`
 	LastState    ContainerState `json:"lastState"`
@@ -448,7 +456,14 @@ type Pod struct {
 		StartTime             *time.Time        `json:"startTime"`
 		ContainerStatuses     []ContainerStatus `json:"containerStatuses"`
 		InitContainerStatuses []ContainerStatus `json:"initContainerStatuses"`
+		Conditions            []PodCondition    `json:"conditions"`
 	} `json:"status"`
+}
+
+type PodCondition struct {
+	Type   string `json:"type"`
+	Status string `json:"status"`
+	Reason string `json:"reason"`
 }
 
 type Event struct {

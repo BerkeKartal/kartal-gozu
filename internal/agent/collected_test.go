@@ -23,7 +23,7 @@ func TestReasonOfAPodPartlyDone(t *testing.T) {
 	const done, crashing, running = `{"name":"a","state":{"terminated":{"reason":"Completed"}}}`,
 		`{"name":"b","restartCount":4,"state":{"waiting":{"reason":"CrashLoopBackOff"}}}`, `{"name":"c","ready":true,"state":{"running":{}}}`
 	for list, want := range map[string]string{
-		done + "," + crashing: "CrashLoopBackOff", crashing + "," + done: "CrashLoopBackOff", creating + "," + crashing: "CrashLoopBackOff", done + "," + running: "Completed", running: "",
+		done + "," + crashing: "CrashLoopBackOff", crashing + "," + done: "CrashLoopBackOff", creating + "," + crashing: "CrashLoopBackOff", done + "," + running: "", running: "",
 	} {
 		p := toPod(read[kube.Pod](t, `{"spec":{"containers":[{"name":"a"},{"name":"b"}]},"status":{"phase":"Running","containerStatuses":[`+list+`]}}`))
 		if p.Reason != want {

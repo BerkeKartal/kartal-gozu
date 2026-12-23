@@ -424,7 +424,7 @@ function histogram(hg, data, ui) {
   const totals = hg.counts.map(c => c.reduce((a, b) => a + b, 0));
   const top = Math.max(1, ...totals);
   const svg = document.createElementNS(svgNS, 'svg');
-  svg.setAttribute('viewBox', `0 0 ${W} ${H + 16}`);
+  svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
   svg.setAttribute('class', 'lg-hist');
   svg.setAttribute('preserveAspectRatio', 'none');
   const bw = W / n;
@@ -457,16 +457,12 @@ function histogram(hg, data, ui) {
     g.addEventListener('click', () => go(ui, 'logsearch', { ...data.s, from: String(from), to: String(from + step) }));
     svg.append(g);
   });
-  for (const i of [0, Math.floor(n / 2), n - 1]) {
-    const tx = document.createElementNS(svgNS, 'text');
-    tx.setAttribute('x', Math.min(W - 60, i * bw));
-    tx.setAttribute('y', H + 13);
-    tx.setAttribute('class', 'lg-axis');
+  // The times are not in the drawing, whose width is stretched to the page's.
+  const axis = ui.h('div', { class: 'lg-axis' }, [0, Math.floor(n / 2), n - 1].map(i => {
     const d = new Date(msOf(String(start + step * BigInt(i))));
-    tx.textContent = (n * Number(step) > 86400e9 ? d.toLocaleDateString() + ' ' : '') + d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-    svg.append(tx);
-  }
-  return ui.h('div', { class: 'lg-hist-wrap', title: t('lg.zoom') }, svg);
+    return ui.h('span', null, (n * Number(step) > 86400e9 ? d.toLocaleDateString() + ' ' : '') + d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
+  }));
+  return ui.h('div', { class: 'lg-hist-wrap', title: t('lg.zoom') }, svg, axis);
 }
 
 // ---------------------------------------------------------------- the counts

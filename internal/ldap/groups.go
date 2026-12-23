@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/hex"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/BerkeKartal/kartal-gozu/internal/auth"
@@ -69,27 +70,66 @@ func MatchGroup(pattern, dn string) bool {
 	return strings.EqualFold(firstValue(dn), pattern)
 }
 
-// normalizeDN makes two spellings of a DN compare equal: case and the
-// spaces around separators do not matter.
+// normalizeDN makes two spellings of a DN compare equal: case, the spaces
+// around separators and how a character is escaped do not matter.
 func normalizeDN(dn string) string {
-	parts := strings.Split(dn, ",")
-	for i, p := range parts {
-		k, v, _ := strings.Cut(p, "=")
-		parts[i] = strings.ToLower(strings.TrimSpace(k)) + "=" + strings.ToLower(strings.TrimSpace(v))
+	var out strings.Builder
+	for i, part := range splitDN(dn) {
+		if i > 0 {
+			out.WriteByte(',')
+		}
+		k, v, _ := strings.Cut(part, "=")
+		out.WriteString(strings.TrimSpace(k))
+		out.WriteByte('=')
+		text, plus := unescape(v)
+		for i := 0; i < len(text); i++ {
+			// What would read as a separator stays escaped: a "+" between
+			// the two names of one part is not one within a name.
+			if c := text[i]; c == ',' || c == '\\' || (c == '+' && !slices.Contains(plus, i)) {
+				out.WriteByte('\\')
+			}
+			out.WriteByte(text[i])
+		}
 	}
-	return strings.Join(parts, ",")
+	return strings.ToLower(out.String())
+}
+
+// splitDN splits a DN at its commas, those within a name left alone.
+func splitDN(dn string) []string {
+	var out []string
+	start := 0
+	for i := 0; i < len(dn); i++ {
+		switch dn[i] {
+		case '\\':
+			i++
+		case ',':
+			out = append(out, dn[start:i])
+			start = i + 1
+		}
+	}
+	return append(out, dn[start:])
 }
 
 // firstValue is the value of a DN's first part: "Team-A" in
 // "CN=Team-A,OU=Groups,DC=example,DC=org", and "Team, A" in
 // "CN=Team\, A,OU=Groups,DC=example,DC=org".
 func firstValue(dn string) string {
-	_, v, _ := strings.Cut(dn, "=")
+	_, v, _ := strings.Cut(splitDN(dn)[0], "=")
+	text, _ := unescape(v)
+	return text
+}
+
+// unescape is the text a value of a DN stands for, without the spaces
+// around it; plus says where in it a "+" was written as it is.
+func unescape(v string) (text string, plus []int) {
 	v = strings.TrimLeft(v, " ")
 	var out []byte
 	kept := 0 // up to here, a space was written with a backslash
-	for i := 0; i < len(v) && v[i] != ','; i++ {
+	for i := 0; i < len(v); i++ {
 		if v[i] != '\\' || i+1 == len(v) {
+			if v[i] == '+' {
+				plus = append(plus, len(out))
+			}
 			out = append(out, v[i])
 			continue
 		}
@@ -103,7 +143,7 @@ func firstValue(dn string) string {
 		}
 		kept = len(out)
 	}
-	return string(out[:kept]) + strings.TrimRight(string(out[kept:]), " ")
+	return string(out[:kept]) + strings.TrimRight(string(out[kept:]), " "), plus
 }
 
 // ErrNoAccess is someone the directory knows but no rule lets in.
