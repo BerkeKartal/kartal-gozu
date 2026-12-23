@@ -51,6 +51,7 @@ type Settings struct {
 	// the databases module.
 	Modules   Modules    `json:"modules,omitempty"`
 	Databases []Database `json:"databases,omitempty"`
+	Buckets   []Bucket   `json:"buckets,omitempty"`
 }
 
 // maxRecipients keeps a mistake from mailing a whole address book.

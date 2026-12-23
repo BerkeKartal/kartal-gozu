@@ -181,6 +181,7 @@ func (s Settings) clone() Settings {
 	}
 	s.Modules = maps.Clone(s.Modules)
 	s.Databases = slices.Clone(s.Databases)
+	s.Buckets = slices.Clone(s.Buckets)
 	return s
 }
 

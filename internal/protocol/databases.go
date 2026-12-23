@@ -3,7 +3,6 @@ package protocol
 import (
 	"errors"
 	"fmt"
-	"net/url"
 	"regexp"
 	"strings"
 	"time"
@@ -33,8 +32,8 @@ const (
 )
 
 // DatabaseLabel is the label, with the value "true", that a Secret must
-// carry for the agent to read it as a database's or a backup bucket's: who
-// may change the Secret says which ones Kartal Gözü may use.
+// carry for the agent to read it as a database's: who may change the
+// Secret says which ones Kartal Gözü may use.
 const DatabaseLabel = "kartal-gozu.io/database"
 
 // DatabaseTarget is where a PostgreSQL server is, a Service of the cluster,
@@ -46,9 +45,10 @@ type DatabaseTarget struct {
 	Service   string `json:"service"`
 	Port      int    `json:"port"`
 	Database  string `json:"database"`
-	// User is who signs in; when empty, the key UserKey of the Secret says.
-	User        string `json:"user,omitempty"`
-	UserKey     string `json:"userKey,omitempty"`
+	// User is who signs in. It is typed, not read from the Secret: a
+	// server says and logs who failed to, so a key named by mistake, or on
+	// purpose, would tell what is under it.
+	User        string `json:"user"`
 	Secret      string `json:"secret"`
 	PasswordKey string `json:"passwordKey"`
 	// TLS is "prefer" (encrypted if the server can), "require" or "disable".
@@ -63,9 +63,6 @@ var (
 	// or to libpq ("=", "://") on the way to pg_dump.
 	pgName       = regexp.MustCompile(`^[\pL\pN_][\pL\pN_.@+ -]{0,62}$`)
 	databaseName = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]{0,35}[a-z0-9])?$`)
-	regionName   = regexp.MustCompile(`^[a-z0-9-]{0,40}$`)
-	bucketName   = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$`)
-	bucketDir    = regexp.MustCompile(`^[A-Za-z0-9._/-]{0,200}$`)
 	zoneName     = regexp.MustCompile(`^[A-Za-z0-9_+/-]{1,64}$`)
 )
 
@@ -81,12 +78,10 @@ func (t DatabaseTarget) Check() error {
 		return errors.New("the port must be from 1 to 65535")
 	case !pgName.MatchString(t.Database):
 		return errors.New("the database's name may be up to 63 letters, digits, spaces, _ . @ + and -")
-	case t.User == "" && t.UserKey == "":
-		return errors.New("give the user to sign in as, or the Secret's key that says it")
-	case t.User != "" && !pgName.MatchString(t.User):
+	case t.User == "":
+		return errors.New("give the user to sign in as")
+	case !pgName.MatchString(t.User):
 		return errors.New("the user's name may be up to 63 letters, digits, spaces, _ . @ + and -")
-	case t.User == "" && !secretKey.MatchString(t.UserKey):
-		return fmt.Errorf("invalid Secret key %q", t.UserKey)
 	case !objectName.MatchString(t.Secret):
 		return fmt.Errorf("invalid Secret name %q", t.Secret)
 	case !secretKey.MatchString(t.PasswordKey):
@@ -100,6 +95,9 @@ func (t DatabaseTarget) Check() error {
 // The operations of a DatabaseRequest.
 const (
 	DatabaseOverviewOp = "overview"
+	// DatabaseReplicationOp is the part of it about replicas, which is
+	// asked for every few minutes; it returns a DatabaseReplication.
+	DatabaseReplicationOp = "replication"
 	// DatabaseCancel ends the statement a session runs, DatabaseTerminate
 	// the session itself: PID, which began at Started.
 	DatabaseCancel    = "cancel"
@@ -123,11 +121,15 @@ type DatabaseOverview struct {
 	Major   int    `json:"major"`
 	// Replica says the server follows another; ReplayLag is then how many
 	// seconds behind it is, when known.
-	Replica        bool     `json:"replica,omitempty"`
-	ReplayLag      *float64 `json:"replayLag,omitempty"`
-	Uptime         float64  `json:"uptime"`
-	Encrypted      bool     `json:"encrypted"`
-	MaxConnections int      `json:"maxConnections"`
+	Replica   bool     `json:"replica,omitempty"`
+	ReplayLag *float64 `json:"replayLag,omitempty"`
+	// Address is the server's own, behind the Service, and Pod the pod that
+	// has it, which the server finds out.
+	Address        string  `json:"address,omitempty"`
+	Pod            string  `json:"pod,omitempty"`
+	Uptime         float64 `json:"uptime"`
+	Encrypted      bool    `json:"encrypted"`
+	MaxConnections int     `json:"maxConnections"`
 	// Connections counts all of the clients' sessions, by their state.
 	Connections map[string]int `json:"connections"`
 	// User is who the agent signed in as; Superuser and SeesAll (a member
@@ -209,12 +211,27 @@ type DatabaseStatement struct {
 // DatabaseReplica is a server that follows this one. Bytes is how much it
 // has not replayed yet, Lag how many seconds that is, when known.
 type DatabaseReplica struct {
-	Name   string   `json:"name"`
-	Client string   `json:"client,omitempty"`
-	State  string   `json:"state"`
-	Sync   string   `json:"sync"`
-	Bytes  *int64   `json:"bytes,omitempty"`
-	Lag    *float64 `json:"lag,omitempty"`
+	Name   string `json:"name"`
+	Client string `json:"client,omitempty"`
+	// Pod is the one with the address Client.
+	Pod   string   `json:"pod,omitempty"`
+	State string   `json:"state"`
+	Sync  string   `json:"sync"`
+	Bytes *int64   `json:"bytes,omitempty"`
+	Lag   *float64 `json:"lag,omitempty"`
+	// Logical says that it gets the changes of some tables, through a
+	// logical slot, and is no copy of the server.
+	Logical bool `json:"logical,omitempty"`
+}
+
+// DatabaseReplication is who follows a server, and how far behind it is
+// when it follows another.
+type DatabaseReplication struct {
+	Replica   bool     `json:"replica,omitempty"`
+	ReplayLag *float64 `json:"replayLag,omitempty"`
+	// SeesAll says that the user may know the replicas' lag.
+	SeesAll  bool              `json:"seesAll"`
+	Replicas []DatabaseReplica `json:"replicas"`
 }
 
 // DatabaseSlot is a replication slot: Bytes is the WAL kept for it, which
@@ -261,25 +278,10 @@ type BackupPlan struct {
 	TimeZone string `json:"timeZone"`
 	KeepDays int    `json:"keepDays"`
 	// MaxGB bounds the disk a backup takes on its node while it is made.
-	MaxGB  int          `json:"maxGB"`
-	Bucket BackupBucket `json:"bucket"`
+	MaxGB  int         `json:"maxGB"`
+	Bucket BucketPlace `json:"bucket"`
 	// Paused keeps the CronJob from running.
 	Paused bool `json:"paused,omitempty"`
-}
-
-// BackupBucket is where backups go: an S3 bucket, whose keys are in a
-// Secret of the database's namespace (its key ca.crt, when it has one, is
-// trusted too).
-type BackupBucket struct {
-	Endpoint  string `json:"endpoint"`
-	Region    string `json:"region,omitempty"`
-	Bucket    string `json:"bucket"`
-	Prefix    string `json:"prefix,omitempty"`
-	PathStyle bool   `json:"pathStyle,omitempty"`
-	Secret    string `json:"secret"`
-	// AccessKey and SecretKey are the Secret's keys that have them.
-	AccessKey string `json:"accessKey"`
-	SecretKey string `json:"secretKey"`
 }
 
 // Limits of a backup's plan.
@@ -295,27 +297,6 @@ const (
 func CheckDatabaseName(name string) error {
 	if !databaseName.MatchString(name) {
 		return errors.New("the name may be up to 37 lower-case letters, digits and -, and starts and ends with a letter or a digit")
-	}
-	return nil
-}
-
-// Check tells what is wrong with a bucket, if anything.
-func (b BackupBucket) Check() error {
-	u, err := url.Parse(b.Endpoint)
-	switch {
-	case err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" ||
-		len(b.Endpoint) > 300 || strings.ContainsAny(b.Endpoint, "$ \t\r\n"):
-		return errors.New("the S3 endpoint must be an address such as https://s3.example.org")
-	case !regionName.MatchString(b.Region):
-		return fmt.Errorf("invalid region %q", b.Region)
-	case !bucketName.MatchString(b.Bucket):
-		return fmt.Errorf("%q is not a bucket's name: 3 to 63 lower-case letters, digits, dots and dashes", b.Bucket)
-	case !bucketDir.MatchString(b.Prefix) || strings.Contains(b.Prefix, "..") || strings.Contains(b.Prefix, "//") || strings.HasPrefix(b.Prefix, "/"):
-		return fmt.Errorf("%q is not a directory of a bucket: letters, digits, . _ - and /", b.Prefix)
-	case !objectName.MatchString(b.Secret):
-		return fmt.Errorf("invalid Secret name %q", b.Secret)
-	case !secretKey.MatchString(b.AccessKey) || !secretKey.MatchString(b.SecretKey):
-		return errors.New("name the Secret's keys that have the access key and the secret key")
 	}
 	return nil
 }

@@ -2,6 +2,7 @@ package blobstore
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
@@ -125,25 +126,33 @@ func newS3(cfg S3Config) (*S3, error) {
 	}
 	client := cfg.HTTP
 	if client == nil {
-		tr := http.DefaultTransport.(*http.Transport).Clone()
-		tr.ResponseHeaderTimeout = 2 * time.Minute
-		// Insecure is asked for, of one store whose certificate cannot be
-		// checked.
-		tlsCfg := &tls.Config{MinVersion: tls.VersionTLS12, InsecureSkipVerify: cfg.Insecure}
-		if cfg.CA != "" {
-			pool, err := x509.SystemCertPool()
-			if err != nil || pool == nil {
-				pool = x509.NewCertPool()
-			}
-			if !pool.AppendCertsFromPEM([]byte(cfg.CA)) {
-				return nil, errors.New("the CA is not a PEM certificate")
-			}
-			tlsCfg.RootCAs = pool
+		if client, err = NewClient(cfg.CA, cfg.Insecure); err != nil {
+			return nil, err
 		}
-		tr.TLSClientConfig = tlsCfg
-		client = &http.Client{Transport: tr}
 	}
 	return &S3{cfg: cfg, base: base, client: client, partSize: part, now: time.Now, recent: map[string]time.Time{}}, nil
+}
+
+// NewClient makes what an S3 store makes its requests with: it trusts a
+// PEM bundle besides the system's, or, when insecure, any certificate.
+func NewClient(ca string, insecure bool) (*http.Client, error) {
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.ResponseHeaderTimeout = 2 * time.Minute
+	// insecure is asked for, of one store whose certificate cannot be
+	// checked.
+	tlsCfg := &tls.Config{MinVersion: tls.VersionTLS12, InsecureSkipVerify: insecure}
+	if ca != "" {
+		pool, err := x509.SystemCertPool()
+		if err != nil || pool == nil {
+			pool = x509.NewCertPool()
+		}
+		if !pool.AppendCertsFromPEM([]byte(ca)) {
+			return nil, errors.New("the CA is not a PEM certificate")
+		}
+		tlsCfg.RootCAs = pool
+	}
+	tr.TLSClientConfig = tlsCfg
+	return &http.Client{Transport: tr}, nil
 }
 
 func (s *S3) key(digest string) (string, error) {
@@ -155,9 +164,11 @@ func (s *S3) key(digest string) (string, error) {
 }
 
 // objectURL is where an object (or, with no key, the bucket) is.
-func (s *S3) objectURL(key string, q url.Values) *url.URL {
-	u := *s.base
-	path := strings.TrimSuffix(s.base.Path, "/")
+func (s *S3) objectURL(key string, q url.Values) *url.URL { return s.objectURLAt(s.base, key, q) }
+
+func (s *S3) objectURLAt(base *url.URL, key string, q url.Values) *url.URL {
+	u := *base
+	path := strings.TrimSuffix(base.Path, "/")
 	if s.cfg.PathStyle {
 		path += "/" + s.cfg.Bucket
 		if key != "" {
@@ -180,18 +191,33 @@ const s3Retries = 4
 // body (of size bytes, whose SHA-256 is payload) is read from its start
 // each time.
 func (s *S3) do(method, key string, q url.Values, body io.ReadSeeker, size int64, payload string, header http.Header) (*http.Response, error) {
+	return s.doIn(context.Background(), method, key, q, body, size, payload, header)
+}
+
+// doIn is do, given up on when the context ends.
+func (s *S3) doIn(ctx context.Context, method, key string, q url.Values, body io.ReadSeeker, size int64, payload string, header http.Header) (*http.Response, error) {
 	var lastErr error
 	for attempt := 0; attempt < s3Retries; attempt++ {
 		if attempt > 0 {
-			time.Sleep(time.Duration(100<<attempt) * time.Millisecond)
+			select {
+			case <-time.After(time.Duration(100<<attempt) * time.Millisecond):
+			case <-ctx.Done():
+			}
 		}
-		req, err := http.NewRequest(method, s.base.String(), http.NoBody)
+		if err := ctx.Err(); err != nil {
+			if lastErr != nil {
+				err = lastErr
+			}
+			return nil, fmt.Errorf("S3 %s %s: %w", method, key, err)
+		}
+		req, err := http.NewRequestWithContext(ctx, method, s.base.String(), http.NoBody)
 		if err != nil {
 			return nil, err
 		}
 		req.URL = s.objectURL(key, q)
 		req.Host = req.URL.Host
-		if body != nil {
+		// A length of 0 with a body would be taken for one not known.
+		if body != nil && size > 0 {
 			if _, err := body.Seek(0, io.SeekStart); err != nil {
 				return nil, err
 			}
@@ -206,7 +232,7 @@ func (s *S3) do(method, key string, q url.Values, body io.ReadSeeker, size int64
 			lastErr = err
 			continue
 		}
-		if resp.StatusCode >= 500 || resp.StatusCode == http.StatusTooManyRequests {
+		if resp.StatusCode >= 500 && resp.StatusCode != http.StatusNotImplemented || resp.StatusCode == http.StatusTooManyRequests {
 			lastErr = s3Error(resp)
 			continue
 		}

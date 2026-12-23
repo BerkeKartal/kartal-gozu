@@ -99,9 +99,14 @@ tunnel), and the server works under any URL path without configuration.
   signatures and SBOMs, each artifact's layers and the steps that built
   them, and every push in the audit log. Optional, and a binary of its own.
 - **PostgreSQL databases.** How each is doing (locks and who holds them up,
-  long queries, the heaviest ones, replication), scheduled `pg_dump` backups
-  to an S3 bucket, and restores that prove the backups work. A module that
-  admins switch on in the UI.
+  long queries, the heaviest ones, replicas and an alert when one falls
+  behind), scheduled `pg_dump` backups to an S3 bucket, and restores that
+  prove the backups work. A module that admins switch on in the UI.
+- **S3 buckets.** What each holds and how large it is, its files to browse,
+  download and share by a link that ends, and the rules that delete old
+  files, with a warning before one of them deletes a database's backups. The
+  keys never leave the cluster, and nothing here deletes or writes a file. A
+  module too.
 - **AI assistants through MCP.** Claude, Copilot or any other MCP client can
   look into the clusters (lists, logs, events, any object, alerts, changes,
   metrics) and, with an operator's token, restart, scale or roll back: with
@@ -313,8 +318,11 @@ where it was left. A server with a [log store](#logs) has a space for it,
   users' tokens if given; see [App scans](#app-scans).
 - **Databases** (for admins of the whole cluster, when the module is on):
   PostgreSQL databases and their backups; see [Databases](#databases).
+- **Buckets** (for admins of the whole cluster, when the module is on): S3
+  buckets, their files and their rules; see [Buckets](#buckets).
 - **Modules** (for admins of everything, under Admin): the image registry,
-  the logs and the databases, switched on and off; see [Modules](#modules).
+  the logs, the databases and the buckets, switched on and off; see
+  [Modules](#modules).
 - **Network map:** how traffic reaches the pods, left to right, a namespace
   at a time: where it comes in (Traefik's entry points with their ports,
   and the hostPort, host network, LoadBalancer or NodePort that opens them;
@@ -496,6 +504,7 @@ kind of action, set its variable to `"true"` and enable its RBAC file in
 | `rbac-network-checks.yaml` | `KARTAL_NETWORK_CHECKS` | Network checks: starting short-lived pods from the agent's own image in its namespace, on the nodes chosen, reading their logs and removing them |
 | `rbac-security.yaml` | `KARTAL_SECURITY_SCAN` | The roles and bindings of the whole cluster, for the [security scan](#security-scans)'s checks of who may do what (roles hold no secrets). The scan runs without it, knowing only the built-in `cluster-admin`, `admin` and `edit` by name |
 | `rbac-databases.yaml` | `KARTAL_DATABASES`, `KARTAL_DATABASE_BACKUPS` | The CronJobs and Jobs that back [databases](#databases) up and try restores. The agent must also be allowed to read the Secrets with the databases' passwords, which the file says how to |
+| *(a Role you write)* | `KARTAL_BUCKETS`, `KARTAL_BUCKET_FILES`, `KARTAL_BUCKET_RULES` | [Buckets](#buckets) need no RBAC but reading the Secrets with their keys: the Role at the end of `rbac-databases.yaml` is one for it |
 
 Three of these grant more than their feature needs, because Kubernetes
 cannot grant less: `rbac-volumes.yaml` gives `get` on `nodes/proxy`, which
@@ -744,6 +753,9 @@ problem that is still there once more.
 | Database backup failed | the last backup of a [database](#databases) failed, until one works |
 | No recent database backup | the last good backup of a database backed up daily is more than 26 hours old (critical) |
 | Database backup does not restore | the last tried restore failed (critical) |
+| Database replica behind | a replica of a [database](#databases) is further behind than the limit set for it, until it is within half of that |
+| Database replica missing | fewer replicas are connected than the database should have, at two looks in a row |
+| Database cannot be watched | how a database's replicas are doing could not be asked three times in a row, its user may not see it, or its Service leads to a replica, which does not know how many there are |
 
 The levels can be changed with `KARTAL_ALERT_VOLUME_WARNING` and
 `KARTAL_ALERT_VOLUME_CRITICAL` (percent), `KARTAL_ALERT_NODE_DISK_WARNING`
@@ -1342,7 +1354,7 @@ namespace may reach, must let it through.
 
 ## Modules
 
-Three parts of Kartal Gözü can be switched off and on in the UI, under
+Four parts of Kartal Gözü can be switched off and on in the UI, under
 **Admin → Modules**, by an admin of everything. The switches are kept with
 the other settings, act at once, for everyone, and are in the audit log.
 
@@ -1351,6 +1363,7 @@ the other settings, act at once, for everyone, and are in the audit log.
 | Image registry | on, where `KARTAL_REGISTRY_URL` sets it up | Its pages, API, MCP tools and alerts are gone. **Docker still signs in, pushes and pulls**, since nodes and CI rely on it, and jobs already scheduled run. To stop the registry itself, scale `kartal-registry` to 0 |
 | Logs | on, where `KARTAL_LOGS_URL` sets it up | Its pages and API are gone. Lines are still collected and stored. To stop that, scale `kartal-logs` to 0 |
 | Databases | off | Its pages, API, MCP tools and alerts are gone, and **the scheduled backups are paused** (their CronJobs are suspended). What was set up is kept, and so are the backups in the buckets |
+| Buckets | off | Its pages, API and MCP tools are gone, downloads that wait to start too. What was set up is kept. **Links that were shared, and the rules set in the buckets, go on working**: those are the S3 service's |
 
 ## Databases
 
@@ -1379,18 +1392,22 @@ to the database; the server never does, and it never sees a password.
    `pg_read_all_data`: grant `USAGE` on the schemas and `SELECT` on all of
    their tables and sequences instead, and by default on new ones.
 4. Put the password in a Secret of the database's own namespace, and the
-   bucket's keys in one there too, and label both. The agent uses no Secret
-   without the label, whoever asks:
+   bucket's keys in one there too. The agent uses no Secret without its
+   label, whoever asks, and a bucket's keys only for the S3 services that
+   the Secret's annotation lists:
 
    ```sh
-   kubectl -n shop create secret generic shop-db --from-literal=username=kartal --from-literal=password='…'
+   kubectl -n shop create secret generic shop-db --from-literal=password='…'
+   kubectl -n shop label secret shop-db kartal-gozu.io/database=true
+
    kubectl -n shop create secret generic backup-bucket --from-literal=accessKey='…' --from-literal=secretKey='…'
-   kubectl -n shop label secret shop-db backup-bucket kartal-gozu.io/database=true
+   kubectl -n shop label secret backup-bucket kartal-gozu.io/bucket=true
+   kubectl -n shop annotate secret backup-bucket kartal-gozu.io/endpoints=https://s3.example.org
    ```
 
    A bucket behind a private CA has it in the key `ca.crt` of its Secret.
-5. Add the database on the **Databases** page: its Service, the Secrets'
-   names, and when to back it up, for how long and to where.
+5. Add the database on the **Databases** page: its Service, the user, the
+   Secrets' names, and when to back it up, for how long and to where.
 
 **How it is doing** is asked live when the page is opened: connections
 against the limit, sessions with what they run, who waits for whose lock,
@@ -1399,6 +1416,18 @@ how far behind they are, replication slots nobody reads, the largest tables
 with their dead rows. A session's query can be cancelled, or the session
 ended, if the agent has `KARTAL_ALLOW_WRITE`; both are in the audit log.
 Queries that mention a password or a key are shown without their values.
+
+**Replicas** are watched where the database's form says how many there
+should be, or how many seconds they may be behind (0 of either: not
+watched). The primary is asked every two minutes, and an alert says when a
+replica is missing or behind. `pg_basebackup` and logical subscribers are
+not taken for replicas. If the Service leads to a replica instead, that one
+says how far behind it is; how many there are only the primary knows, so
+leave their number at 0 there. The
+page names the pods, and which of them is the primary. Kartal Gözü
+does not send an app's queries to the replicas: that is a pooler's work, or
+the driver's (`target_session_attrs`), and would put it between the app and
+its data.
 
 **The SQL console** needs `KARTAL_DATABASE_CONSOLE` in the agent and is
 switched on for each database. It runs one statement at a time in a
@@ -1444,6 +1473,62 @@ pg_restore --no-owner --exit-on-error -h HOST -U postgres -d shop_restored 20261
 ```
 
 Look at the new database first, then point the app at it or rename it.
+
+## Buckets
+
+A module for S3 buckets, of AWS or of any service that speaks S3 (MinIO,
+Ceph, Garage and others): what is in them, how large it is, and which rules
+delete old files. It is for admins of the whole cluster. The cluster's agent
+asks the bucket, with keys that stay in the cluster.
+
+**Setting it up:**
+
+1. Switch the module on under **Admin → Modules**.
+2. In the cluster's agent, set `KARTAL_BUCKETS` to `"true"`. With that alone
+   it tells names and sizes. `KARTAL_BUCKET_FILES` also lets admins download
+   and share files, and `KARTAL_BUCKET_RULES` lets them change the rules.
+3. Put the keys in a Secret, label it, and say in its annotation which
+   services they may be used with (several are separated by commas). Whoever
+   may change the Secret decides that, not who types an address in the UI:
+
+   ```sh
+   kubectl -n shop create secret generic media-bucket --from-literal=accessKey='…' --from-literal=secretKey='…'
+   kubectl -n shop label secret media-bucket kartal-gozu.io/bucket=true
+   kubectl -n shop annotate secret media-bucket kartal-gozu.io/endpoints=https://s3.example.org
+   ```
+
+   `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` work as names too, and
+   `ca.crt` holds a private CA. The agent must be allowed to read the Secret
+   (see `rbac-databases.yaml`). Give the keys no more than they need:
+   `s3:ListBucket`, `s3:GetLifecycleConfiguration`, `s3:GetObject` for
+   downloads and links, `s3:PutLifecycleConfiguration` for rules.
+4. Add the bucket on the **Buckets** page. The buckets that
+   [databases](#databases) are backed up to are there without being added.
+
+**Its size** is counted by listing it, every six hours or on request: S3 has
+no other way to ask. A count that takes too long goes on where it ended, and
+the page says when it is not of every file. The directories and the files
+that take the most room are listed.
+
+**Downloads** go from the bucket through the agent and the server to the
+browser, up to 2 GiB a file and two at a time for each cluster. **A link**
+works without signing in, for a minute to seven days, and is made by the
+agent for that one file. It cannot be taken back, short of changing the
+keys. If people reach the service at another address than the cluster does,
+set it as the bucket's address for links. Both are in the audit log; the
+link itself is not.
+
+**Rules** are the bucket's own lifecycle rules, which the S3 service carries
+out while Kartal Gözü is away: files below a directory are deleted so many
+days after they were written, and in a bucket with versions the old ones so
+many days after. Rules of other kinds are shown and left as they are. A rule
+that would delete a database's backups before the days they are to be kept
+is refused, and one that is there already is pointed out. If someone else
+changed the rules since you looked, yours is not saved, and you see theirs
+first.
+
+Kartal Gözü has nothing that writes or deletes a file of a bucket, other
+than the backups' own CronJobs.
 
 ## Configuration
 
@@ -1521,6 +1606,9 @@ Look at the new database first, then point the app at it or rename it.
 | `KARTAL_DATABASE_BACKUPS` | `false` | Also back them up with CronJobs and try restores (with `rbac-databases.yaml`) |
 | `KARTAL_DATABASE_CONSOLE` | `false` | Also run the statements that admins type, which only read |
 | `KARTAL_POSTGRES_IMAGE` | `postgres:{major}-alpine` | What runs `pg_dump` and the tried restores; `{major}` is the database's version |
+| `KARTAL_BUCKETS` | `false` | Look at the S3 [buckets](#buckets) admins add and those of the backups: files' names and sizes, and rules |
+| `KARTAL_BUCKET_FILES` | `false` | Also read the files, to download them and to make links to them |
+| `KARTAL_BUCKET_RULES` | `false` | Also change the rules by which a bucket deletes old files |
 | `KARTAL_DATASOURCE_URLS` | — | Base URLs of the Prometheus and Elasticsearch servers that Explore may query through this agent, separated by commas |
 | `KARTAL_CA_FILE` | — | Extra CA file, if the server uses a private CA |
 | `KARTAL_INSECURE_SKIP_VERIFY` | `false` | Skip TLS verification (testing only) |
@@ -1947,6 +2035,8 @@ Clients set up with JSON take the same address and header:
 | `app_scan` | admin | Starts a scan of an app, by its id; it asks the app with GET alone, and sends test values only where the app's active checks are on |
 | `list_databases` | admin | The [databases](#databases) set up, with their last backups and tried restores, while the module is on |
 | `database_overview` | admin | How a database's server is doing now: connections, sessions and locks, the heaviest queries, replication, tables; without the values in the queries |
+| `list_buckets` | admin | The S3 [buckets](#buckets), how many files each holds and how large they are, and which databases are backed up to it, while the module is on |
+| `bucket_files` | admin | The names and sizes of the files in a directory of a bucket; not what is in them |
 | `audit_log` | operator | The changes people (and assistants) made |
 | `restart_workload`, `scale_workload`, `rollback_deployment`, `delete_pod`, `cordon_node`, `run_cronjob`, `suspend_cronjob` | operator | The actions of the UI, where the token's user is an operator and the cluster's agent allows changes |
 | `exec_in_pod` | admin | Runs a command in a container with `sh -c` and returns its output and exit code, where the agent allows `exec` |
@@ -2059,15 +2149,25 @@ is the least role a call needs. In the table, `{c}` is the cluster name.
 | PUT | `/api/v1/clusters/{c}/namespaces/{ns}/watches/{id}` | admin everywhere | Same body; changes a watch of that namespace |
 | DELETE | `/api/v1/clusters/{c}/namespaces/{ns}/watches/{id}` | admin everywhere | Removes a watch, its history and its alert |
 | GET | `/api/v1/modules` | admin everywhere | The [modules](#modules): whether each is installed and on |
-| PUT | `/api/v1/modules/{name}` | admin everywhere | Body: `{"on": true}`; switches `registry`, `logs` or `databases` |
+| PUT | `/api/v1/modules/{name}` | admin everywhere | Body: `{"on": true}`; switches `registry`, `logs`, `databases` or `buckets` |
 | GET | `/api/v1/databases` | admin | The [databases](#databases) of the clusters whose whole the user administers, with their last backups, and the CronJobs of databases no longer there |
-| POST | `/api/v1/clusters/{c}/databases` | admin | Body: `{"name", "namespace", "service", "port", "database", "user" or "userKey", "secret", "passwordKey", "tls", "console", "backup": {"enabled", "hour", "minute", "timeZone", "keepDays", "maxGB", "drillDays", "endpoint", "region", "bucket", "prefix", "pathStyle", "secret", "accessKey", "secretKey"}}` |
+| POST | `/api/v1/clusters/{c}/databases` | admin | Body: `{"name", "namespace", "service", "port", "database", "user", "secret", "passwordKey", "tls", "console", "replicas", "lagSeconds", "backup": {"enabled", "hour", "minute", "timeZone", "keepDays", "maxGB", "drillDays", "endpoint", "region", "bucket", "prefix", "pathStyle", "secret"}}` |
 | GET, PUT, DELETE | `/api/v1/clusters/{c}/databases/{id}` | admin | A database with its backups' history; changes it (not its name); removes it with its CronJob, not its backups. The name works as the id |
 | GET | `/api/v1/clusters/{c}/databases/{id}/overview?mask=` | admin | How the server is doing, asked live; `mask=true` leaves the values out of the queries |
 | POST | `/api/v1/clusters/{c}/databases/{id}/sessions/{pid}/cancel`, `/terminate` | admin | Body: `{"started"}`, as the overview says it, so that a new session with the same PID is left alone |
 | POST | `/api/v1/clusters/{c}/databases/{id}/query` | admin | Body: `{"sql"}`; returns `{"columns", "rows", "truncated", "millis"}` |
 | POST | `/api/v1/clusters/{c}/databases/{id}/backup`, `/drill` | admin | Starts a backup, or tries restoring the latest one |
 | DELETE | `/api/v1/clusters/{c}/databases/orphans/{id}` | admin | Deletes the CronJob of a database no longer there |
+| GET | `/api/v1/buckets` | admin | The [buckets](#buckets) of the clusters whose whole the user administers, with what each holds and which databases are backed up to it |
+| POST | `/api/v1/clusters/{c}/buckets` | admin | Body: `{"name", "namespace", "secret", "endpoint", "publicEndpoint", "region", "bucket", "prefix", "pathStyle"}` |
+| GET, PUT, DELETE | `/api/v1/clusters/{c}/buckets/{id}` | admin | A bucket with what takes the most room; changes it; takes it off the list, with nothing done to the bucket. The name works as the id. One that databases are backed up to is only read |
+| GET | `/api/v1/clusters/{c}/buckets/{id}/files?dir=&next=` | admin | A directory's files and directories, up to 500 at a time; `next` is what the page before gave |
+| POST | `/api/v1/clusters/{c}/buckets/{id}/measure` | admin | Counts the bucket's files now |
+| POST | `/api/v1/clusters/{c}/buckets/{id}/share` | admin | Body: `{"name", "seconds"}`; returns a link to the file that works for so long |
+| POST | `/api/v1/clusters/{c}/buckets/{id}/download` | admin | Body: `{"name"}`; returns the path to get the file at, once, within a minute |
+| GET | `/api/v1/downloads/{ticket}` | the ticket | The file; no token is sent, since a browser cannot with a download |
+| GET, POST | `/api/v1/clusters/{c}/buckets/{id}/rules` | admin | The bucket's rules and their `version`; adds one, with the body `{"prefix", "days", "oldDays", "everything", "version"}` (`everything` where the prefix is empty). `409` if it would delete a database's backups too early, `412` if the rules changed since |
+| DELETE | `/api/v1/clusters/{c}/buckets/{id}/rules/{key}?version=` | admin | Takes a rule away |
 | GET | `/api/v1/store` | admin everywhere | The metric store: its directory, each day's size, today's series, the interval and how long data is kept |
 | GET | `/api/v1/store/metrics?from=&to=&cluster=&namespace=` | admin everywhere | The stored metrics, by name, with their type and number of series, between two moments (Unix milliseconds; the last hour by default) |
 | GET | `/api/v1/store/targets?cluster=&namespace=` | admin everywhere | The collected workloads and how their last reading went |
@@ -2126,12 +2226,18 @@ are `api/v1/`, `agent/v1/` and `_ui/`.
   server's own RBAC covers a single Secret, its settings.
 - For certificates, the agent reads only the `tls.crt` of TLS Secrets: the
   key is never decoded or kept, and only names and dates leave the cluster.
-- The passwords of [databases](#databases) and buckets are read by the agent
-  from Secrets that someone in the cluster labelled for it, and are sent to
-  a Service of the Secret's own namespace and nowhere else; the server never
+- The passwords of [databases](#databases) are read by the agent from
+  Secrets that someone in the cluster labelled for it, and are sent to a
+  Service of the Secret's own namespace and nowhere else; the server never
   has them. The backups' CronJobs refer to the Secrets, and are written by
   the agent from a few checked fields: the server cannot give it a pod to
   run.
+- A [bucket](#buckets)'s keys are used only with the S3 services that their
+  Secret's annotation lists, so that nobody can have them tried at an
+  address of their own. The agent finds the two keys by their usual names;
+  no one names a Secret's key to be sent as the access key, which every
+  request and link has in the clear. A link is told to the person who asked
+  for it and is not logged.
 - Directory sign-in builds its LDAP search from the user name as encoded
   data, never as filter text, so a name cannot change the search. An empty
   password is refused before the directory is asked (LDAP would take it as an

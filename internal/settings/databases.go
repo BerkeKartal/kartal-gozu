@@ -19,16 +19,20 @@ type Database struct {
 	Service     string `json:"service"`
 	Port        int    `json:"port"`
 	Database    string `json:"database"`
-	User        string `json:"user,omitempty"`
-	UserKey     string `json:"userKey,omitempty"`
+	User        string `json:"user"`
 	Secret      string `json:"secret"`
 	PasswordKey string `json:"passwordKey"`
 	TLS         string `json:"tls"`
 	// Console lets admins run statements that read.
-	Console bool           `json:"console,omitempty"`
-	Backup  DatabaseBackup `json:"backup"`
-	By      string         `json:"by,omitempty"`
-	At      time.Time      `json:"at"`
+	Console bool `json:"console,omitempty"`
+	// Replicas is how many servers should follow this one, and LagSeconds
+	// how far behind a replica may be: past that there are alerts. Zero
+	// watches neither.
+	Replicas   int            `json:"replicas,omitempty"`
+	LagSeconds int            `json:"lagSeconds,omitempty"`
+	Backup     DatabaseBackup `json:"backup"`
+	By         string         `json:"by,omitempty"`
+	At         time.Time      `json:"at"`
 }
 
 // DatabaseBackup is when a database is backed up, where to, and how long
@@ -51,12 +55,35 @@ type DatabaseBackup struct {
 	Bucket    string `json:"bucket,omitempty"`
 	Prefix    string `json:"prefix,omitempty"`
 	PathStyle bool   `json:"pathStyle,omitempty"`
-	// Secret, in the database's namespace, has the bucket's keys at the
-	// keys AccessKey and SecretKey.
-	Secret    string `json:"secret,omitempty"`
-	AccessKey string `json:"accessKey,omitempty"`
-	SecretKey string `json:"secretKey,omitempty"`
+	// Secret, in the database's namespace, has the bucket's keys.
+	Secret string `json:"secret,omitempty"`
 }
 
-// MaxDatabases bounds the databases, of all clusters.
-const MaxDatabases = 200
+// Bucket is an S3 bucket, or a directory of one, that admins look at
+// through a cluster's agent. Its keys are never here: Secret, in
+// Namespace, has them.
+type Bucket struct {
+	ID      string `json:"id"`
+	Cluster string `json:"cluster"`
+	// Name names it in the UI.
+	Name      string `json:"name"`
+	Namespace string `json:"namespace"`
+	Secret    string `json:"secret"`
+	Endpoint  string `json:"endpoint"`
+	// PublicEndpoint is the service's address for people, when Endpoint is
+	// one that only the cluster reaches.
+	PublicEndpoint string    `json:"publicEndpoint,omitempty"`
+	Region         string    `json:"region,omitempty"`
+	Bucket         string    `json:"bucket"`
+	Prefix         string    `json:"prefix,omitempty"`
+	PathStyle      bool      `json:"pathStyle,omitempty"`
+	By             string    `json:"by,omitempty"`
+	At             time.Time `json:"at"`
+}
+
+// MaxDatabases bounds the databases, of all clusters, and MaxBuckets the
+// buckets.
+const (
+	MaxDatabases = 200
+	MaxBuckets   = 200
+)

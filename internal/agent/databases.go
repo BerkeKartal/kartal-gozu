@@ -61,6 +61,8 @@ func (e *Executor) database(ctx context.Context, cmd protocol.Command) (string, 
 	switch req.Op {
 	case protocol.DatabaseOverviewOp:
 		return e.databaseOverview(ctx, req.DatabaseTarget)
+	case protocol.DatabaseReplicationOp:
+		return e.databaseReplication(ctx, req.DatabaseTarget)
 	case protocol.DatabaseCancel, protocol.DatabaseTerminate:
 		if !e.AllowWrite {
 			return "", errWriteDisabled
@@ -75,15 +77,24 @@ func (e *Executor) database(ctx context.Context, cmd protocol.Command) (string, 
 	return "", fmt.Errorf("unsupported database operation %q", req.Op)
 }
 
-// databaseSecret reads the values of a Secret that is labelled for it.
-func (e *Executor) databaseSecret(ctx context.Context, ns, name string, keys ...string) ([]string, error) {
+// labelledSecret is a Secret that says what it may be used for.
+type labelledSecret struct {
+	where       string
+	annotations map[string]string
+	data        map[string]string
+}
+
+// readLabelled reads a Secret that carries a label, with the value "true":
+// protocol.DatabaseLabel or BucketLabel.
+func (e *Executor) readLabelled(ctx context.Context, ns, name, label string) (*labelledSecret, error) {
 	if !e.namespaceAllowed(ns) {
 		return nil, fmt.Errorf("namespace %q is outside this agent's scope", ns)
 	}
 	where := "Secret " + ns + "/" + name
 	var sec struct {
 		Metadata struct {
-			Labels map[string]string `json:"labels"`
+			Labels      map[string]string `json:"labels"`
+			Annotations map[string]string `json:"annotations"`
 		} `json:"metadata"`
 		Data map[string]string `json:"data"`
 	}
@@ -99,45 +110,44 @@ func (e *Executor) databaseSecret(ctx context.Context, ns, name string, keys ...
 	if json.Unmarshal(b, &sec) != nil {
 		return nil, fmt.Errorf("%s cannot be read", where)
 	}
-	if sec.Metadata.Labels[protocol.DatabaseLabel] != "true" {
-		return nil, fmt.Errorf("%s is not labelled %s=true: until it is, the agent does not use it", where, protocol.DatabaseLabel)
+	if sec.Metadata.Labels[label] != "true" {
+		return nil, fmt.Errorf("%s is not labelled %s=true: until it is, the agent does not use it", where, label)
 	}
-	out := make([]string, len(keys))
-	for i, k := range keys {
-		if k == "" {
-			continue
-		}
-		v, ok := sec.Data[k]
-		if !ok {
-			return nil, fmt.Errorf("%s has no key %s", where, k)
-		}
-		plain, err := base64.StdEncoding.DecodeString(v)
-		if err != nil {
-			return nil, fmt.Errorf("%s: the key %s cannot be read", where, k)
-		}
-		out[i] = string(plain)
+	return &labelledSecret{where: where, annotations: sec.Metadata.Annotations, data: sec.Data}, nil
+}
+
+// value is what the Secret has under a key.
+func (s *labelledSecret) value(key string) (string, error) {
+	v, ok := s.data[key]
+	if !ok {
+		return "", fmt.Errorf("%s has no key %s", s.where, key)
 	}
-	return out, nil
+	plain, err := base64.StdEncoding.DecodeString(v)
+	if err != nil {
+		return "", fmt.Errorf("%s: the key %s cannot be read", s.where, key)
+	}
+	return string(plain), nil
+}
+
+// databasePassword reads a database's password.
+func (e *Executor) databasePassword(ctx context.Context, t protocol.DatabaseTarget) (string, error) {
+	s, err := e.readLabelled(ctx, t.Namespace, t.Secret, protocol.DatabaseLabel)
+	if err != nil {
+		return "", err
+	}
+	return s.value(t.PasswordKey)
 }
 
 // openDatabase signs in to a database.
 func (e *Executor) openDatabase(ctx context.Context, t protocol.DatabaseTarget) (*pg.Conn, error) {
-	userKey := t.UserKey
-	if t.User != "" {
-		userKey = ""
-	}
-	vals, err := e.databaseSecret(ctx, t.Namespace, t.Secret, t.PasswordKey, userKey)
+	password, err := e.databasePassword(ctx, t)
 	if err != nil {
 		return nil, err
 	}
-	user := t.User
-	if user == "" {
-		user = vals[1]
-	}
-	c, err := pg.Connect(ctx, pg.Config{Host: t.Service + "." + t.Namespace + ".svc", Port: t.Port, User: user, Password: vals[0],
+	c, err := pg.Connect(ctx, pg.Config{Host: t.Service + "." + t.Namespace + ".svc", Port: t.Port, User: t.User, Password: password,
 		Database: t.Database, TLS: t.TLS, AppName: "kartal-gozu", Dial: e.DatabaseDial})
 	if err != nil {
-		if pg.IsCode(err, "28P01") && strings.TrimSpace(vals[0]) != vals[0] {
+		if pg.IsCode(err, "28P01") && strings.TrimSpace(password) != password {
 			return nil, fmt.Errorf("%w; the Secret's value starts or ends with a space or a line break, which may not be the password's", err)
 		}
 		return nil, fmt.Errorf("signing in to %s/%s:%d failed: %w", t.Namespace, t.Service, t.Port, err)
@@ -161,12 +171,20 @@ func look(ctx context.Context, c *pg.Conn, sql string, args ...string) (*pg.Resu
 // Each statement starts with a comment that names it, for whoever finds it
 // in the server's log (and for the servers of the tests and the demo).
 const (
+	// sqlLag is how many seconds behind a replica is. One that replayed all
+	// it received is not behind, as long as it still receives; one that
+	// does not is as old as the last transaction it has.
+	sqlLag = `case when not pg_is_in_recovery() then null
+  when pg_last_wal_receive_lsn() = pg_last_wal_replay_lsn() and exists (select 1 from pg_stat_wal_receiver) then 0
+  else extract(epoch from clock_timestamp() - pg_last_xact_replay_timestamp()) end`
+
 	sqlServer = `/* kartal-gozu: server */ select version(), current_setting('server_version_num'), pg_is_in_recovery(),
  extract(epoch from clock_timestamp() - pg_postmaster_start_time()), current_setting('max_connections'), current_user,
  (select rolsuper from pg_roles where rolname = current_user),
  pg_has_role(current_user, 'pg_read_all_stats', 'usage'), pg_has_role(current_user, 'pg_signal_backend', 'usage'),
- case when not pg_is_in_recovery() then null when pg_last_wal_receive_lsn() = pg_last_wal_replay_lsn() then 0
-  else extract(epoch from clock_timestamp() - pg_last_xact_replay_timestamp()) end`
+ ` + sqlLag + `, host(inet_server_addr())`
+
+	sqlReplication = `/* kartal-gozu: replication */ select pg_is_in_recovery(), ` + sqlLag + `, pg_has_role(current_user, 'pg_read_all_stats', 'usage')`
 
 	sqlDatabases = `/* kartal-gozu: databases */ select d.datname,
  case when has_database_privilege(d.oid, 'connect') or pg_has_role(current_user, 'pg_read_all_stats', 'usage') then pg_database_size(d.oid) end,
@@ -199,7 +217,8 @@ const (
 
 	sqlReplicas = `/* kartal-gozu: replicas */ select application_name, host(client_addr), state, sync_state,
  pg_wal_lsn_diff(case when pg_is_in_recovery() then pg_last_wal_receive_lsn() else pg_current_wal_lsn() end, replay_lsn),
- extract(epoch from replay_lag) from pg_stat_replication order by 1, 2 limit 100`
+ extract(epoch from replay_lag),
+ exists (select 1 from pg_replication_slots s where s.active_pid = pg_stat_replication.pid and s.slot_type = 'logical') from pg_stat_replication order by 1, 2 limit 100`
 
 	sqlSlots = `/* kartal-gozu: slots */ select slot_name, slot_type, active,
  pg_wal_lsn_diff(case when pg_is_in_recovery() then pg_last_wal_receive_lsn() else pg_current_wal_lsn() end, restart_lsn)
@@ -273,6 +292,40 @@ func (r row) maybeSecs(i int) *float64 {
 	return &f
 }
 
+// replica is a row of sqlReplicas.
+func (r row) replica() protocol.DatabaseReplica {
+	return protocol.DatabaseReplica{Name: r.str(0), Client: r.str(1), State: r.str(2), Sync: r.str(3), Bytes: r.maybeNum(4), Lag: r.maybeSecs(5), Logical: r.yes(6)}
+}
+
+// databaseReplication tells who follows a server, in as few questions as
+// it takes: it is asked every few minutes.
+func (e *Executor) databaseReplication(ctx context.Context, t protocol.DatabaseTarget) (string, error) {
+	c, err := e.openDatabase(ctx, t)
+	if err != nil {
+		return "", err
+	}
+	defer c.Close()
+	if _, err := serverMajor(ctx, c); err != nil {
+		return "", err
+	}
+	res, err := look(ctx, c, sqlReplication)
+	if err != nil {
+		return "", err
+	}
+	if len(res.Rows) != 1 {
+		return "", errors.New("the server says nothing of itself")
+	}
+	s := row(res.Rows[0])
+	out := protocol.DatabaseReplication{Replica: s.yes(0), ReplayLag: s.maybeSecs(1), SeesAll: s.yes(2), Replicas: []protocol.DatabaseReplica{}}
+	if res, err = look(ctx, c, sqlReplicas); err != nil {
+		return "", err
+	}
+	for _, r := range res.Rows {
+		out.Replicas = append(out.Replicas, row(r).replica())
+	}
+	return marshal(out)
+}
+
 func (e *Executor) databaseOverview(ctx context.Context, t protocol.DatabaseTarget) (string, error) {
 	began := time.Now()
 	c, err := e.openDatabase(ctx, t)
@@ -296,7 +349,7 @@ func (e *Executor) databaseOverview(ctx context.Context, t protocol.DatabaseTarg
 	s := row(res.Rows[0])
 	out.Version, out.Replica, out.Uptime = s.str(0), s.yes(2), s.real(3)
 	out.MaxConnections, out.User, out.Superuser = int(s.num(4)), s.str(5), s.yes(6)
-	out.SeesAll, out.Signals, out.ReplayLag = s.yes(7), s.yes(8), s.maybeSecs(9)
+	out.SeesAll, out.Signals, out.ReplayLag, out.Address = s.yes(7), s.yes(8), s.maybeSecs(9), s.str(10)
 
 	// A part that fails (a privilege, a lock) leaves the others.
 	each := func(part, sql string, f func(row)) {
@@ -340,9 +393,7 @@ func (e *Executor) databaseOverview(ctx context.Context, t protocol.DatabaseTarg
 		}
 	})
 	e.databaseStatements(ctx, c, &out)
-	each("replicas", sqlReplicas, func(r row) {
-		out.Replicas = append(out.Replicas, protocol.DatabaseReplica{Name: r.str(0), Client: r.str(1), State: r.str(2), Sync: r.str(3), Bytes: r.maybeNum(4), Lag: r.maybeSecs(5)})
-	})
+	each("replicas", sqlReplicas, func(r row) { out.Replicas = append(out.Replicas, r.replica()) })
 	each("slots", sqlSlots, func(r row) {
 		out.Slots = append(out.Slots, protocol.DatabaseSlot{Name: r.str(0), Type: r.str(1), Active: r.yes(2), Bytes: r.maybeNum(3)})
 	})

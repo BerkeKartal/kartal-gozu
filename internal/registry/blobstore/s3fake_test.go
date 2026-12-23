@@ -2,6 +2,8 @@ package blobstore
 
 import (
 	"net/http"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -13,6 +15,15 @@ import (
 func newFakeS3(t *testing.T) *s3test.Fake {
 	f := s3test.New(t)
 	f.Verify = func(r *http.Request) bool {
+		if q := r.URL.Query(); q.Has("X-Amz-Signature") {
+			at, err := time.Parse("20060102T150405Z", q.Get("X-Amz-Date"))
+			secs, _ := strconv.Atoi(q.Get("X-Amz-Expires"))
+			got := q.Get("X-Amz-Signature")
+			q.Del("X-Amz-Signature")
+			u := *r.URL
+			u.Scheme, u.Host, u.RawQuery = "http", r.Host, q.Encode()
+			return err == nil && strings.HasSuffix(presignV4(u, f.Access, f.Secret, "us-east-1", secs, at), "&X-Amz-Signature="+got)
+		}
 		at, err := time.Parse("20060102T150405Z", r.Header.Get("X-Amz-Date"))
 		if err != nil {
 			return false

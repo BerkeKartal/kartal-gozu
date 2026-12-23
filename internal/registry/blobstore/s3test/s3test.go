@@ -1,11 +1,12 @@
-// Package s3test is a fake S3 for tests: as much of it as the registry's
-// S3 store uses, path-style: objects, ranges, listing in pages, multipart
-// uploads. It checks a body against the SHA-256 it was signed with, as S3
-// does, and a request's signature with Verify, when set.
+// Package s3test is a fake S3 for tests and the demo: as much of it as the
+// registry's S3 store, the backups and the bucket pages use, path-style:
+// objects, ranges, listing in pages and by directory, multipart uploads,
+// links signed in the URL, and a bucket's rules. It checks a body against
+// the SHA-256 it was signed with, as S3 does, and a request's signature
+// with Verify, when set.
 package s3test
 
 import (
-	"bytes"
 	"crypto/md5"
 	"crypto/sha256"
 	"encoding/base64"
@@ -15,11 +16,12 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
-	"testing"
 	"time"
 )
 
@@ -41,7 +43,16 @@ type Fake struct {
 	Page  int
 	Fail  int
 	Clock func() time.Time
-	asked []string
+	// Lifecycle is the bucket's rules as they were put, empty for none;
+	// Transition the setting that goes with them in a header; Versioning
+	// the state of the bucket's.
+	Lifecycle, Transition, Versioning string
+	// NoContent says that there are no rules with 204, as Garage does,
+	// and not with an error.
+	NoContent bool
+	// Hidden are keys that the access key may not read.
+	Hidden map[string]bool
+	asked  []string
 }
 
 // Object is an object of the bucket.
@@ -50,14 +61,48 @@ type Object struct {
 	Mod  time.Time
 	// Sum is the SHA-256 the object was stored with, as metadata.
 	Sum string
+	// Class is its storage class, when not the usual one.
+	Class string
+	// Size is said in listings instead of the data's, for files that are
+	// only made up.
+	Size int64
+}
+
+func (o Object) size() int64 { return max(o.Size, int64(len(o.Data))) }
+
+// ReadAt gives the object's data, and zeros up to the size it is said to have.
+func (o Object) ReadAt(p []byte, off int64) (int, error) {
+	n := min(int64(len(p)), o.size()-off)
+	if n <= 0 {
+		return 0, io.EOF
+	}
+	clear(p[:n])
+	if off < int64(len(o.Data)) {
+		copy(p[:n], o.Data[off:])
+	}
+	if n < int64(len(p)) {
+		return int(n), io.EOF
+	}
+	return int(n), nil
+}
+
+func (o Object) etag() string {
+	sum := md5.Sum(o.Data)
+	return `"` + hex.EncodeToString(sum[:]) + `"`
 }
 
 // New starts a fake S3, closed when the test ends.
-func New(t testing.TB) *Fake {
+func New(t interface{ Cleanup(func()) }) *Fake {
+	f := Start()
+	t.Cleanup(f.Close)
+	return f
+}
+
+// Start starts one that goes on until it is closed.
+func Start() *Fake {
 	f := &Fake{Bucket: "kartal", Access: "AKFAKE", Secret: "secret/fake+key", Objects: map[string]Object{}, Uploads: map[string]map[int][]byte{},
 		Page: 1000, Clock: time.Now}
 	f.Server = httptest.NewServer(http.HandlerFunc(f.serve))
-	t.Cleanup(f.Close)
 	return f
 }
 
@@ -107,8 +152,23 @@ func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 		f.error(w, http.StatusInternalServerError, "InternalError", "try again")
 		return
 	}
-	if !strings.HasPrefix(r.Header.Get("Authorization"), "AWS4-HMAC-SHA256 Credential="+f.Access+"/") || (f.Verify != nil && !f.Verify(r)) {
+	q := r.URL.Query()
+	signed := strings.HasPrefix(r.Header.Get("Authorization"), "AWS4-HMAC-SHA256 Credential="+f.Access+"/")
+	if link := q.Has("X-Amz-Signature"); link {
+		at, _ := time.Parse("20060102T150405Z", q.Get("X-Amz-Date"))
+		secs, _ := strconv.Atoi(q.Get("X-Amz-Expires"))
+		if f.Clock().After(at.Add(time.Duration(secs) * time.Second)) {
+			f.error(w, http.StatusForbidden, "AccessDenied", "Request has expired")
+			return
+		}
+		signed = strings.HasPrefix(q.Get("X-Amz-Credential"), f.Access+"/") && r.Method == http.MethodGet
+	}
+	if !signed || (f.Verify != nil && !f.Verify(r)) {
 		f.error(w, http.StatusForbidden, "SignatureDoesNotMatch", "the signature does not match")
+		return
+	}
+	if r.ContentLength < 0 {
+		f.error(w, http.StatusLengthRequired, "MissingContentLength", "You must provide the Content-Length HTTP header.")
 		return
 	}
 	bucket, key, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/")
@@ -117,16 +177,25 @@ func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	body, _ := io.ReadAll(r.Body)
-	if sha := r.Header.Get("X-Amz-Content-Sha256"); sha != "UNSIGNED-PAYLOAD" && sha != sha256Hex(body) {
+	if sha := r.Header.Get("X-Amz-Content-Sha256"); sha != "UNSIGNED-PAYLOAD" && sha != sha256Hex(body) && !q.Has("X-Amz-Signature") {
 		f.error(w, http.StatusBadRequest, "XAmzContentSHA256Mismatch", "the body is not what was signed")
 		return
 	}
-	q := r.URL.Query()
 	switch {
 	case key == "" && r.Method == http.MethodHead:
 		w.WriteHeader(http.StatusOK)
 	case key == "" && r.Method == http.MethodGet && q.Get("list-type") == "2":
-		f.list(w, q.Get("prefix"), q.Get("continuation-token"))
+		f.list(w, q)
+	case key == "" && q.Has("lifecycle"):
+		f.lifecycle(w, r, body)
+	case key == "" && r.Method == http.MethodGet && q.Has("versioning"):
+		status := ""
+		if f.Versioning != "" {
+			status = "<Status>" + f.Versioning + "</Status>"
+		}
+		fmt.Fprint(w, "<VersioningConfiguration>"+status+"</VersioningConfiguration>")
+	case key != "" && f.Hidden[key]:
+		f.error(w, http.StatusForbidden, "AccessDenied", "Access Denied")
 	case r.Method == http.MethodPost && q.Has("uploads"):
 		f.nextID++
 		id := "up+" + strconv.Itoa(f.nextID) + "/x="
@@ -190,14 +259,21 @@ func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		w.Header().Set("Last-Modified", o.Mod.UTC().Format(http.TimeFormat))
+		w.Header().Set("ETag", o.etag())
 		if o.Sum != "" {
 			w.Header().Set("X-Amz-Meta-Sha256", o.Sum)
 		}
+		if o.Class != "" {
+			w.Header().Set("X-Amz-Storage-Class", o.Class)
+		}
+		if d := q.Get("response-content-disposition"); d != "" {
+			w.Header().Set("Content-Disposition", d)
+		}
 		if r.Method == http.MethodHead {
-			w.Header().Set("Content-Length", strconv.Itoa(len(o.Data)))
+			w.Header().Set("Content-Length", strconv.FormatInt(o.size(), 10))
 			return
 		}
-		http.ServeContent(w, r, "", o.Mod, bytes.NewReader(o.Data))
+		http.ServeContent(w, r, "", o.Mod, io.NewSectionReader(o, 0, o.size()))
 	case r.Method == http.MethodDelete:
 		delete(f.Objects, key)
 		w.WriteHeader(http.StatusNoContent)
@@ -206,33 +282,111 @@ func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (f *Fake) list(w http.ResponseWriter, prefix, token string) {
-	after := ""
-	if token != "" {
+func (f *Fake) list(w http.ResponseWriter, q url.Values) {
+	prefix, delimiter, after := q.Get("prefix"), q.Get("delimiter"), ""
+	if token := q.Get("continuation-token"); token != "" {
 		b, _ := base64.StdEncoding.DecodeString(token)
 		after = string(b)
 	}
-	var keys []string
+	page := f.Page
+	if n, err := strconv.Atoi(q.Get("max-keys")); err == nil {
+		page = min(page, n)
+	}
+	// Files, and with a delimiter the directories they are in, in the
+	// order of their names.
+	var names []string
+	dirs := map[string]bool{}
 	for k := range f.Objects {
-		if strings.HasPrefix(k, prefix) && k > after {
-			keys = append(keys, k)
+		if !strings.HasPrefix(k, prefix) {
+			continue
+		}
+		if delimiter != "" {
+			if i := strings.Index(k[len(prefix):], delimiter); i >= 0 {
+				k = k[:len(prefix)+i+len(delimiter)]
+				if dirs[k] {
+					continue
+				}
+				dirs[k] = true
+			}
+		}
+		if k > after {
+			names = append(names, k)
 		}
 	}
-	sort.Strings(keys)
-	truncated := len(keys) > f.Page
+	slices.Sort(names)
+	truncated := len(names) > page
 	if truncated {
-		keys = keys[:f.Page]
+		names = names[:page]
+	}
+	// XML cannot hold all that a name may.
+	said := func(name string) string {
+		if q.Get("encoding-type") == "url" {
+			return url.QueryEscape(name)
+		}
+		var b strings.Builder
+		xml.EscapeText(&b, []byte(name))
+		return b.String()
 	}
 	var b strings.Builder
 	b.WriteString("<ListBucketResult><IsTruncated>" + strconv.FormatBool(truncated) + "</IsTruncated>")
+	if q.Get("encoding-type") == "url" {
+		b.WriteString("<EncodingType>url</EncodingType>")
+	}
 	if truncated {
 		// Tokens with + / = in them, as S3's are.
-		b.WriteString("<NextContinuationToken>" + base64.StdEncoding.EncodeToString([]byte(keys[len(keys)-1])) + "</NextContinuationToken>")
+		b.WriteString("<NextContinuationToken>" + base64.StdEncoding.EncodeToString([]byte(names[len(names)-1])) + "</NextContinuationToken>")
 	}
-	for _, k := range keys {
+	for _, k := range names {
+		if dirs[k] {
+			fmt.Fprintf(&b, "<CommonPrefixes><Prefix>%s</Prefix></CommonPrefixes>", said(k))
+			continue
+		}
 		o := f.Objects[k]
-		fmt.Fprintf(&b, "<Contents><Key>%s</Key><Size>%d</Size><LastModified>%s</LastModified></Contents>", k, len(o.Data), o.Mod.UTC().Format("2006-01-02T15:04:05.000Z"))
+		class := o.Class
+		if class == "" {
+			class = "STANDARD"
+		}
+		fmt.Fprintf(&b, "<Contents><Key>%s</Key><Size>%d</Size><LastModified>%s</LastModified><ETag>%s</ETag><StorageClass>%s</StorageClass></Contents>",
+			said(k), o.size(), o.Mod.UTC().Format("2006-01-02T15:04:05.000Z"), strings.ReplaceAll(o.etag(), `"`, "&quot;"), class)
 	}
 	b.WriteString("</ListBucketResult>")
 	w.Write([]byte(b.String()))
+}
+
+func (f *Fake) lifecycle(w http.ResponseWriter, r *http.Request, body []byte) {
+	switch r.Method {
+	case http.MethodGet:
+		if f.Lifecycle == "" && f.NoContent {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		if f.Lifecycle == "" {
+			f.error(w, http.StatusNotFound, "NoSuchLifecycleConfiguration", "The lifecycle configuration does not exist")
+			return
+		}
+		if f.Transition != "" {
+			w.Header().Set("X-Amz-Transition-Default-Minimum-Object-Size", f.Transition)
+		}
+		fmt.Fprint(w, `<?xml version="1.0" encoding="UTF-8"?>`+"\n"+f.Lifecycle)
+	case http.MethodPut:
+		sum := md5.Sum(body)
+		if r.Header.Get("Content-MD5") != base64.StdEncoding.EncodeToString(sum[:]) {
+			f.error(w, http.StatusBadRequest, "InvalidRequest", "Missing required header for this request: Content-MD5")
+			return
+		}
+		var doc struct {
+			XMLName xml.Name `xml:"http://s3.amazonaws.com/doc/2006-03-01/ LifecycleConfiguration"`
+			Rules   []struct {
+				Status string `xml:"Status"`
+			} `xml:"Rule"`
+		}
+		if err := xml.Unmarshal(body, &doc); err != nil || len(doc.Rules) == 0 {
+			f.error(w, http.StatusBadRequest, "MalformedXML", "The XML you provided was not well-formed")
+			return
+		}
+		f.Lifecycle, f.Transition = string(body), r.Header.Get("X-Amz-Transition-Default-Minimum-Object-Size")
+	case http.MethodDelete:
+		f.Lifecycle, f.Transition = "", ""
+		w.WriteHeader(http.StatusNoContent)
+	}
 }

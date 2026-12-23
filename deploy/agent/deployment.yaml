@@ -85,6 +85,18 @@ spec:
             # version. Point it at a mirror when nodes cannot reach Docker Hub.
             # - name: KARTAL_POSTGRES_IMAGE
             #   value: registry.example.org/library/postgres:{major}-alpine
+            # The buckets module (switched on in the UI too): S3 buckets, with the
+            # keys of Secrets labelled kartal-gozu.io/bucket=true, used only for
+            # the services their annotation kartal-gozu.io/endpoints lists. Files'
+            # names and sizes, and the rules that delete old ones.
+            - name: KARTAL_BUCKETS
+              value: "false"
+            # Let admins download files, and make links to them that end.
+            - name: KARTAL_BUCKET_FILES
+              value: "false"
+            # Let admins change the rules that delete old files.
+            - name: KARTAL_BUCKET_RULES
+              value: "false"
             # Prometheus and Elasticsearch servers that only this cluster reaches,
             # which Explore may query through this agent: their base URLs,
             # separated by commas. The agent reaches nothing else for it.

@@ -16,6 +16,7 @@ import (
 
 	"github.com/BerkeKartal/kartal-gozu/internal/alert"
 	"github.com/BerkeKartal/kartal-gozu/internal/auth"
+	"github.com/BerkeKartal/kartal-gozu/internal/buckets"
 	"github.com/BerkeKartal/kartal-gozu/internal/dbtarget"
 	"github.com/BerkeKartal/kartal-gozu/internal/protocol"
 	"github.com/BerkeKartal/kartal-gozu/internal/settings"
@@ -54,7 +55,7 @@ func newDatabaseServer(t *testing.T, on bool, capabilities ...string) *dbEnv {
 		Users: map[string]auth.User{viewerTok: {Name: "ekip", Role: auth.Viewer}, operatorTok: {Name: "nobet", Role: auth.Operator},
 			teamAdmTok: auth.NewUser("lead", []auth.Grant{team}), otherTok: auth.NewUser("elsewhere", []auth.Grant{other})},
 		AdminToken: adminTok, StaleAfter: time.Minute, MaxPollWait: time.Second, CommandTimeout: time.Second,
-		Alerts: e.alerts, Settings: e.keeper, Databases: dbtarget.New(e.keeper),
+		Alerts: e.alerts, Settings: e.keeper, Databases: dbtarget.New(e.keeper), Buckets: buckets.New(e.keeper),
 	}, e.st, slog.New(slog.NewTextHandler(e.logs, nil)))
 	if on {
 		if rec := do(e.s, "PUT", "/api/v1/modules/databases", adminTok, `{"on":true}`); rec.Code != 200 {
@@ -552,7 +553,8 @@ func TestModules(t *testing.T) {
 	e := newDatabaseServer(t, false, allDB...)
 	var v modulesView
 	e.call("GET", "/api/v1/modules", adminTok, "", 200, &v)
-	want := []moduleView{{Name: "registry"}, {Name: "logs"}, {Name: "databases", Installed: true, Clusters: []string{"demo"}, All: 2}}
+	want := []moduleView{{Name: "registry"}, {Name: "logs"}, {Name: "databases", Installed: true, Clusters: []string{"demo"}, All: 2},
+		{Name: "buckets", Installed: true, All: 2}}
 	b, _ := json.Marshal(v.Modules)
 	if w, _ := json.Marshal(want); string(b) != string(w) {
 		t.Errorf("modules: %s", b)

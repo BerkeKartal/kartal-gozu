@@ -35,6 +35,7 @@ import (
 	"github.com/BerkeKartal/kartal-gozu/internal/appmetrics"
 	"github.com/BerkeKartal/kartal-gozu/internal/apptarget"
 	"github.com/BerkeKartal/kartal-gozu/internal/auth"
+	"github.com/BerkeKartal/kartal-gozu/internal/buckets"
 	"github.com/BerkeKartal/kartal-gozu/internal/collect"
 	"github.com/BerkeKartal/kartal-gozu/internal/dashboard"
 	"github.com/BerkeKartal/kartal-gozu/internal/datasource"
@@ -165,6 +166,7 @@ func run(listen, adminToken string, namespaces int, withLDAP, withRegistry bool,
 		AppTargets:     apptarget.New(keeper),
 		Settings:       keeper,
 		Databases:      dbtarget.New(keeper),
+		Buckets:        buckets.New(keeper),
 		// The clusters are scanned for security once they are up, then daily.
 		SecurityScanEvery: 24 * time.Hour,
 		LogRules:          logRules,
@@ -271,6 +273,10 @@ func run(listen, adminToken string, namespaces int, withLDAP, withRegistry bool,
 		return err
 	}
 	databases := databaseDialer()
+	if err := demoBucketModule(ctx, keeper, cfg.Buckets, clusters[0].kube); err != nil {
+		return err
+	}
+	bucketHTTP := newDemoBuckets(ctx).client()
 	// Two log rules: team-03's app fails a share of its requests, and
 	// nothing times out.
 	for _, r := range []settings.LogRule{
@@ -301,8 +307,9 @@ func run(listen, adminToken string, namespaces int, withLDAP, withRegistry bool,
 				// The fake API holds a made-up password for the scan to find.
 				AllowSecurity: true, SecurityKey: []byte(fmt.Sprintf("demo-security-key-%02d", i)),
 				AllowAppScan: true, AppDial: weakApp,
-				// Staging's agent is not set up for databases.
-				AllowDatabases: i == 0, AllowConsole: i == 0, AllowBackups: i == 0, DatabaseDial: databases},
+				// Staging's agent is not set up for databases, nor buckets.
+				AllowDatabases: i == 0, AllowConsole: i == 0, AllowBackups: i == 0, DatabaseDial: databases,
+				AllowBuckets: i == 0, AllowBucketFiles: i == 0, AllowBucketRules: i == 0, BucketHTTP: bucketHTTP},
 			Interval:    5 * time.Second,
 			PollWait:    15 * time.Second,
 			Concurrency: 2,

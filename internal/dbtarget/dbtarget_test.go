@@ -22,7 +22,7 @@ func TestNormalize(t *testing.T) {
 		t.Fatal(err)
 	}
 	if b := d.Backup; d.Port != 5432 || d.TLS != "prefer" || b.KeepDays != 14 || b.TimeZone != "Etc/UTC" || b.Endpoint != "https://s3.example.org" || b.Prefix != "db" ||
-		b.AccessKey != "accessKey" || b.MaxGB != 20 {
+		b.MaxGB != 20 {
 		t.Errorf("%+v", d)
 	}
 	for name, change := range map[string]func(*settings.Database){

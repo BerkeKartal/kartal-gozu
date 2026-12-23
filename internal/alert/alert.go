@@ -87,6 +87,9 @@ var titles = map[string]string{
 	AppFinding:                "App scan finding",
 	BackupFailed:              "Database backup failed",
 	BackupLate:                "No recent database backup",
+	ReplicaBehind:             "Database replica behind",
+	ReplicaMissing:            "Database replica missing",
+	DatabaseUnwatched:         "Database cannot be watched",
 	RestoreFailed:             "Database backup does not restore",
 }
 
@@ -345,7 +348,7 @@ func (m *Manager) Observe(cluster string, snap *protocol.Snapshot, now time.Time
 // than its snapshot finds.
 var ownedElsewhere = map[string]bool{
 	"AgentOffline": true, MetricLimit: true, RolloutStuck: true, AgentVersion: true, SecurityFinding: true, AppFinding: true,
-	BackupFailed: true, BackupLate: true, RestoreFailed: true,
+	BackupFailed: true, BackupLate: true, RestoreFailed: true, ReplicaBehind: true, ReplicaMissing: true, DatabaseUnwatched: true,
 }
 
 // VolumeLevels are how full a volume may get, in percent, before it is a
@@ -598,6 +601,28 @@ func (m *Manager) ObserveDatabases(cluster string, alerts []Alert, now time.Time
 		found[a.key()] = a
 	}
 	m.update(cluster, found, func(a *Alert) bool { return a.Kind == BackupFailed || a.Kind == BackupLate || a.Kind == RestoreFailed }, true, now)
+}
+
+// The kinds of the alerts about databases' replicas: one that is too far
+// behind, fewer than there should be, and a database that does not say.
+const (
+	ReplicaBehind     = "ReplicaBehind"
+	ReplicaMissing    = "ReplicaMissing"
+	DatabaseUnwatched = "DatabaseUnwatched"
+)
+
+// ObserveReplicas replaces a cluster's alerts about its databases'
+// replicas, but those of the objects that unknown names: what they are like
+// now could not be found out.
+func (m *Manager) ObserveReplicas(cluster string, alerts []Alert, unknown []string, now time.Time) {
+	found := map[string]Alert{}
+	for _, a := range alerts {
+		a.Cluster = cluster
+		found[a.key()] = a
+	}
+	m.update(cluster, found, func(a *Alert) bool {
+		return (a.Kind == ReplicaBehind || a.Kind == ReplicaMissing || a.Kind == DatabaseUnwatched) && !slices.Contains(unknown, a.Object)
+	}, true, now)
 }
 
 // The kinds of the image registry's alerts, which belong to no cluster.

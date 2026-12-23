@@ -35,6 +35,11 @@ func (o *backupObj) labels() map[string]any {
 
 // PutSecret adds a Secret, with labels, that is read whole.
 func (f *Server) PutSecret(ns, name string, labels map[string]string, data map[string]string) {
+	f.PutAnnotatedSecret(ns, name, labels, nil, data)
+}
+
+// PutAnnotatedSecret adds a Secret with annotations too.
+func (f *Server) PutAnnotatedSecret(ns, name string, labels, annotations, data map[string]string) {
 	raw := map[string][]byte{}
 	for k, v := range data {
 		raw[k] = []byte(v)
@@ -45,7 +50,7 @@ func (f *Server) PutSecret(ns, name string, labels map[string]string, data map[s
 		f.secrets = map[string]map[string]any{}
 	}
 	f.secrets[ns+"/"+name] = map[string]any{"kind": "Secret", "apiVersion": "v1", "type": "Opaque",
-		"metadata": map[string]any{"name": name, "namespace": ns, "labels": labels}, "data": raw}
+		"metadata": map[string]any{"name": name, "namespace": ns, "labels": labels, "annotations": annotations}, "data": raw}
 }
 
 // FailJobs makes the Jobs made for backups from now on fail: container

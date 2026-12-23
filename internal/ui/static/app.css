@@ -1234,10 +1234,10 @@ table.flat tr.chosen td { background: var(--accent-soft); }
   .field-row.app-user { grid-template-columns: minmax(0, 1fr); }
 }
 
-/* The databases (databases.js), a space of their own. */
-.shell.space-databases, .space-card.databases { --accent: #8db4ff; --accent-soft: rgba(141, 180, 255, .13); --accent-ink: #04122e; }
-[data-theme="light"] .shell.space-databases, [data-theme="light"] .space-card.databases { --accent: #2b56b0; --accent-soft: rgba(43, 86, 176, .10); --accent-ink: #ffffff; }
-.shell.space-databases .ns-picker { display: none; }
+/* The databases and the buckets (databases.js, buckets.js), a space of their own. */
+.shell.space-data, .space-card.data { --accent: #8db4ff; --accent-soft: rgba(141, 180, 255, .13); --accent-ink: #04122e; }
+[data-theme="light"] .shell.space-data, [data-theme="light"] .space-card.data { --accent: #2b56b0; --accent-soft: rgba(43, 86, 176, .10); --accent-ink: #ffffff; }
+.shell.space-data .ns-picker { display: none; }
 .dbx-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 14px; margin-bottom: 4px; }
 .dbx-head h2 { margin: 0; font-family: var(--font-head); font-size: 20px; font-weight: 600; }
 .dbx-head .grow { flex: 1; }
@@ -1260,6 +1260,11 @@ table.dbx-wide td { vertical-align: top; }
 .dbx-input:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
 .dbx-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 8px 0; }
 table.dbx-rows td { white-space: pre-wrap; max-width: 60ch; overflow-wrap: anywhere; font-size: 12.5px; }
+.bkt-path { margin-bottom: 0; }
+.bkt-name { overflow-wrap: anywhere; }
+.bkt-icon { display: inline-block; width: 1.2em; color: var(--accent); }
+.bkt-link { display: grid; gap: 6px; }
+.bkt-link textarea { width: 100%; resize: vertical; font-size: 12px; overflow-wrap: anywhere; }
 .dialog fieldset { margin: 0; padding: 10px 12px 12px; border: 1px solid var(--line); border-radius: var(--radius); min-width: 0; }
 .dialog fieldset legend { padding: 0 6px; font-size: 13px; font-weight: 600; }
 .dialog fieldset .field-row { margin-top: 10px; }

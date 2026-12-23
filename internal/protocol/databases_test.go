@@ -9,7 +9,7 @@ func goodPlan() BackupPlan {
 	return BackupPlan{ID: "0123456789ab", Name: "shop", Dir: "db/main/shop",
 		DatabaseTarget: DatabaseTarget{Namespace: "shop", Service: "postgres", Port: 5432, Database: "shop", User: "kartal", Secret: "shop-db", PasswordKey: "password", TLS: "prefer"},
 		Hour:           3, Minute: 30, TimeZone: "Europe/Istanbul", KeepDays: 14, MaxGB: 20,
-		Bucket: BackupBucket{Endpoint: "https://s3.example.org", Bucket: "backups", Secret: "backup-bucket", AccessKey: "accessKey", SecretKey: "secretKey"}}
+		Bucket: BucketPlace{Endpoint: "https://s3.example.org", Bucket: "backups", Secret: "backup-bucket"}}
 }
 
 // What reaches a shell, a CronJob or a bucket's paths is looked at first,
@@ -20,7 +20,6 @@ func TestBackupPlanCheck(t *testing.T) {
 	}
 	good := map[string]func(*BackupPlan){
 		"a name in another script": func(p *BackupPlan) { p.Database, p.User = "müşteri db", "çağrı" },
-		"the user from the Secret": func(p *BackupPlan) { p.User, p.UserKey = "", "username" },
 		"no prefix":                func(p *BackupPlan) { p.Bucket.Prefix, p.Dir = "", "main/shop" },
 		"a port in the endpoint":   func(p *BackupPlan) { p.Bucket.Endpoint = "http://s3.s3.svc:7070" },
 		"the longest name":         func(p *BackupPlan) { p.Name = strings.Repeat("a", 37) },
@@ -68,7 +67,7 @@ func TestBackupPlanCheck(t *testing.T) {
 		"a bucket in another's":         func(p *BackupPlan) { p.Bucket.Bucket = "a/b" },
 		"a prefix above":                func(p *BackupPlan) { p.Bucket.Prefix = "../x" },
 		"no bucket Secret":              func(p *BackupPlan) { p.Bucket.Secret = "" },
-		"no secret key":                 func(p *BackupPlan) { p.Bucket.SecretKey = "" },
+		"two endpoints":                 func(p *BackupPlan) { p.Bucket.Endpoint = "https://s3.example.org,https://evil.example" },
 		"a region with a space in it":   func(p *BackupPlan) { p.Bucket.Region = "us east" },
 		"a region that ends the header": func(p *BackupPlan) { p.Bucket.Region = "us\r\nx" },
 	}

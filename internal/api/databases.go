@@ -137,6 +137,7 @@ func (s *Server) databasesSwitched(on bool) {
 		s.backups.mu.Unlock()
 		if !on && s.cfg.Alerts != nil {
 			s.cfg.Alerts.ObserveDatabases(ci.Name, nil, now)
+			s.cfg.Alerts.ObserveReplicas(ci.Name, nil, nil, now)
 		}
 	}
 	s.backups.now()
@@ -407,12 +408,15 @@ type databaseView struct {
 	Known  bool                    `json:"known"`
 	Runs   []protocol.BackupResult `json:"runs,omitempty"`
 	Drills []protocol.BackupResult `json:"drills,omitempty"`
+	// Replication is how its replicas are, when they are watched and were
+	// looked at.
+	Replication *replicaView `json:"replication,omitempty"`
 }
 
 func (s *Server) databaseView(d settings.Database, history bool) databaseView {
 	h, st, known := s.backupHealth(d, s.now())
 	v := databaseView{Database: d, Address: dbtarget.Address(d), Late: h.late, Problem: h.problem, Known: known,
-		LastBackup: newest(st.Runs, "done"), LastDrill: newest(st.Drills, "done", "failed", "running")}
+		LastBackup: newest(st.Runs, "done"), LastDrill: newest(st.Drills, "done", "failed", "running"), Replication: s.replicaView(d)}
 	if len(st.Runs) > 0 {
 		v.LastRun = &st.Runs[0]
 	}
@@ -490,8 +494,8 @@ func (s *Server) databaseOne(w http.ResponseWriter, r *http.Request) {
 
 // ---------------------------------------------------------------- changes
 
-const databaseFields = `{"name", "namespace", "service", "port", "database", "user" or "userKey", "secret", "passwordKey", "tls", "console", ` +
-	`"backup": {"enabled", "hour", "minute", "timeZone", "keepDays", "maxGB", "drillDays", "endpoint", "region", "bucket", "prefix", "pathStyle", "secret", "accessKey", "secretKey"}}`
+const databaseFields = `{"name", "namespace", "service", "port", "database", "user", "secret", "passwordKey", "tls", "console", "replicas", "lagSeconds", ` +
+	`"backup": {"enabled", "hour", "minute", "timeZone", "keepDays", "maxGB", "drillDays", "endpoint", "region", "bucket", "prefix", "pathStyle", "secret"}}`
 
 func databaseError(w http.ResponseWriter, err error) bool {
 	var invalid *settings.InvalidError
@@ -691,13 +695,19 @@ func (s *Server) databaseOverview(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadGateway, err.Error())
 		return
 	}
-	if r.URL.Query().Get("mask") != "true" {
-		writeRawJSON(w, r, res.Output)
-		return
-	}
 	var v protocol.DatabaseOverview
 	if err := json.Unmarshal([]byte(res.Output), &v); err != nil {
 		writeError(w, http.StatusBadGateway, "the agent's answer cannot be read: "+err.Error())
+		return
+	}
+	if ci, ok := s.st.Cluster(d.Cluster); ok {
+		v.Pod = podAt(ci.Snapshot, d.Namespace, v.Address)
+		for i := range v.Replicas {
+			v.Replicas[i].Pod = podAt(ci.Snapshot, d.Namespace, v.Replicas[i].Client)
+		}
+	}
+	if r.URL.Query().Get("mask") != "true" {
+		writeJSON(w, http.StatusOK, v)
 		return
 	}
 	for i := range v.Sessions {

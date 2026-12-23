@@ -26,6 +26,7 @@ import (
 	"github.com/BerkeKartal/kartal-gozu/internal/appmetrics"
 	"github.com/BerkeKartal/kartal-gozu/internal/apptarget"
 	"github.com/BerkeKartal/kartal-gozu/internal/auth"
+	"github.com/BerkeKartal/kartal-gozu/internal/buckets"
 	"github.com/BerkeKartal/kartal-gozu/internal/changes"
 	"github.com/BerkeKartal/kartal-gozu/internal/collect"
 	"github.com/BerkeKartal/kartal-gozu/internal/dashboard"
@@ -103,6 +104,9 @@ type Config struct {
 	// look at and back up (databases.go).
 	Settings  *settings.Keeper
 	Databases *dbtarget.Manager
+	// Buckets, when set, are the S3 buckets that admins look at
+	// (buckets.go).
+	Buckets *buckets.Manager
 	// LogRules, when set, count the log lines that match admins' queries.
 	LogRules *logwatch.Monitor
 	// Login, when set, lets people sign in with a name and password, for a
@@ -179,6 +183,13 @@ type Server struct {
 	// backups holds what the agents last said of the databases' backups
 	// (databases.go).
 	backups backupLooks
+	// bucketLooks holds what the buckets held when they were last counted,
+	// and downloads the files of them that are being downloaded.
+	bucketLooks bucketLooks
+	// replicas holds what the databases last said of their replicas
+	// (replicas.go).
+	replicas  replicaLooks
+	downloads downloads
 }
 
 // New returns the server. It answers under any path prefix (see
@@ -296,6 +307,9 @@ func New(cfg Config, st *store.Store, log *slog.Logger) *Server {
 	if cfg.Databases != nil {
 		s.routeDatabases(mux)
 	}
+	if cfg.Buckets != nil {
+		s.routeBuckets(mux)
+	}
 	if cfg.DataSources != nil {
 		cfg.DataSources.Attach(s.ask)
 	}
@@ -331,6 +345,8 @@ func (s *Server) Watch(ctx context.Context) {
 		s.scheduleSecurity(s.now())
 		s.scheduleApps(s.now())
 		s.scheduleBackups(s.now())
+		s.scheduleBuckets(s.now())
+		s.scheduleReplicas(s.now())
 		if s.cfg.Alerts == nil {
 			continue
 		}

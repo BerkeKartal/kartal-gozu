@@ -26,6 +26,7 @@ import (
 	"github.com/BerkeKartal/kartal-gozu/internal/appmetrics"
 	"github.com/BerkeKartal/kartal-gozu/internal/apptarget"
 	"github.com/BerkeKartal/kartal-gozu/internal/auth"
+	"github.com/BerkeKartal/kartal-gozu/internal/buckets"
 	"github.com/BerkeKartal/kartal-gozu/internal/collect"
 	"github.com/BerkeKartal/kartal-gozu/internal/config"
 	"github.com/BerkeKartal/kartal-gozu/internal/dashboard"
@@ -276,6 +277,7 @@ func run(log *slog.Logger) error {
 		AppTargets:        apptarget.New(keeper),
 		Settings:          keeper,
 		Databases:         dbtarget.New(keeper),
+		Buckets:           buckets.New(keeper),
 		LogRules:          logRules,
 		SessionTTL:        sessionTTL,
 		Version:           version,

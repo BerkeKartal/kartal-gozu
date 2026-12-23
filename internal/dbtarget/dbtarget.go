@@ -70,7 +70,7 @@ func Address(d settings.Database) string {
 // Target is where the agent finds a database.
 func Target(d settings.Database) protocol.DatabaseTarget {
 	return protocol.DatabaseTarget{Namespace: d.Namespace, Service: d.Service, Port: d.Port, Database: d.Database,
-		User: d.User, UserKey: d.UserKey, Secret: d.Secret, PasswordKey: d.PasswordKey, TLS: d.TLS}
+		User: d.User, Secret: d.Secret, PasswordKey: d.PasswordKey, TLS: d.TLS}
 }
 
 var notInDir = regexp.MustCompile(`[^A-Za-z0-9_-]+`)
@@ -84,20 +84,33 @@ func Dir(d settings.Database) string {
 	return cluster + "/" + d.Name
 }
 
+// BucketDir is where in the bucket a database's backups are: the prefix,
+// and its directory below that.
+func BucketDir(d settings.Database) string {
+	return strings.TrimPrefix(d.Backup.Prefix+"/", "/") + Dir(d) + "/"
+}
+
 // Plan is what the agent is told of a database's backups.
 func Plan(d settings.Database) protocol.BackupPlan {
 	b := d.Backup
 	return protocol.BackupPlan{ID: d.ID, Name: d.Name, Dir: Dir(d), DatabaseTarget: Target(d), Hour: b.Hour, Minute: b.Minute, TimeZone: b.TimeZone,
-		KeepDays: b.KeepDays, MaxGB: b.MaxGB, Bucket: protocol.BackupBucket{Endpoint: b.Endpoint, Region: b.Region, Bucket: b.Bucket,
-			Prefix: b.Prefix, PathStyle: b.PathStyle, Secret: b.Secret, AccessKey: b.AccessKey, SecretKey: b.SecretKey}}
+		KeepDays: b.KeepDays, MaxGB: b.MaxGB, Bucket: protocol.BucketPlace{Endpoint: b.Endpoint, Region: b.Region, Bucket: b.Bucket,
+			Prefix: b.Prefix, PathStyle: b.PathStyle, Secret: b.Secret}}
 }
+
+// Limits of what is watched of a database's replicas.
+const (
+	MaxReplicas = 50
+	MinLag      = 10
+	MaxLag      = 7 * 24 * 60 * 60
+)
 
 // Normalize trims what was typed, fills in what is usual, and tells what
 // is wrong, if anything.
 func Normalize(d *settings.Database) error {
 	b := &d.Backup
-	for _, f := range []*string{&d.Name, &d.Namespace, &d.Service, &d.Database, &d.User, &d.UserKey, &d.Secret, &d.PasswordKey, &d.TLS,
-		&b.TimeZone, &b.Endpoint, &b.Region, &b.Bucket, &b.Prefix, &b.Secret, &b.AccessKey, &b.SecretKey} {
+	for _, f := range []*string{&d.Name, &d.Namespace, &d.Service, &d.Database, &d.User, &d.Secret, &d.PasswordKey, &d.TLS,
+		&b.TimeZone, &b.Endpoint, &b.Region, &b.Bucket, &b.Prefix, &b.Secret} {
 		*f = strings.TrimSpace(*f)
 	}
 	if err := protocol.CheckDatabaseName(d.Name); err != nil {
@@ -109,11 +122,14 @@ func Normalize(d *settings.Database) error {
 	if d.TLS == "" {
 		d.TLS = "prefer"
 	}
-	if d.User != "" {
-		d.UserKey = ""
-	}
 	if err := Target(*d).Check(); err != nil {
 		return err
+	}
+	if d.Replicas < 0 || d.Replicas > MaxReplicas {
+		return fmt.Errorf("a database may have 0 to %d replicas to watch for", MaxReplicas)
+	}
+	if d.LagSeconds != 0 && (d.LagSeconds < MinLag || d.LagSeconds > MaxLag) {
+		return fmt.Errorf("a replica may be %d to %d seconds behind, or 0 for not to watch it", MinLag, MaxLag)
 	}
 	if b.DrillDays < 0 || b.DrillDays > 365 {
 		return errors.New("a restore is tried every 1 to 365 days, or 0 for only when asked")
@@ -126,12 +142,6 @@ func Normalize(d *settings.Database) error {
 	}
 	if b.MaxGB == 0 {
 		b.MaxGB = 20
-	}
-	if b.AccessKey == "" {
-		b.AccessKey = "accessKey"
-	}
-	if b.SecretKey == "" {
-		b.SecretKey = "secretKey"
 	}
 	b.Endpoint = strings.TrimRight(b.Endpoint, "/")
 	b.Prefix = strings.Trim(b.Prefix, "/")

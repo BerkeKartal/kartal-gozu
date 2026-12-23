@@ -124,6 +124,21 @@ func run(log *slog.Logger) error {
 	if !databases && (console || backups) {
 		return errors.New("KARTAL_DATABASE_CONSOLE and KARTAL_DATABASE_BACKUPS need KARTAL_DATABASES to be true")
 	}
+	lookAtBuckets, err := config.Bool("KARTAL_BUCKETS", false)
+	if err != nil {
+		return err
+	}
+	bucketFiles, err := config.Bool("KARTAL_BUCKET_FILES", false)
+	if err != nil {
+		return err
+	}
+	bucketRules, err := config.Bool("KARTAL_BUCKET_RULES", false)
+	if err != nil {
+		return err
+	}
+	if !lookAtBuckets && (bucketFiles || bucketRules) {
+		return errors.New("KARTAL_BUCKET_FILES and KARTAL_BUCKET_RULES need KARTAL_BUCKETS to be true")
+	}
 	postgresImage := config.String("KARTAL_POSTGRES_IMAGE", agent.DefaultPostgresImage)
 	if err := agent.CheckPostgresImage(postgresImage); err != nil {
 		return fmt.Errorf("KARTAL_POSTGRES_IMAGE: %w", err)
@@ -171,6 +186,9 @@ func run(log *slog.Logger) error {
 			AllowConsole:      console,
 			AllowBackups:      backups,
 			PostgresImage:     postgresImage,
+			AllowBuckets:      lookAtBuckets,
+			AllowBucketFiles:  bucketFiles,
+			AllowBucketRules:  bucketRules,
 			Namespaces:        namespaces,
 			MaxLogBytes:       1 << 20,
 		},
@@ -193,7 +211,8 @@ func run(log *slog.Logger) error {
 		scope = fmt.Sprint(namespaces)
 	}
 	log.Info("kartal-agent started", "version", version, "server", serverURL, "scope", scope, "interval", interval, "allow_write", allowWrite, "allow_exec", allowExec, "allow_edit", allowEdit, "data_sources", len(dataSources), "security_scan", securityScan, "app_scan", appScan,
-		"databases", databases, "database_console", console, "database_backups", backups)
+		"databases", databases, "database_console", console, "database_backups", backups,
+		"buckets", lookAtBuckets, "bucket_files", bucketFiles, "bucket_rules", bucketRules)
 	a.Run(ctx)
 	log.Info("agent stopped")
 	return nil

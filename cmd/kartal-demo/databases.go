@@ -21,8 +21,8 @@ const demoDatabaseUser, demoDatabasePassword = "kartal", "demo-database-password
 // and namespace.
 var demoDatabaseServers = map[string]*pgtest.Sample{
 	"postgres.team-04": {Major: 16},
-	"postgres.billing": {Major: 14, NoStatements: true},
-	"postgres.legacy":  {Major: 12, NoStatements: true},
+	"postgres.billing": {Major: 14, NoStatements: true, Lag: 2412},
+	"postgres.legacy":  {Major: 12, NoStatements: true, NoReplica: true},
 }
 
 // databaseDialer connects an agent to the made-up servers, whatever the
@@ -45,24 +45,25 @@ func databaseDialer() func(context.Context, string, string) (net.Conn, error) {
 }
 
 // demoDatabases switches the databases on and sets up three of production's:
-// one that is well, one backed up by hand only, and one whose backups fail.
+// one that is well, one backed up by hand only and whose replica is
+// behind, and one whose backups fail.
 func demoDatabases(ctx context.Context, keeper *settings.Keeper, m *dbtarget.Manager, kube *fakekube.Server) error {
 	if err := keeper.SetModule(ctx, api.ModuleDatabases, true); err != nil {
 		return err
 	}
 	label := map[string]string{protocol.DatabaseLabel: "true"}
 	backup := settings.DatabaseBackup{Enabled: true, Hour: 3, Minute: 30, TimeZone: "Europe/Istanbul", KeepDays: 14, MaxGB: 20, DrillDays: 7,
-		Endpoint: "https://s3.example.org", Bucket: "backups", Prefix: "databases", PathStyle: true, Secret: "backup-bucket", AccessKey: "accessKey", SecretKey: "secretKey"}
+		Endpoint: demoS3, Bucket: "backups", Prefix: "databases", PathStyle: true, Secret: "backup-bucket"}
 	byHand := backup
 	byHand.Enabled, byHand.DrillDays = false, 0
 	for _, d := range []settings.Database{
-		{Name: "shop", Namespace: "team-04", Database: "shop", Console: true, Backup: backup},
-		{Name: "billing", Namespace: "billing", Database: "accounts", Backup: byHand},
+		{Name: "shop", Namespace: "team-04", Database: "shop", Console: true, Replicas: 1, LagSeconds: 300, Backup: backup},
+		{Name: "billing", Namespace: "billing", Database: "accounts", Replicas: 1, LagSeconds: 300, Backup: byHand},
 		{Name: "legacy-invoices", Namespace: "legacy", Database: "accounts", Backup: backup},
 	} {
-		kube.PutSecret(d.Namespace, "postgres-kartal", label, map[string]string{"username": demoDatabaseUser, "password": demoDatabasePassword})
-		kube.PutSecret(d.Namespace, "backup-bucket", label, map[string]string{"accessKey": "demo", "secretKey": "demo"})
-		d.Cluster, d.Service, d.Port, d.Secret, d.UserKey, d.PasswordKey, d.TLS = "production", "postgres", 5432, "postgres-kartal", "username", "password", "prefer"
+		kube.PutSecret(d.Namespace, "postgres-kartal", label, map[string]string{"password": demoDatabasePassword})
+		putBucketSecret(kube, d.Namespace, "backup-bucket")
+		d.Cluster, d.Service, d.Port, d.User, d.Secret, d.PasswordKey, d.TLS = "production", "postgres", 5432, demoDatabaseUser, "postgres-kartal", "password", "prefer"
 		if _, err := m.Add(ctx, d, "demo"); err != nil {
 			return err
 		}

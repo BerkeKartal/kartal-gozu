@@ -21,6 +21,10 @@ type Sample struct {
 	NoSignal bool
 	// NoStatements leaves pg_stat_statements out.
 	NoStatements bool
+	// NoReplica leaves the replica out, and Lag is how many seconds behind
+	// it is; 1.42 when zero.
+	NoReplica bool
+	Lag       float64
 
 	mu   sync.Mutex
 	gone map[string]bool
@@ -128,8 +132,10 @@ func (s *Sample) Answer(sql string, args []string, simple bool) Reply {
 	case "version":
 		return rows(1, []any{version})
 	case "server":
-		return rows(10, []any{fmt.Sprintf("PostgreSQL %d.6 on x86_64-pc-linux-musl, compiled by gcc (Alpine 14.2.0) 14.2.0, 64-bit", major), version, "f",
-			"1908044.318", "200", "kartal", yes(s.Superuser), "t", yes(!s.NoSignal), nil})
+		return rows(11, []any{fmt.Sprintf("PostgreSQL %d.6 on x86_64-pc-linux-musl, compiled by gcc (Alpine 14.2.0) 14.2.0, 64-bit", major), version, "f",
+			"1908044.318", "200", "kartal", yes(s.Superuser), "t", yes(!s.NoSignal), nil, "10.1.6.1"})
+	case "replication":
+		return rows(3, []any{"f", nil, "t"})
 	case "databases":
 		return rows(10,
 			[]any{"shop", "48318382080", "31", "981223451", "20114", "88120334521", "912003412", "3", "734003200", "184220110"},
@@ -182,7 +188,16 @@ func (s *Sample) Answer(sql string, args []string, simple bool) Reply {
 			[]any{"5512093", "INSERT INTO audit (account_id, action, at) VALUES ($1, $2, now())", "accounts", "accounts_app", "4120334", "912033.1", "0.22", "4120334", "16481336", "9120"},
 			[]any{"77120", "CREATE ROLE reporting LOGIN PASSWORD '" + SampleSecret + "'", "postgres", "postgres", "1", "14.2", "14.2", "0", "18", "6"})
 	case "replicas":
-		return rows(6, []any{"shop-replica-1", "10.1.6.2", "streaming", "async", "18874368", "1.42"})
+		if s.NoReplica {
+			return rows(7)
+		}
+		lag, behind := s.Lag, "18874368"
+		if lag == 0 {
+			lag = 1.42
+		} else {
+			behind = "2684354560"
+		}
+		return rows(7, []any{"shop-replica-1", "10.1.6.2", "streaming", "async", behind, num(lag), "f"})
 	case "slots":
 		return rows(4, []any{"old_export", "logical", "f", "21474836480"}, []any{"shop_replica_1", "physical", "t", "18874368"})
 	case "tables":

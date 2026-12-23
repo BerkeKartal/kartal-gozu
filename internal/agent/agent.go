@@ -189,13 +189,18 @@ var changes = map[string]bool{
 
 // altering tells whether a command alters the cluster or runs something in
 // it. The databases' commands do by what they ask for: the server keeps
-// their backups' CronJobs as they should be every few minutes.
+// their backups' CronJobs as they should be every few minutes. So do the
+// buckets', of which what lets a file out is worth a line too.
 func altering(cmd protocol.Command) bool {
 	switch {
 	case cmd.Type == protocol.CommandDatabase && cmd.Database != nil:
 		return cmd.Database.Op != protocol.DatabaseOverviewOp
 	case cmd.Type == protocol.CommandBackup && cmd.Backup != nil:
 		return cmd.Backup.Op != protocol.BackupSync
+	case cmd.Type == protocol.CommandBucket && cmd.Bucket != nil:
+		// A link lets a file out, and a download too, which begins once.
+		b := cmd.Bucket
+		return b.Op == protocol.BucketShare || b.Op == protocol.BucketAddRule || b.Op == protocol.BucketRemoveRule || b.Op == protocol.BucketRead && b.Offset == 0
 	}
 	return changes[cmd.Type]
 }

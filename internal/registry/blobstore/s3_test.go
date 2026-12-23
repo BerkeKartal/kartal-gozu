@@ -263,3 +263,21 @@ func TestPing(t *testing.T) {
 		t.Errorf("file: %v", err)
 	}
 }
+
+// An empty blob is one too: S3 wants to know that its length is 0.
+func TestS3EmptyBlob(t *testing.T) {
+	fake := newFakeS3(t)
+	s := fakeStore(t, fake, t.TempDir())
+	d := Digest(nil)
+	if err := s.Put(d, nil); err != nil {
+		t.Fatal(err)
+	}
+	r, n, err := s.Open(d)
+	if err != nil || n != 0 {
+		t.Fatal(n, err)
+	}
+	defer r.Close()
+	if b, err := io.ReadAll(r); err != nil || len(b) != 0 {
+		t.Errorf("%q %v", b, err)
+	}
+}

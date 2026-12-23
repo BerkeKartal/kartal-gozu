@@ -171,9 +171,10 @@ func TestDatabaseSecrets(t *testing.T) {
 	if res.OK || !strings.Contains(res.Error, "line break") || strings.Contains(res.Error, "wrong-one") {
 		t.Errorf("a password with a line break: %+v", res)
 	}
-	// The user's name can come from the Secret too.
-	if res := ask(func(t *protocol.DatabaseTarget) { t.User, t.UserKey = "", "username" }); !res.OK {
-		t.Errorf("the user of the Secret: %s", res.Error)
+	// A Secret for a bucket is not one for a database.
+	f.PutSecret("shop", "bucket", bucketLabel, map[string]string{"password": shopPassword})
+	if res := ask(func(t *protocol.DatabaseTarget) { t.Secret = "bucket" }); res.OK || !strings.Contains(res.Error, "not labelled "+protocol.DatabaseLabel) {
+		t.Errorf("a bucket's Secret: %+v", res)
 	}
 	e.Namespaces = []string{"team"}
 	if res := ask(func(*protocol.DatabaseTarget) {}); res.OK || !strings.Contains(res.Error, "outside this agent's scope") {
@@ -268,5 +269,38 @@ func TestDatabaseConsole(t *testing.T) {
 	e.AllowConsole = false
 	if res := query("select 1"); res.OK || !strings.Contains(res.Error, "KARTAL_DATABASE_CONSOLE") {
 		t.Errorf("switched off: %+v", res)
+	}
+}
+
+// What is asked every few minutes is the part about the replicas alone.
+func TestDatabaseReplication(t *testing.T) {
+	e, _, srv, _ := databaseAgent(t, &pgtest.Sample{Lag: 77.5})
+	ask := func() (v protocol.DatabaseReplication) {
+		t.Helper()
+		res := runDatabase(e, protocol.DatabaseRequest{DatabaseTarget: shopTarget(), Op: protocol.DatabaseReplicationOp})
+		if !res.OK {
+			t.Fatal(res.Error)
+		}
+		if err := json.Unmarshal([]byte(res.Output), &v); err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	v := ask()
+	if v.Replica || v.ReplayLag != nil || !v.SeesAll || len(v.Replicas) != 1 || v.Replicas[0].Name != "shop-replica-1" || *v.Replicas[0].Lag != 77.5 || v.Replicas[0].Logical {
+		t.Errorf("%+v", v)
+	}
+	srv.Answer = func(sql string, args []string, simple bool) pgtest.Reply {
+		switch {
+		case strings.Contains(sql, "kartal-gozu: replication"):
+			return pgtest.Reply{Columns: []string{"a", "b", "c"}, Rows: [][]any{{"t", "12.25", "f"}}, Tag: "SELECT 1"}
+		case strings.Contains(sql, "kartal-gozu: replicas"):
+			// Without pg_monitor, a server says who, and no more.
+			return pgtest.Reply{Columns: make([]string, 7), Rows: [][]any{{"cdc", nil, nil, nil, nil, nil, "t"}}, Tag: "SELECT 1"}
+		}
+		return (&pgtest.Sample{}).Answer(sql, args, simple)
+	}
+	if v = ask(); !v.Replica || *v.ReplayLag != 12.25 || v.SeesAll || !v.Replicas[0].Logical || v.Replicas[0].Lag != nil {
+		t.Errorf("%+v", v)
 	}
 }

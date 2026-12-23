@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -97,13 +98,37 @@ func signV4(req *http.Request, accessKey, secretKey, region, service, payloadHas
 	}
 	canonical := strings.Join([]string{req.Method, path, canonicalQuery(req.URL.Query()), canonHeaders.String(), signed, payloadHash}, "\n")
 	scope := day + "/" + region + "/" + service + "/aws4_request"
+	sig := signatureV4(secretKey, day, region, service, amzDate, scope, canonical)
+	req.Header.Set("Authorization", "AWS4-HMAC-SHA256 Credential="+accessKey+"/"+scope+", SignedHeaders="+signed+", Signature="+sig)
+}
+
+func signatureV4(secretKey, day, region, service, amzDate, scope, canonical string) string {
 	toSign := "AWS4-HMAC-SHA256\n" + amzDate + "\n" + scope + "\n" + sha256Hex([]byte(canonical))
 	key := hmacSHA256([]byte("AWS4"+secretKey), day)
 	key = hmacSHA256(key, region)
 	key = hmacSHA256(key, service)
 	key = hmacSHA256(key, "aws4_request")
-	sig := hex.EncodeToString(hmacSHA256(key, toSign))
-	req.Header.Set("Authorization", "AWS4-HMAC-SHA256 Credential="+accessKey+"/"+scope+", SignedHeaders="+signed+", Signature="+sig)
+	return hex.EncodeToString(hmacSHA256(key, toSign))
+}
+
+// presignV4 signs a GET of a URL of S3's in the URL itself: who has it can
+// make that one request, without the keys, for so many seconds.
+func presignV4(u url.URL, accessKey, secretKey, region string, seconds int, at time.Time) string {
+	at = at.UTC()
+	amzDate, day := at.Format("20060102T150405Z"), at.Format("20060102")
+	scope := day + "/" + region + "/s3/aws4_request"
+	// A browser leaves out the port that the scheme says already.
+	u.Host = strings.TrimSuffix(u.Host, map[string]string{"https": ":443", "http": ":80"}[u.Scheme])
+	q := u.Query()
+	q.Set("X-Amz-Algorithm", "AWS4-HMAC-SHA256")
+	q.Set("X-Amz-Credential", accessKey+"/"+scope)
+	q.Set("X-Amz-Date", amzDate)
+	q.Set("X-Amz-Expires", strconv.Itoa(seconds))
+	q.Set("X-Amz-SignedHeaders", "host")
+	query := canonicalQuery(q)
+	canonical := strings.Join([]string{http.MethodGet, u.EscapedPath(), query, "host:" + u.Host + "\n", "host", "UNSIGNED-PAYLOAD"}, "\n")
+	u.RawQuery = query + "&X-Amz-Signature=" + signatureV4(secretKey, day, region, "s3", amzDate, scope, canonical)
+	return u.String()
 }
 
 // canonicalQuery is a query sorted by name, then value, each encoded. (Not

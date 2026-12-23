@@ -2,11 +2,13 @@ package agent
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net"
+	"net/http"
 	"net/url"
 	"regexp"
 	"runtime/debug"
@@ -102,15 +104,27 @@ type Executor struct {
 	AllowBackups   bool
 	PostgresImage  string
 	DatabaseDial   func(ctx context.Context, network, addr string) (net.Conn, error)
-	Namespaces     []string
-	MaxLogBytes    int64
-	Now            func() time.Time
+	// AllowBuckets enables looking at S3 buckets (buckets.go): the files'
+	// names and sizes. AllowBucketFiles also reads the files, to download
+	// and share them, and AllowBucketRules changes the rules by which a
+	// bucket deletes old ones. BucketHTTP, when set, makes the requests
+	// (the demo).
+	AllowBuckets     bool
+	AllowBucketFiles bool
+	AllowBucketRules bool
+	BucketHTTP       *http.Client
+	Namespaces       []string
+	MaxLogBytes      int64
+	Now              func() time.Time
 	// Log is where a command that panicked is told, with where it did;
 	// slog's default when nil.
 	Log *slog.Logger
 
 	netMu    sync.Mutex
 	netPlace *netCheckImage
+	// bucketClients are kept by the SHA-256 of the CA they trust.
+	bucketMu      sync.Mutex
+	bucketClients map[[sha256.Size]byte]*http.Client
 	// scanning is set while a security scan runs: one at a time.
 	scanning atomic.Bool
 	// appScanning is set while an app scan runs: one at a time.
@@ -152,6 +166,15 @@ func (e *Executor) Capabilities() []string {
 		}
 		if e.AllowBackups {
 			out = append(out, protocol.CapabilityBackups)
+		}
+	}
+	if e.AllowBuckets {
+		out = append(out, protocol.CapabilityBuckets)
+		if e.AllowBucketFiles {
+			out = append(out, protocol.CapabilityBucketFiles)
+		}
+		if e.AllowBucketRules {
+			out = append(out, protocol.CapabilityBucketRules)
 		}
 	}
 	return out
@@ -320,6 +343,11 @@ func (e *Executor) run(ctx context.Context, cmd protocol.Command) (string, error
 			return "", errBackupsDisabled
 		}
 		return e.backup(ctx, cmd)
+	case protocol.CommandBucket:
+		if !e.AllowBuckets {
+			return "", errBucketsDisabled
+		}
+		return e.bucket(ctx, cmd)
 	case protocol.CommandScrape, protocol.CommandSample, protocol.CommandCollect:
 		if cmd.Path == "" {
 			cmd.Path = "/metrics"

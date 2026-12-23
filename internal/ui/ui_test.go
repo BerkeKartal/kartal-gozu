@@ -35,7 +35,7 @@ func TestNothingComesFromElsewhere(t *testing.T) {
 			files[name] = string(a.body)
 		}
 	}
-	for _, name := range []string{"app.js", "app.css", "yaml.js", "chart.js", "plot.js", "versions.js", "registry.js", "netmap.js", "logs.js", "databases.js"} {
+	for _, name := range []string{"app.js", "app.css", "yaml.js", "chart.js", "plot.js", "versions.js", "registry.js", "netmap.js", "logs.js", "databases.js", "buckets.js"} {
 		if _, ok := files[name]; !ok {
 			t.Fatalf("%s is not embedded", name)
 		}
@@ -76,8 +76,11 @@ func TestNothingComesFromElsewhere(t *testing.T) {
 	}
 	// The example of the log store's address, for a server's logship.
 	files["logs.js"] = strings.Replace(files["logs.js"], "https://logs.example.org", "", 1)
-	// The example of a bucket's address, for the databases' backups.
+	// The example of a bucket's address, for the databases' backups and for
+	// the buckets, and the place for it in a command to copy.
 	files["databases.js"] = strings.Replace(files["databases.js"], "'https://s3.example.org'", "", 1)
+	files["databases.js"] = strings.Replace(files["databases.js"], "'https://S3-ADDRESS'", "", 1)
+	files["buckets.js"] = strings.Replace(files["buckets.js"], "'https://s3.example.org'", "", 1)
 	// The example of an app's address, for the app scan.
 	files["app.js"] = strings.Replace(files["app.js"], "'https://shop.example.com/'", "", 1)
 	for name, body := range files {

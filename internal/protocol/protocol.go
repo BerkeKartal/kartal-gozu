@@ -898,6 +898,8 @@ type Command struct {
 	// Database is what CommandDatabase does, and Backup what CommandBackup.
 	Database *DatabaseRequest `json:"database,omitempty"`
 	Backup   *BackupRequest   `json:"backup,omitempty"`
+	// Bucket is what CommandBucket does.
+	Bucket *BucketRequest `json:"bucket,omitempty"`
 }
 
 // AppScanRequest is a web app to scan, and how. The app is at URL (Kind

@@ -11,6 +11,9 @@ const LIVE = new Set(['status', 'sessions', 'statements', 'tables']);
 
 const enc = encodeURIComponent;
 const LABEL = 'kartal-gozu.io/database=true';
+// The label and the annotation of a bucket's Secret (buckets.js too).
+export const BUCKET_LABEL = 'kartal-gozu.io/bucket=true';
+export const BUCKET_ENDPOINTS = 'kartal-gozu.io/endpoints';
 
 // What the console keeps from one drawing to the next, by database.
 const consoles = new Map();
@@ -90,6 +93,19 @@ function restorable(d, ui) {
   return h('div', null, pill('✗ ' + t('dbx.notRestorable'), 'bad'), h('div', { class: 'muted small-text dbx-why' }, r.detail));
 }
 
+// replication says in a line how a database's replicas are, when they are
+// watched.
+function replication(d, ui) {
+  const { h, t } = ui;
+  const r = d.replication;
+  if (!r) return null;
+  const bad = r.problems || [];
+  if (bad.includes('DatabaseUnwatched')) return h('div', { class: 'status-bad small-text dbx-why' }, '⚠ ' + t('dbx.unwatched') + ' ' + r.error);
+  if (!r.at) return null;
+  const parts = [t('dbx.replicasNow', d.replicas ? r.count + '/' + d.replicas : r.count), r.lag == null ? null : t('dbx.lagNow', secs(ui, r.lag))].filter(Boolean).join(' · ');
+  return !bad.length && !r.count && !d.replicas ? null : h('div', { class: bad.length ? 'status-warn small-text' : 'muted small-text' }, (bad.length ? '⚠ ' : '') + parts);
+}
+
 function capabilityNote(c, ui) {
   const { t } = ui;
   if (!c.online) return t('dbx.offline', c.name);
@@ -118,7 +134,7 @@ function listPage(list, ui) {
           const note = capabilityNote(c, ui);
           return h('tr', { class: d.late || d.problem ? 'problem' : null },
             h('td', null, h('a', { class: 'ns-link', href: pageOf(ui, d) }, h('strong', null, d.name)),
-              h('div', { class: 'muted small-text' }, d.cluster + ' · ', mono(d.address)),
+              h('div', { class: 'muted small-text' }, d.cluster + ' · ', mono(d.address)), replication(d, ui),
               note ? h('div', { class: 'status-warn small-text' }, '⚠ ' + note) : null),
             h('td', { class: 'small-text' }, schedule(d, ui)),
             h('td', null, backupState(d, ui)),
@@ -184,7 +200,16 @@ const browserZone = () => {
 
 const quoteIdent = s => '"' + s.replaceAll('"', '""') + '"';
 // A shell takes these as they are: the names may have no other characters.
-const word = (s, otherwise) => (/^[A-Za-z0-9._-]+$/.test(s) ? s : otherwise);
+export const word = (s, otherwise) => (/^[A-Za-z0-9._-]+$/.test(s) ? s : otherwise);
+const address = s => (/^https?:\/\/[A-Za-z0-9.:/_[\]-]+$/.test(s) ? s : 'https://S3-ADDRESS');
+
+// bucketPrep are the commands that let a bucket's Secret be used, for these
+// addresses alone.
+export function bucketPrep(space, secret, endpoints) {
+  const n = 'kubectl -n ' + space + ' ';
+  return n + 'label secret ' + secret + ' ' + BUCKET_LABEL + '\n' +
+    n + "annotate secret " + secret + " --overwrite '" + BUCKET_ENDPOINTS + '=' + endpoints.map(e => address(e.replace(/\/+$/, ''))).join(',') + "'";
+}
 
 function databaseForm(list, d, ui) {
   const { h, t, dialogField, formNote, button } = ui;
@@ -203,11 +228,12 @@ function databaseForm(list, d, ui) {
   const port = number(v.port, 1, 65535);
   const database = text(v.database, { maxlength: '63', placeholder: 'shop' });
   const user = text(v.user, { maxlength: '63', placeholder: 'kartal' });
-  const userKey = text(v.userKey, { placeholder: 'username' });
   const secret = text(v.secret, { placeholder: 'shop-db' });
   const passwordKey = text(v.passwordKey, { placeholder: 'password' });
   const tls = h('select', null, ['prefer', 'require', 'disable'].map(k => h('option', { value: k, selected: k === v.tls }, t('dbx.tls.' + k))));
   const allowConsole = check(v.console);
+  const replicas = number(v.replicas || 0, 0, 50);
+  const lagSeconds = number(d ? v.lagSeconds || 0 : 300, 0, 604800);
   const enabled = check(b.enabled);
   const time = h('input', { type: 'time', value: String(b.hour == null || fresh ? 3 : b.hour).padStart(2, '0') + ':' + String(fresh ? 30 : b.minute).padStart(2, '0') });
   const zone = text(fresh ? browserZone() : b.timeZone, { list: 'dbx-zones' });
@@ -221,8 +247,6 @@ function databaseForm(list, d, ui) {
   const prefix = text(b.prefix, { placeholder: 'databases' });
   const pathStyle = check(fresh || b.pathStyle);
   const bucketSecret = text(b.secret, { placeholder: 'backup-bucket' });
-  const accessKey = text(b.accessKey || 'accessKey');
-  const secretKey = text(b.secretKey || 'secretKey');
 
   // Services of the cluster that listen where PostgreSQL does.
   let services = [];
@@ -246,22 +270,20 @@ function databaseForm(list, d, ui) {
   const prep = h('pre', { class: 'dbx-prep mono' });
   const showPrep = () => {
     const space = word(ns.value.trim(), 'NAMESPACE');
-    const names = [word(secret.value.trim(), 'SECRET')];
-    const bs = bucketSecret.value.trim();
-    if (bs && !names.includes(bs)) names.push(word(bs, 'SECRET'));
     const typed = user.value.trim() || 'kartal';
     const role = /^[a-z_][a-z0-9_]*$/.test(typed) ? typed : quoteIdent(typed);
     // Ending sessions is for agents that may change things.
     const write = (list.clusters.find(c => c.name === cluster.value) || {}).write;
     prep.textContent = '-- psql\nCREATE ROLE ' + role + " LOGIN PASSWORD '…';\nGRANT pg_monitor, pg_read_all_data" + (write ? ', pg_signal_backend' : '') + ' TO ' + role +
-      ';\n\n# kubectl\nkubectl -n ' + space + ' label secret ' + names.join(' ') + ' ' + LABEL;
+      ';\n\n# kubectl\nkubectl -n ' + space + ' label secret ' + word(secret.value.trim(), 'SECRET') + ' ' + LABEL +
+      (bucketSecret.value.trim() ? '\n' + bucketPrep(space, word(bucketSecret.value.trim(), 'BUCKET-SECRET'), [endpoint.value.trim()]) : '');
   };
   const policy = h('div', null,
     h('div', { class: 'field-row three' }, dialogField(t('dbx.f.time'), time), dialogField(t('dbx.f.zone'), zone), dialogField(t('dbx.f.keep'), keepDays, t('dbx.f.keepHelp'))),
     h('div', { class: 'field-row' }, dialogField(t('dbx.f.drill'), drillDays, t('dbx.f.drillHelp')), dialogField(t('dbx.f.max'), maxGB, t('dbx.f.maxHelp'))),
     h('div', { class: 'field-row three' }, dialogField(t('dbx.f.endpoint'), endpoint), dialogField(t('dbx.f.bucket'), bucket), dialogField(t('dbx.f.prefix'), prefix)),
-    h('div', { class: 'field-row three' }, dialogField(t('dbx.f.bucketSecret'), bucketSecret, t('dbx.f.bucketSecretHelp')), dialogField(t('dbx.f.accessKey'), accessKey), dialogField(t('dbx.f.secretKey'), secretKey)),
-    h('div', { class: 'field-row' }, dialogField(t('dbx.f.region'), region), h('label', { class: 'check-line' }, pathStyle, t('dbx.f.pathStyle'))));
+    h('div', { class: 'field-row' }, dialogField(t('dbx.f.bucketSecret'), bucketSecret, t('dbx.f.bucketSecretHelp')), dialogField(t('dbx.f.region'), region)),
+    h('label', { class: 'check-line' }, pathStyle, t('dbx.f.pathStyle')));
   const note = formNote();
   const save = h('button', { type: 'submit', class: 'btn primary' }, t('dbx.save'));
   const val = el => el.value.trim();
@@ -273,12 +295,13 @@ function databaseForm(list, d, ui) {
       const [hour, minute] = (time.value || '03:30').split(':').map(Number);
       const target = val(endpoint) || val(bucket) || val(bucketSecret) || enabled.checked;
       const body = {
-        name: val(name), namespace: val(ns), service: val(service), port: Number(port.value) || 0, database: val(database), user: val(user), userKey: val(userKey),
+        name: val(name), namespace: val(ns), service: val(service), port: Number(port.value) || 0, database: val(database), user: val(user),
         secret: val(secret), passwordKey: val(passwordKey), tls: tls.value, console: allowConsole.checked,
+        replicas: Number(replicas.value) || 0, lagSeconds: Number(lagSeconds.value) || 0,
         backup: !target ? {} : {
           enabled: enabled.checked, hour, minute, timeZone: val(zone), keepDays: Number(keepDays.value) || 0, maxGB: Number(maxGB.value) || 0, drillDays: Number(drillDays.value) || 0,
           endpoint: val(endpoint), region: val(region), bucket: val(bucket), prefix: val(prefix), pathStyle: pathStyle.checked,
-          secret: val(bucketSecret), accessKey: val(accessKey), secretKey: val(secretKey),
+          secret: val(bucketSecret),
         },
       };
       save.disabled = true;
@@ -296,8 +319,9 @@ function databaseForm(list, d, ui) {
   h('h2', null, d ? t('dbx.editTitle', d.name) : t('dbx.addTitle')),
   h('div', { class: 'field-row' }, dialogField(t('dbx.f.name'), name, t('dbx.f.nameHelp')), dialogField(t('dbx.f.cluster'), cluster)),
   h('div', { class: 'field-row three' }, dialogField(t('dbx.f.namespace'), ns), dialogField(t('dbx.f.service'), service, t('dbx.f.serviceHelp')), dialogField(t('dbx.f.port'), port)),
-  h('div', { class: 'field-row three' }, dialogField(t('dbx.f.database'), database), dialogField(t('dbx.f.secret'), secret, t('dbx.f.secretHelp')), dialogField(t('dbx.f.passwordKey'), passwordKey)),
-  h('div', { class: 'field-row three' }, dialogField(t('dbx.f.user'), user), dialogField(t('dbx.f.userKey'), userKey, t('dbx.f.userKeyHelp')), dialogField(t('dbx.f.tls'), tls)),
+  h('div', { class: 'field-row three' }, dialogField(t('dbx.f.database'), database), dialogField(t('dbx.f.user'), user), dialogField(t('dbx.f.tls'), tls)),
+  h('div', { class: 'field-row' }, dialogField(t('dbx.f.secret'), secret, t('dbx.f.secretHelp')), dialogField(t('dbx.f.passwordKey'), passwordKey)),
+  h('div', { class: 'field-row' }, dialogField(t('dbx.f.replicas'), replicas, t('dbx.f.replicasHelp')), dialogField(t('dbx.f.lag'), lagSeconds, t('dbx.f.lagHelp'))),
   h('label', { class: 'check-line' }, allowConsole, t('dbx.f.console')),
   h('fieldset', null, h('legend', null, t('dbx.f.backups')), h('label', { class: 'check-line' }, enabled, t('dbx.f.enabled')), policy),
   h('details', { class: 'dbx-prepare', open: !d }, h('summary', null, t('dbx.prepare')), h('p', { class: 'muted small-text' }, t('dbx.prepareHelp')), prep),
@@ -384,7 +408,7 @@ function table(ui, cols, rows, cls) {
 const num = (ui, ...x) => ui.h('td', { class: 'num' }, ...x);
 
 function statusTab({ d, now: v }, ui) {
-  const { h, t, bytes, pill, panel } = ui;
+  const { h, t, bytes, pill, panel, mono } = ui;
   const conns = v.connections || {};
   const used = Object.values(conns).reduce((a, n) => a + n, 0);
   const total = v.databases.reduce((a, x) => a + (x.bytes || 0), 0);
@@ -405,10 +429,14 @@ function statusTab({ d, now: v }, ui) {
     panel(t('dbx.databases'), table(ui, ['database', '#size', '#sessions', '#hit', '#commits', '#rollbacks', '#deadlocks', '#temp'], v.databases.map(x => h('tr', null,
       h('td', null, h('strong', null, x.name)), num(ui, bytes(x.bytes)), num(ui, count(x.sessions)), num(ui, hitRate(x)), num(ui, count(x.commits)), num(ui, count(x.rollbacks)),
       num(ui, count(x.deadlocks)), num(ui, bytes(x.tempBytes)))))),
-    v.replica ? panel(t('dbx.replication'), h('div', { class: 'issue' }, h('div', { class: 'what' }, t('dbx.isReplica', secs(ui, v.replayLag))))) : null,
-    v.replicas.length ? panel(t('dbx.replicas'), table(ui, ['replica', 'client', 'state', 'sync', '#behind', '#lag'], v.replicas.map(r => h('tr', null,
-      h('td', null, h('strong', null, r.name)), h('td', { class: 'mono' }, r.client || '—'), h('td', null, pill(r.state, r.state === 'streaming' ? 'ok' : 'warn')), h('td', null, r.sync),
-      num(ui, bytes(r.bytes)), num(ui, r.lag == null ? '—' : secs(ui, r.lag)))))) : null,
+    v.replica || v.replicas.length ? panel(t('dbx.replication'), [
+      h('div', { class: 'issue' }, h('div', { class: 'what' }, v.replica ? t('dbx.isReplica', secs(ui, v.replayLag)) : t('dbx.isPrimary'),
+        v.pod || v.address ? h('div', { class: 'detail' }, t('dbx.thisServer') + ' ', mono(v.pod || v.address)) : null)),
+      v.replicas.length ? table(ui, ['replica', 'client', 'state', 'sync', '#behind', '#lag'], v.replicas.map(r => h('tr', null,
+        h('td', null, h('strong', null, r.name || '—'), r.logical ? h('div', { class: 'muted small-text' }, t('dbx.logical')) : null),
+        h('td', { class: 'mono' }, r.pod || r.client || '—', r.pod ? h('div', { class: 'muted small-text' }, r.client) : null),
+        h('td', null, pill(r.state || '—', r.state === 'streaming' ? 'ok' : 'warn')), h('td', null, r.sync),
+        num(ui, bytes(r.bytes)), num(ui, r.lag == null ? '—' : secs(ui, r.lag))))) : null]) : null,
     v.slots.length ? panel(t('dbx.slots'), [table(ui, ['slot', 'type', 'state', '#kept'], v.slots.map(s => h('tr', null,
       h('td', null, h('strong', null, s.name)), h('td', null, s.type), h('td', null, s.active ? pill(t('dbx.inUse'), 'ok') : pill(t('dbx.unused'), 'warn')), num(ui, bytes(s.bytes))))),
     h('div', { class: 'more-note' }, t('dbx.slotsHint'))]) : null,
@@ -475,7 +503,7 @@ function tablesTab(v, ui) {
 }
 
 function backupsTab({ d, c }, ui) {
-  const { h, t, age, bytes, duration, pill, panel, mono } = ui;
+  const { h, t, button, age, bytes, duration, pill, panel, mono } = ui;
   const b = d.backup;
   if (!b.bucket) return ui.emptyState(t('dbx.noBackupYet'));
   const able = c.backups && c.online;
@@ -500,12 +528,27 @@ function backupsTab({ d, c }, ui) {
         h('div', { class: 'detail' }, b.drillDays ? t('dbx.drillEvery', b.drillDays) : t('dbx.drillByHand'))),
       h('div', { class: 'actions' },
         h('button', { type: 'button', class: 'btn primary', disabled: !able || running(d.runs), onclick: () => start(ui, d, 'backup') }, t('dbx.backupNow')),
-        h('button', { type: 'button', class: 'btn', disabled: !able || !last || running(d.drills), title: t('dbx.drillTitle'), onclick: () => start(ui, d, 'drill') }, t('dbx.drillNow')))),
+        h('button', { type: 'button', class: 'btn', disabled: !able || !last || running(d.drills), title: t('dbx.drillTitle'), onclick: () => start(ui, d, 'drill') }, t('dbx.drillNow')),
+        ui.me().buckets ? button(t('dbx.files'), () => showFiles(ui, d)) : null)),
       h('div', { class: 'issue dbx-plan' }, h('div', { class: 'what' }, backupState(d, ui)), h('div', null, restorable(d, ui)))),
     panel(t('dbx.runsTitle'), (d.runs || []).length ? table(ui, ['when', 'state', '#took', '#size', 'result'], d.runs.map(row(false)), 'dbx-runs') : h('div', { class: 'empty-note' }, t('dbx.noRuns'))),
     panel(t('dbx.drillsTitle'), (d.drills || []).length ? table(ui, ['when', 'state', '#took', '#size', 'result'], d.drills.map(row(true)), 'dbx-runs') : h('div', { class: 'empty-note' }, t('dbx.noDrills'))),
     h('div', { class: 'more-note' }, t('dbx.backupsHint')),
   ];
+}
+
+// showFiles opens the bucket of a database's backups where they are.
+async function showFiles(ui, d) {
+  try {
+    const { buckets } = await ui.api('buckets');
+    const b = buckets.find(x => x.cluster === d.cluster && (x.backups || []).includes(d.name));
+    if (!b) throw new Error(ui.t('bkt.gone'));
+    const key = (d.lastBackup || {}).key || '';
+    const dir = key.slice(0, key.lastIndexOf('/') + 1);
+    location.hash = ui.routeHash({ view: 'bucket', ns: '', rest: dir ? [b.cluster, b.id, 'files', dir] : [b.cluster, b.id] });
+  } catch (e) {
+    if (e.status !== 401) ui.toast(e.message, true);
+  }
 }
 
 function consoleTab({ d, c }, ui) {

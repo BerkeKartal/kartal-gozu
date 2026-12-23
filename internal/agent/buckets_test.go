@@ -1,0 +1,168 @@
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/BerkeKartal/kartal-gozu/internal/fakekube"
+	"github.com/BerkeKartal/kartal-gozu/internal/protocol"
+	"github.com/BerkeKartal/kartal-gozu/internal/registry/blobstore/s3test"
+)
+
+func bucketAgent(t *testing.T) (*Executor, *fakekube.Server, *s3test.Fake) {
+	t.Helper()
+	f, k := NewFakeKube(t)
+	s3 := s3test.New(t)
+	s3.Secret = bucketKey
+	f.PutAnnotatedSecret("shop", "files", bucketLabel, keysFor(s3.URL+"/, https://files.example.org"), map[string]string{"AWS_ACCESS_KEY_ID": s3.Access, "AWS_SECRET_ACCESS_KEY": bucketKey + "\n"})
+	s3.Objects["reports/a.txt"] = s3test.Object{Data: []byte("hello"), Mod: time.Now()}
+	return &Executor{Kube: k, AllowBuckets: true, AllowBucketFiles: true, AllowBucketRules: true}, f, s3
+}
+
+func askBucket(e *Executor, s3 *s3test.Fake, req protocol.BucketRequest, change ...func(*protocol.BucketRequest)) protocol.Result {
+	req.BucketTarget = protocol.BucketTarget{Namespace: "shop", BucketPlace: protocol.BucketPlace{Endpoint: s3.URL, Bucket: s3.Bucket, PathStyle: true, Secret: "files"}}
+	for _, c := range change {
+		c(&req)
+	}
+	return e.Run(context.Background(), protocol.Command{Type: protocol.CommandBucket, Bucket: &req})
+}
+
+func TestBucketCommands(t *testing.T) {
+	e, _, s3 := bucketAgent(t)
+	ask := func(req protocol.BucketRequest, into any) {
+		t.Helper()
+		res := askBucket(e, s3, req)
+		if !res.OK {
+			t.Fatalf("%s: %s", req.Op, res.Error)
+		}
+		if strings.Contains(res.Output, bucketKey) {
+			t.Errorf("%s: the answer has the secret key", req.Op)
+		}
+		if err := json.Unmarshal([]byte(res.Output), into); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var l protocol.BucketListing
+	ask(protocol.BucketRequest{Op: protocol.BucketList}, &l)
+	if len(l.Dirs) != 1 || l.Dirs[0] != "reports/" || l.Files == nil {
+		t.Errorf("%+v", l)
+	}
+	var u protocol.BucketUsage
+	ask(protocol.BucketRequest{Op: protocol.BucketMeasure}, &u)
+	if u.Files != 1 || u.Bytes != 5 {
+		t.Errorf("%+v", u)
+	}
+	var f protocol.BucketFile
+	ask(protocol.BucketRequest{Op: protocol.BucketStat, Name: "reports/a.txt"}, &f)
+	var p protocol.BucketPart
+	ask(protocol.BucketRequest{Op: protocol.BucketRead, Name: "reports/a.txt", Offset: 1, Length: 3, ETag: f.ETag}, &p)
+	if f.Bytes != 5 || string(p.Data) != "ell" {
+		t.Errorf("%+v, %q", f, p.Data)
+	}
+	var k protocol.BucketLink
+	ask(protocol.BucketRequest{Op: protocol.BucketShare, Name: "reports/a.txt", Seconds: 600}, &k)
+	if !strings.HasPrefix(k.URL, s3.URL+"/kartal/reports/a.txt?") || time.Until(k.Expires) > 10*time.Minute || time.Until(k.Expires) < 9*time.Minute {
+		t.Errorf("%+v", k)
+	}
+	var r protocol.BucketRules
+	ask(protocol.BucketRequest{Op: protocol.BucketRulesOp}, &r)
+	ask(protocol.BucketRequest{Op: protocol.BucketAddRule, Version: r.Version, Rule: &protocol.BucketRule{Prefix: "reports/", Days: 30}}, &r)
+	if len(r.Rules) != 1 || r.Rules[0].Days != 30 {
+		t.Fatalf("%+v", r)
+	}
+	ask(protocol.BucketRequest{Op: protocol.BucketRemoveRule, Version: r.Version, Key: r.Rules[0].Key}, &r)
+	if len(r.Rules) != 0 || r.Gone == nil || r.Gone.Prefix != "reports/" || s3.Lifecycle != "" {
+		t.Errorf("%+v, %s", r, s3.Lifecycle)
+	}
+	// A link for people is at the address that people reach.
+	res := askBucket(e, s3, protocol.BucketRequest{Op: protocol.BucketShare, Name: "reports/a.txt", Seconds: 600}, func(r *protocol.BucketRequest) { r.PublicEndpoint = "https://files.example.org" })
+	if !res.OK || !strings.Contains(res.Output, `"url":"https://files.example.org/kartal/reports/a.txt?`) {
+		t.Errorf("%+v", res)
+	}
+}
+
+// The keys are used only where their Secret says, and only if it does: no
+// request goes to an address that the server alone names.
+func TestBucketSecret(t *testing.T) {
+	e, f, s3 := bucketAgent(t)
+	elsewhere := s3test.New(t)
+	keys := map[string]string{"accessKey": s3.Access, "secretKey": bucketKey}
+	f.PutSecret("shop", "plain", nil, keys)
+	f.PutSecret("shop", "of-a-database", dbLabel, keys)
+	f.PutSecret("shop", "for-nowhere", bucketLabel, keys)
+	f.PutAnnotatedSecret("shop", "half", bucketLabel, keysFor(s3.URL), map[string]string{"accessKey": s3.Access, "password": bucketKey})
+	f.PutAnnotatedSecret("shop", "twice", bucketLabel, keysFor(s3.URL), map[string]string{"accessKey": "a", "access-key": "b", "secretKey": bucketKey})
+	f.PutAnnotatedSecret("shop", "bad-ca", bucketLabel, keysFor(s3.URL), map[string]string{"accessKey": s3.Access, "secretKey": bucketKey, "ca.crt": "no PEM"})
+	for name, c := range map[string]struct {
+		change func(*protocol.BucketRequest)
+		want   string
+	}{
+		"another address":             {func(r *protocol.BucketRequest) { r.Endpoint = elsewhere.URL }, "does not say that its keys are for " + elsewhere.URL},
+		"another address for links":   {func(r *protocol.BucketRequest) { r.PublicEndpoint = elsewhere.URL }, "does not say that its keys are for " + elsewhere.URL},
+		"a Secret with no label":      {func(r *protocol.BucketRequest) { r.Secret = "plain" }, "not labelled kartal-gozu.io/bucket=true"},
+		"a database's Secret":         {func(r *protocol.BucketRequest) { r.Secret = "of-a-database" }, "not labelled kartal-gozu.io/bucket=true"},
+		"a Secret with no address":    {func(r *protocol.BucketRequest) { r.Secret = "for-nowhere" }, "annotate it with kartal-gozu.io/endpoints="},
+		"a Secret with one key":       {func(r *protocol.BucketRequest) { r.Secret = "half" }, "needs the keys accessKey and secretKey"},
+		"a Secret with two of a kind": {func(r *protocol.BucketRequest) { r.Secret = "twice" }, "has both access-key and accessKey"},
+		"a CA that is none":           {func(r *protocol.BucketRequest) { r.Secret = "bad-ca" }, "the CA is not a PEM certificate"},
+		"no such Secret":              {func(r *protocol.BucketRequest) { r.Secret = "nope" }, "does not exist"},
+		"another namespace's":         {func(r *protocol.BucketRequest) { r.Namespace = "team" }, "does not exist"},
+	} {
+		res := askBucket(e, s3, protocol.BucketRequest{Op: protocol.BucketShare, Name: "reports/a.txt", Seconds: 600}, c.change)
+		if res.OK || !strings.Contains(res.Error, c.want) {
+			t.Errorf("%s: %+v", name, res)
+		}
+		if strings.Contains(res.Error, bucketKey) {
+			t.Errorf("%s: the error has the secret key", name)
+		}
+	}
+	if n := len(elsewhere.Requests()); n != 0 {
+		t.Errorf("%d requests went to another address", n)
+	}
+	e.Namespaces = []string{"team"}
+	if res := askBucket(e, s3, protocol.BucketRequest{Op: protocol.BucketList}); res.OK || !strings.Contains(res.Error, "outside this agent's scope") {
+		t.Errorf("outside its namespaces: %+v", res)
+	}
+}
+
+func TestBucketSwitches(t *testing.T) {
+	e, _, s3 := bucketAgent(t)
+	rule := protocol.BucketRequest{Op: protocol.BucketAddRule, Rule: &protocol.BucketRule{Prefix: "a/", Days: 1}}
+	share := protocol.BucketRequest{Op: protocol.BucketShare, Name: "reports/a.txt", Seconds: 600}
+	read := protocol.BucketRequest{Op: protocol.BucketRead, Name: "reports/a.txt", Length: 1, ETag: "x"}
+	list := protocol.BucketRequest{Op: protocol.BucketList}
+	caps := func() string { return strings.Join(e.Capabilities(), " ") }
+	if caps() != "buckets bucketfiles bucketrules" {
+		t.Error(caps())
+	}
+	e.AllowBucketFiles, e.AllowBucketRules = false, false
+	for _, req := range []protocol.BucketRequest{share, read} {
+		if res := askBucket(e, s3, req); res.OK || !strings.Contains(res.Error, "KARTAL_BUCKET_FILES") {
+			t.Errorf("%s: %+v", req.Op, res)
+		}
+	}
+	if res := askBucket(e, s3, rule); res.OK || !strings.Contains(res.Error, "KARTAL_BUCKET_RULES") {
+		t.Errorf("%+v", res)
+	}
+	if res := askBucket(e, s3, list); !res.OK || caps() != "buckets" {
+		t.Errorf("%+v, %s", res, caps())
+	}
+	e.AllowBuckets = false
+	n := len(s3.Requests())
+	if res := askBucket(e, s3, list); res.OK || !strings.Contains(res.Error, "KARTAL_BUCKETS") || caps() != "" || len(s3.Requests()) != n {
+		t.Errorf("%+v, %s", res, caps())
+	}
+}
+
+// What lets a file out, or changes a bucket, is worth a line in the log.
+func TestBucketAltering(t *testing.T) {
+	for op, want := range map[string]bool{protocol.BucketList: false, protocol.BucketMeasure: false, protocol.BucketStat: false, protocol.BucketRulesOp: false,
+		protocol.BucketRead: true, protocol.BucketShare: true, protocol.BucketAddRule: true, protocol.BucketRemoveRule: true} {
+		if got := altering(protocol.Command{Type: protocol.CommandBucket, Bucket: &protocol.BucketRequest{Op: op}}); got != want {
+			t.Errorf("%s: %v", op, got)
+		}
+	}
+}

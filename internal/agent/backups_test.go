@@ -16,14 +16,20 @@ var bucketKey = "bucket-" + "secret-0123456789"
 
 func shopPlan() protocol.BackupPlan {
 	return protocol.BackupPlan{ID: "0a1b2c3d", Name: "shop", Dir: "production/shop", DatabaseTarget: shopTarget(), Hour: 3, Minute: 30, TimeZone: "Europe/Istanbul",
-		KeepDays: 14, MaxGB: 20, Bucket: protocol.BackupBucket{Endpoint: "https://s3.example.org", Bucket: "backups", Prefix: "db", PathStyle: true,
-			Secret: "backup-bucket", AccessKey: "accessKey", SecretKey: "secretKey"}}
+		KeepDays: 14, MaxGB: 20, Bucket: protocol.BucketPlace{Endpoint: "https://s3.example.org", Bucket: "backups", Prefix: "db", PathStyle: true,
+			Secret: "backup-bucket"}}
+}
+
+var bucketLabel = map[string]string{protocol.BucketLabel: "true"}
+
+func keysFor(endpoints string) map[string]string {
+	return map[string]string{protocol.BucketEndpoints: endpoints}
 }
 
 func backupAgent(t *testing.T) (*Executor, *fakekube.Server, *pgtest.Server) {
 	t.Helper()
 	e, f, srv, _ := databaseAgent(t, &pgtest.Sample{})
-	f.PutSecret("shop", "backup-bucket", dbLabel, map[string]string{"accessKey": "AKTEST", "secretKey": bucketKey})
+	f.PutAnnotatedSecret("shop", "backup-bucket", bucketLabel, keysFor("https://s3.example.org"), map[string]string{"accessKey": "AKTEST", "secretKey": bucketKey})
 	return e, f, srv
 }
 
@@ -248,7 +254,7 @@ func TestBackupMoves(t *testing.T) {
 	p := shopPlan()
 	syncBackups(t, e, p)
 	f.PutSecret("shop2", "shop-db", dbLabel, map[string]string{"password": shopPassword})
-	f.PutSecret("shop2", "backup-bucket", dbLabel, map[string]string{"accessKey": "AKTEST", "secretKey": bucketKey})
+	f.PutAnnotatedSecret("shop2", "backup-bucket", bucketLabel, keysFor("https://s3.example.org"), map[string]string{"accessKey": "AKTEST", "secretKey": bucketKey})
 	p.Namespace = "shop2"
 	if st := syncBackups(t, e, p); st.Plans[0].Error != "" {
 		t.Fatal(st.Plans[0].Error)

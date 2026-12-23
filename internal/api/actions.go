@@ -176,10 +176,15 @@ func (s *Server) me(w http.ResponseWriter, r *http.Request) {
 	certWarn, certCrit := s.cfg.Alerts.CertificateLevels()
 	// Users added in the UI change their own password there.
 	ownPassword := s.cfg.Accounts != nil && s.cfg.Accounts.Has(u.Name)
+	// The databases and the buckets are for the admins of a whole cluster.
+	whole := u.Everywhere() >= auth.Admin
+	for _, ci := range s.st.Clusters() {
+		whole = whole || u.RoleIn(ci.Name, "") >= auth.Admin
+	}
 	// role is over the clusters; the image registry's roles are apart.
 	writeJSON(w, http.StatusOK, map[string]any{"name": u.Name, "role": u.ClusterRole().String(), "everywhere": u.Everywhere().String(), "grants": grants,
 		"registry": s.moduleOn(moduleRegistry), "registryRole": u.RegistryRole().String(), "registryAdmin": u.RegistryAdmin(),
-		"logs": s.moduleOn(moduleLogs), "databases": s.moduleOn(ModuleDatabases),
+		"logs": s.moduleOn(moduleLogs), "databases": whole && s.moduleOn(ModuleDatabases), "buckets": whole && s.moduleOn(ModuleBuckets),
 		"modules":     s.cfg.Settings != nil && u.Everywhere() >= auth.Admin,
 		"ownPassword": ownPassword, "users": s.cfg.Accounts != nil,
 		"levels": map[string]any{"volumeWarning": volumeWarn, "volumeCritical": volumeCrit, "nodeDiskWarning": diskWarn, "nodeDiskCritical": diskCrit,

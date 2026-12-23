@@ -20,8 +20,10 @@ import (
 const (
 	moduleRegistry = "registry"
 	moduleLogs     = "logs"
-	// ModuleDatabases is the databases' name, for the demo to switch on.
+	// ModuleDatabases and ModuleBuckets are named for the demo to switch
+	// them on.
 	ModuleDatabases = "databases"
+	ModuleBuckets   = "buckets"
 )
 
 type module struct {
@@ -34,12 +36,17 @@ type module struct {
 
 // The registry and the logs are on where they are installed, as they were
 // before they could be switched. The databases change clusters (CronJobs),
-// and so wait for an admin.
+// and the buckets' files leave them: both wait for an admin.
 var modules = []module{
 	{moduleRegistry, true, func(s *Server) bool { return s.cfg.RegistryURL != "" }},
 	{moduleLogs, true, func(s *Server) bool { return s.cfg.LogsURL != "" }},
 	{ModuleDatabases, false, func(s *Server) bool { return s.cfg.Databases != nil }},
+	{ModuleBuckets, false, func(s *Server) bool { return s.cfg.Buckets != nil }},
 }
+
+// moduleAgents is what an agent says it can do for a module that needs it
+// to.
+var moduleAgents = map[string]string{ModuleDatabases: protocol.CapabilityDatabases, ModuleBuckets: protocol.CapabilityBuckets}
 
 // moduleOn tells whether a module is installed and switched on.
 func (s *Server) moduleOn(name string) bool {
@@ -80,9 +87,11 @@ func moduleOf(r *http.Request) string {
 		return moduleLogs
 	case "databases":
 		return ModuleDatabases
+	case "buckets", "downloads":
+		return ModuleBuckets
 	case "clusters":
-		if len(parts) > 2 && parts[2] == "databases" {
-			return ModuleDatabases
+		if len(parts) > 2 && (parts[2] == ModuleDatabases || parts[2] == ModuleBuckets) {
+			return parts[2]
 		}
 	}
 	return ""
@@ -129,10 +138,10 @@ func (s *Server) moduleViews() modulesView {
 	}
 	for _, m := range modules {
 		x := moduleView{Name: m.name, On: s.moduleOn(m.name), Installed: m.installed(s)}
-		if m.name == ModuleDatabases {
+		if needs := moduleAgents[m.name]; needs != "" {
 			for _, ci := range s.st.Clusters() {
 				x.All++
-				if capable(ci, protocol.CapabilityDatabases) {
+				if capable(ci, needs) {
 					x.Clusters = append(x.Clusters, ci.Name)
 				}
 			}
@@ -184,8 +193,11 @@ func (s *Server) moduleSwitch(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "the switch could not be saved: "+err.Error())
 		return
 	}
-	if name == ModuleDatabases {
+	switch name {
+	case ModuleDatabases:
 		s.databasesSwitched(*body.On)
+	case ModuleBuckets:
+		s.scheduleBuckets(s.now())
 	}
 	writeJSON(w, http.StatusOK, s.moduleViews())
 }

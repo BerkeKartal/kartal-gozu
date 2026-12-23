@@ -27,7 +27,8 @@ import (
 // a few checked fields; the server cannot give it a pod to run. A backup's
 // pod runs pg_dump, of the server's own major version, then this image,
 // which takes the file to the bucket. The passwords are in the pods as
-// references to Secrets, which must carry protocol.DatabaseLabel.
+// references to Secrets, which must say that they may be used so
+// (protocol.DatabaseLabel and BucketLabel).
 //
 // What the backups did is read from the Jobs and their pods, where it
 // stays for as long as the CronJob keeps them: nothing else records it.
@@ -246,9 +247,10 @@ func (e *Executor) ensureBackup(ctx context.Context, p protocol.BackupPlan, have
 	if err != nil {
 		return err
 	}
-	// Both Secrets are looked at before a pod is given them: the label
-	// says that they may be used.
-	if _, err := e.databaseSecret(ctx, p.Namespace, p.Bucket.Secret, p.Bucket.AccessKey, p.Bucket.SecretKey); err != nil {
+	// Both Secrets are looked at before a pod is given them: they say
+	// whether they may be used.
+	keys, err := e.bucketSecret(ctx, p.Namespace, p.Bucket.Secret, p.Bucket.Endpoint)
+	if err != nil {
 		return err
 	}
 	major, err := e.databaseMajor(ctx, p.DatabaseTarget)
@@ -258,12 +260,12 @@ func (e *Executor) ensureBackup(ctx context.Context, p protocol.BackupPlan, have
 		if now == nil || now.Metadata.Annotations[majorAnnotation] == "" {
 			return err
 		}
-		if _, e := e.databaseSecret(ctx, p.Namespace, p.Secret); e != nil {
+		if _, e := e.databasePassword(ctx, p.DatabaseTarget); e != nil {
 			return e
 		}
 		major, _ = strconv.Atoi(now.Metadata.Annotations[majorAnnotation])
 	}
-	obj := e.backupObject(p, major, place)
+	obj := e.backupObject(p, major, place, keys)
 	b, err := json.Marshal(obj)
 	if err != nil {
 		return err
@@ -382,6 +384,10 @@ func (e *Executor) backupDrill(ctx context.Context, p protocol.BackupPlan) (stri
 	if err := e.ensureBackup(ctx, p, have); err != nil {
 		return "", err
 	}
+	keys, err := e.bucketSecret(ctx, p.Namespace, p.Bucket.Secret, p.Bucket.Endpoint)
+	if err != nil {
+		return "", err
+	}
 	var cj backupCronJob
 	if err := e.Kube.Get(ctx, cronJobPath(p.Namespace, cronJobName(p)), &cj); err != nil {
 		return "", err
@@ -391,7 +397,7 @@ func (e *Executor) backupDrill(ctx context.Context, p protocol.BackupPlan) (stri
 		return "", errors.New("the database's version is not known yet")
 	}
 	name := protocol.DrillJobPrefix + p.Name + "-" + strconv.FormatInt(e.now().Unix(), 36)
-	body, err := json.Marshal(e.drillObject(p, name, cj, major, place))
+	body, err := json.Marshal(e.drillObject(p, name, cj, major, place, keys))
 	if err != nil {
 		return "", err
 	}
@@ -446,7 +452,7 @@ func (e *Executor) postgresImage(major int) string {
 }
 
 // bucketEnv is what the image's own part of the work is set up with.
-func bucketEnv(p protocol.BackupPlan) []map[string]any {
+func bucketEnv(p protocol.BackupPlan, keys *bucketKeys) []map[string]any {
 	b := p.Bucket
 	return []map[string]any{
 		literal(backup.EnvEndpoint, b.Endpoint),
@@ -456,8 +462,8 @@ func bucketEnv(p protocol.BackupPlan) []map[string]any {
 		literal(backup.EnvPathStyle, strconv.FormatBool(b.PathStyle)),
 		literal(backup.EnvDir, p.Dir),
 		literal(backup.EnvKeepDays, strconv.Itoa(p.KeepDays)),
-		fromSecret(backup.EnvAccessKey, b.Secret, b.AccessKey, false),
-		fromSecret(backup.EnvSecretKey, b.Secret, b.SecretKey, false),
+		fromSecret(backup.EnvAccessKey, b.Secret, keys.accessName, false),
+		fromSecret(backup.EnvSecretKey, b.Secret, keys.secretName, false),
 		fromSecret(backup.EnvCA, b.Secret, "ca.crt", true),
 	}
 }
@@ -525,12 +531,8 @@ func backupPod(labels map[string]string, place netCheckImage, volumes, first, th
 }
 
 // backupObject is a plan's CronJob.
-func (e *Executor) backupObject(p protocol.BackupPlan, major int, place netCheckImage) map[string]any {
+func (e *Executor) backupObject(p protocol.BackupPlan, major int, place netCheckImage, keys *bucketKeys) map[string]any {
 	labels := backupLabels(p, backupJob)
-	user := literal("PGUSER", p.User)
-	if p.User == "" {
-		user = fromSecret("PGUSER", p.Secret, p.UserKey, false)
-	}
 	dump := backupContainer("dump", e.postgresImage(major), []string{
 		// The database is named by PGDATABASE: as an argument, a name with
 		// a "=" in it would be read as settings of the connection.
@@ -543,10 +545,10 @@ func (e *Executor) backupObject(p protocol.BackupPlan, major int, place netCheck
 		literal("PGCONNECT_TIMEOUT", "30"),
 		literal("PGAPPNAME", "kartal-backup"),
 		literal("HOME", backup.Dir),
-		user,
+		literal("PGUSER", p.User),
 		fromSecret("PGPASSWORD", p.Secret, p.PasswordKey, false),
 	}, "1Gi", mount{volume: "backup", path: backup.Dir})
-	upload := backupContainer("upload", place.image, []string{AgentBinary, "db-upload"}, bucketEnv(p), "256Mi", mount{volume: "backup", path: backup.Dir})
+	upload := backupContainer("upload", place.image, []string{AgentBinary, "db-upload"}, bucketEnv(p, keys), "256Mi", mount{volume: "backup", path: backup.Dir})
 	return map[string]any{
 		"apiVersion": "batch/v1",
 		"kind":       "CronJob",
@@ -616,9 +618,9 @@ say "{\"tables\":$tables,\"rows\":$rows}"
 // drillObject is the Job of a tried restore. The CronJob owns it without
 // controlling it: it is deleted with the CronJob, and is not counted among
 // its backups.
-func (e *Executor) drillObject(p protocol.BackupPlan, name string, owner backupCronJob, major int, place netCheckImage) map[string]any {
+func (e *Executor) drillObject(p protocol.BackupPlan, name string, owner backupCronJob, major int, place netCheckImage, keys *bucketKeys) map[string]any {
 	labels := backupLabels(p, drillJob)
-	download := backupContainer("download", place.image, []string{AgentBinary, "db-download"}, bucketEnv(p), "256Mi", mount{volume: "backup", path: backup.Dir})
+	download := backupContainer("download", place.image, []string{AgentBinary, "db-download"}, bucketEnv(p, keys), "256Mi", mount{volume: "backup", path: backup.Dir})
 	restore := backupContainer("restore", e.postgresImage(major), []string{"sh", "-c", drillScript},
 		[]map[string]any{literal("HOME", "/data")}, "2Gi",
 		mount{volume: "backup", path: backup.Dir}, mount{volume: "data", path: "/data"}, mount{volume: "tmp", path: "/tmp"},

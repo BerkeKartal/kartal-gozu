@@ -12,6 +12,7 @@ import { REGISTRY_VIEWS, loadRegistry, renderRegistry, membersTable } from './re
 import { renderNetMap } from './netmap.js';
 import { LOG_VIEWS, loadLogs, renderLogs, logFacets, encodeX, searchNamespaces, inNamespace } from './logs.js';
 import { DB_VIEWS, loadDatabases, renderDatabases, databasesBusy } from './databases.js';
+import { BUCKET_VIEWS, loadBuckets, renderBuckets } from './buckets.js';
 
 const REFRESH_MS = 10000;
 const FOLLOW_MS = 3000;
@@ -22,11 +23,11 @@ const TOKEN_KEY = 'kartal.token';
 const VIEWS = ['overview', 'pods', 'deployments', 'statefulsets', 'daemonsets', 'jobs', 'cronjobs', 'workloads',
   'netmap', 'services', 'ingresses', 'configmaps', 'secrets', 'certificates', 'volumeclaims', 'helm', 'nodes', 'namespaces', 'events',
   'alerts', 'appmetrics', 'explore', 'dashboards', 'uptime', 'changes', 'releases', 'audit', 'users', 'resources',
-  'placement', 'netcheck', 'security', 'appscan', 'sizing', 'probes', 'rollouts', 'updates', ...REGISTRY_VIEWS, ...LOG_VIEWS, ...DB_VIEWS,
+  'placement', 'netcheck', 'security', 'appscan', 'sizing', 'probes', 'rollouts', 'updates', ...REGISTRY_VIEWS, ...LOG_VIEWS, ...DB_VIEWS, ...BUCKET_VIEWS,
   'groups', 'access', 'sessions', 'modules', 'adminlog'];
 // Views that are not about one namespace.
 const CLUSTER_SCOPED = new Set(['nodes', 'namespaces', 'alerts', 'uptime', 'releases', 'audit', 'explore', 'dashboards', 'users',
-  'placement', 'netcheck', 'security', 'appscan', 'updates', ...REGISTRY_VIEWS, ...LOG_VIEWS, ...DB_VIEWS, 'groups', 'access', 'sessions', 'modules', 'adminlog']);
+  'placement', 'netcheck', 'security', 'appscan', 'updates', ...REGISTRY_VIEWS, ...LOG_VIEWS, ...DB_VIEWS, ...BUCKET_VIEWS, 'groups', 'access', 'sessions', 'modules', 'adminlog']);
 // Views that show every cluster at once.
 const ALL_CLUSTERS = new Set(['alerts', 'releases', 'audit', 'explore', 'dashboards', 'updates']);
 // Views of the server itself: the addresses it checks, its users.
@@ -67,23 +68,25 @@ const REGISTRY_SET = new Set(REGISTRY_VIEWS);
 const LOGS_SET = new Set(LOG_VIEWS);
 // The registry's pages under its projects, which the menu does not list.
 const REGISTRY_PAGES = new Set(['regproject', 'regrepo', 'regartifact']);
-// The databases (databases.js), of no one cluster either, and the page of
-// one of them, which the menu does not list.
-const DB_SET = new Set(DB_VIEWS);
-const DB_PAGES = new Set(['database']);
+// The databases and the buckets (databases.js, buckets.js), of no one
+// cluster either, two modules in one space; and the page of one of them,
+// which the menu does not list, with the page it is under.
+const BUCKET_SET = new Set(BUCKET_VIEWS);
+const DATA_SET = new Set([...DB_VIEWS, ...BUCKET_VIEWS]);
+const DATA_PAGES = { database: 'databases', bucket: 'buckets' };
 // The admin space: who may do what, of no cluster. The admins of
 // everything see all of it; the registry's admins its robot accounts.
 const ADMIN_VIEWS = ['users', 'groups', 'robots', 'access', 'sessions', 'modules', 'adminlog'];
 const ADMIN_SET = new Set(ADMIN_VIEWS);
-const spaceOf = view => (ADMIN_SET.has(view) ? 'admin' : REGISTRY_SET.has(view) ? 'registry' : LOGS_SET.has(view) ? 'logs' : DB_SET.has(view) ? 'databases'
+const spaceOf = view => (ADMIN_SET.has(view) ? 'admin' : REGISTRY_SET.has(view) ? 'registry' : LOGS_SET.has(view) ? 'logs' : DATA_SET.has(view) ? 'data'
   : OBSERVE_VIEWS.has(view) ? 'observe' : 'cluster');
 // Spaces of no cluster: the top bar has no clusters there.
-const CLUSTERLESS = new Set(['registry', 'admin', 'logs', 'databases']);
+const CLUSTERLESS = new Set(['registry', 'admin', 'logs', 'data']);
 const clusterless = view => CLUSTERLESS.has(spaceOf(view));
-const SPACE_HOME = { cluster: 'overview', observe: 'dashboards', logs: 'logsearch', databases: 'databases', registry: 'registry', admin: 'users' };
-const SPACE_NAME = { cluster: 'spaceCluster', observe: 'spaceObserve', logs: 'spaceLogs', databases: 'databases', registry: 'spaceRegistry', admin: 'spaceAdmin' };
-const SPACE_TITLE = { cluster: 'spaceClusterTitle', observe: 'spaceObserveTitle', logs: 'spaceLogsTitle', databases: 'databases', registry: 'spaceRegistryTitle', admin: 'spaceAdminTitle' };
-const SPACE_HELP = { cluster: 'spaceClusterHelp', observe: 'spaceObserveHelp', logs: 'spaceLogsHelp', databases: 'spaceDatabasesHelp', registry: 'spaceRegistryHelp', admin: 'spaceAdminHelp' };
+const SPACE_HOME = { cluster: 'overview', observe: 'dashboards', logs: 'logsearch', data: 'databases', registry: 'registry', admin: 'users' };
+const SPACE_NAME = { cluster: 'spaceCluster', observe: 'spaceObserve', logs: 'spaceLogs', data: 'spaceData', registry: 'spaceRegistry', admin: 'spaceAdmin' };
+const SPACE_TITLE = { cluster: 'spaceClusterTitle', observe: 'spaceObserveTitle', logs: 'spaceLogsTitle', data: 'spaceDataTitle', registry: 'spaceRegistryTitle', admin: 'spaceAdminTitle' };
+const SPACE_HELP = { cluster: 'spaceClusterHelp', observe: 'spaceObserveHelp', logs: 'spaceLogsHelp', data: 'spaceDataHelp', registry: 'spaceRegistryHelp', admin: 'spaceAdminHelp' };
 const LAST_VIEW_KEY = 'kartal.lastView.';
 
 // NAV is the sidebar: groups of views, each with its count from the
@@ -102,7 +105,7 @@ const NAV = [
   { items: ['resources'] },
   { items: ['dashboards', 'explore', 'appmetrics', 'alerts', 'uptime'] },
   { items: LOG_VIEWS },
-  { items: ['databases'] },
+  { items: ['databases', 'buckets'] },
   { items: ['registry', 'regrunning', 'reglogs', 'regjobs', 'regreplication', 'regsources', 'regstores'] },
   { items: ADMIN_VIEWS },
 ];
@@ -641,6 +644,7 @@ const STRINGS = {
     'alert.RegistryVulnerableRunning': 'Vulnerable image running', 'alert.RegistryStoreFull': 'Image registry blob store filling up',
     'alert.RegistryStoreProblem': 'Image registry blob store not answering', 'alert.SecurityFinding': 'Security finding', 'alert.AppFinding': 'App scan finding',
     'alert.BackupFailed': 'Database backup failed', 'alert.BackupLate': 'No recent database backup', 'alert.RestoreFailed': 'Database backup does not restore',
+    'alert.ReplicaBehind': 'Database replica behind', 'alert.ReplicaMissing': 'Database replica missing', 'alert.DatabaseUnwatched': 'Database cannot be watched',
     updates: 'Updates & security',
     updHint: 'What runs, and what is newer. Your browser asks GitHub and OSV.dev, the open source vulnerability database, itself: the server may have no way out to the internet. Only the repositories’ names (Kartal Gözü’s and Kubernetes’) and the version numbers are sent.',
     updOff: 'Looking up what is newer is turned off on this server (KARTAL_VERSION_LOOKUPS=false): the versions are only compared with each other.',
@@ -877,20 +881,23 @@ const STRINGS = {
     spaceAdmin: 'Admin', spaceAdminTitle: 'Admin',
     spaceAdminHelp: 'Who may do what: users, groups and robot accounts, and who reaches a cluster, a namespace or a registry project.',
     groups: 'Groups', access: 'Access', sessions: 'Sessions', adminlog: 'Admin log', modules: 'Modules',
-    'mod.registry': 'Image registry', 'mod.logs': 'Logs', 'mod.databases': 'Databases', 'mod.on': 'on', 'mod.isOff': 'off', 'mod.missing': 'not installed',
+    'mod.registry': 'Image registry', 'mod.logs': 'Logs', 'mod.databases': 'Databases', 'mod.buckets': 'Buckets', 'mod.on': 'on', 'mod.isOff': 'off', 'mod.missing': 'not installed',
     'mod.turnOn': 'Switch on', 'mod.turnOff': 'Switch off', 'mod.open': 'Open', 'mod.nowOn': '{0} is on.', 'mod.nowOff': '{0} is off.', 'mod.offTitle': 'Switch off {0}?',
     'mod.about.registry': 'The images’ projects, scans, clean-up and replication, in a space of their own.',
     'mod.about.logs': 'Searching the stored lines of every pod and server, in a space of their own.',
     'mod.about.databases': 'PostgreSQL databases: how they are doing, scheduled backups to a bucket, and restores that prove the backups work.',
     'mod.install.registry': 'Install kartal-registry and set KARTAL_REGISTRY_URL on the server first.',
     'mod.install.logs': 'Install kartal-logs and set KARTAL_LOGS_URL on the server first.',
-    'mod.install.databases': 'This server was started without it.',
+    'mod.about.buckets': 'S3 buckets: what is in them and how much room it takes, downloads, links that work for a while, and the rules that delete old files. The buckets of the backups are among them.',
+    'mod.install.databases': 'This server was started without it.', 'mod.install.buckets': 'This server was started without it.',
     'mod.off.registry': 'Its pages, alerts and MCP tools go away. Pushing and pulling images and robot accounts go on working, as nodes and CI need them. To stop the registry itself, scale kartal-registry to 0.',
     'mod.off.logs': 'Its pages and log alerts go away. Lines go on being collected and stored. To stop that, scale kartal-logs to 0.',
     'mod.off.databases': 'Its pages and alerts go away, and scheduled backups STOP until it is switched on again. What was set up and the backups in the buckets stay.',
+    'mod.off.buckets': 'Its pages go away. The buckets and their rules stay as they are, backups go on, and links that were made work until their time is up.',
     'mod.agents': 'Set up in the agents of {0} of {1} clusters: {2}',
     'mod.hint': 'A module that is off is off for everyone. Every switch is written to the admin log.',
-    databases: 'Databases', database: 'Database', spaceDatabasesHelp: 'PostgreSQL databases: how they are doing, their backups, and whether the backups restore.',
+    spaceData: 'Data', spaceDataTitle: 'Data', spaceDataHelp: 'PostgreSQL databases and their backups, and the S3 buckets that the files are in.',
+    databases: 'Databases', database: 'Database', buckets: 'Buckets', bucket: 'Bucket',
     'dbx.off': 'The databases module is off, or you are not an admin of a whole cluster. An admin of everything switches it on under Admin → Modules.',
     'dbx.cardRestore': 'Tried restores', 'dbx.hint': 'What each database says of itself comes live from its cluster’s agent. Backups run in the cluster and go straight to your bucket.',
     'dbx.noClusters': 'You are not an admin of any whole cluster.',
@@ -920,7 +927,7 @@ const STRINGS = {
     'dbx.w.xid': '{0} is {1} transactions old: it needs a VACUUM FREEZE before 2 billion.',
     'dbx.seesLittle': 'The user {0} sees only its own sessions and queries. Give it the role pg_monitor.',
     'dbx.connections': 'Connections', 'dbx.active': 'Active now', 'dbx.idleInTx': 'Idle in transaction', 'dbx.size': 'Size', 'dbx.hit': 'From cache', 'dbx.up': 'Up for', 'dbx.attention': 'Needs attention',
-    'dbx.databases': 'Databases on this server', 'dbx.replication': 'Replication', 'dbx.isReplica': 'This server is a read-only replica, {0} behind.', 'dbx.replicas': 'Replicas', 'dbx.slots': 'Replication slots',
+    'dbx.databases': 'Databases on this server', 'dbx.replication': 'Replication', 'dbx.isReplica': 'This server is a read-only replica, {0} behind.', 'dbx.slots': 'Replication slots',
     'dbx.inUse': 'in use', 'dbx.unused': 'nobody reads it', 'dbx.slotsHint': 'A slot nobody reads keeps WAL for ever. If its replica is gone for good, drop it with pg_drop_replication_slot.',
     'dbx.skipped': 'Could not be read', 'dbx.signedInAs': 'signed in as {0}', 'dbx.encrypted': 'over TLS', 'dbx.plain': 'without TLS',
     'dbx.sessionsHint': 'What is connected now, the ones that wait and the ones that hold them up first. Values in the queries may be personal: only admins of the whole cluster see them.',
@@ -942,11 +949,39 @@ const STRINGS = {
     'dbx.prepareHelp': 'Passwords are never typed here: the agent reads them from Secrets in the database’s own namespace, and only from those that carry this label.',
     'dbx.f.name': 'Name', 'dbx.f.nameHelp': 'Lower-case letters, digits and dashes; it cannot be changed later.', 'dbx.f.cluster': 'Cluster', 'dbx.f.namespace': 'Namespace', 'dbx.f.service': 'Service', 'dbx.f.serviceHelp': 'The Service in front of PostgreSQL.',
     'dbx.f.port': 'Port', 'dbx.f.database': 'Database name', 'dbx.f.secret': 'Secret', 'dbx.f.secretHelp': 'The one with the password.', 'dbx.f.passwordKey': 'Field with the password', 'dbx.f.user': 'User',
-    'dbx.f.userKey': 'or the Secret’s field with it', 'dbx.f.userKeyHelp': 'Fill in one of the two.', 'dbx.f.tls': 'TLS', 'dbx.tls.prefer': 'if it offers it', 'dbx.tls.require': 'always', 'dbx.tls.disable': 'never',
+    'dbx.f.tls': 'TLS', 'dbx.tls.prefer': 'if it offers it', 'dbx.tls.require': 'always', 'dbx.tls.disable': 'never',
     'dbx.f.console': 'SQL console: admins may run read-only statements here', 'dbx.f.backups': 'Backups', 'dbx.f.enabled': 'Back up every day', 'dbx.f.time': 'Time', 'dbx.f.zone': 'Time zone', 'dbx.f.keep': 'Keep (days)',
     'dbx.f.keepHelp': 'The latest is never deleted.', 'dbx.f.drill': 'Try restoring every (days)', 'dbx.f.drillHelp': '0: by hand only.', 'dbx.f.max': 'Room it may use (GiB)', 'dbx.f.maxHelp': 'Disk of the backup’s and the restore’s pod.',
     'dbx.f.endpoint': 'S3 address', 'dbx.f.bucket': 'Bucket', 'dbx.f.prefix': 'Folder', 'dbx.f.region': 'Region', 'dbx.f.pathStyle': 'Bucket in the path (MinIO and most others)', 'dbx.f.bucketSecret': 'Bucket’s Secret',
-    'dbx.f.bucketSecretHelp': 'In the same namespace, labelled too.', 'dbx.f.accessKey': 'Field with the access key', 'dbx.f.secretKey': 'Field with the secret key',
+    'dbx.f.bucketSecretHelp': 'In the same namespace, with the keys accessKey and secretKey.', 'dbx.files': 'Files in the bucket',
+    'dbx.f.replicas': 'Replicas there should be', 'dbx.f.replicasHelp': 'An alert when fewer are connected. 0: not watched.', 'dbx.f.lag': 'Replica may be behind (seconds)', 'dbx.f.lagHelp': 'An alert when one is further behind. 0: not watched.',
+    'dbx.replicasNow': 'replicas: {0}', 'dbx.lagNow': 'lag {0}', 'dbx.unwatched': 'Cannot be watched:', 'dbx.isPrimary': 'This server is the primary.', 'dbx.thisServer': 'Answered by', 'dbx.logical': 'logical: some tables, not a copy of the server',
+    'bkt.off': 'The buckets module is off, or you are not an admin of a whole cluster. An admin of everything switches it on under Admin → Modules.',
+    'bkt.noneCapable': 'No cluster’s agent is set up for buckets yet: set KARTAL_BUCKETS (and KARTAL_BUCKET_FILES for downloads and links, KARTAL_BUCKET_RULES to change rules) to "true" in the agent’s deployment.',
+    'bkt.agentOff': 'The agent of {0} does not look at buckets: set KARTAL_BUCKETS to "true" in its deployment.',
+    'bkt.hint': 'Each bucket is asked by its cluster’s agent, which has the keys. Files are only read here, never written or deleted.', 'bkt.add': 'Add bucket', 'bkt.none': 'No buckets yet. Add the first one.',
+    'bkt.col.bucket': 'Bucket', 'bkt.col.size': 'Size', 'bkt.col.files': 'Files', 'bkt.col.counted': 'Counted', 'bkt.col.name': 'Name', 'bkt.col.modified': 'Written', 'bkt.col.dir': 'Folder', 'bkt.col.which': 'Files', 'bkt.col.does': 'What happens',
+    'bkt.counting': 'counting…', 'bkt.notCounted': 'not counted yet', 'bkt.backupsOf': 'Backups of {0} go here.', 'bkt.derived': 'It is here because the backups of {0} go to it; its settings are in the database’s.',
+    'bkt.removeText': 'Only Kartal Gözü forgets it; the bucket and its files are not touched.', 'bkt.gone': 'The bucket of these backups is not among the buckets.',
+    'bkt.f.nameHelp': 'Lower-case letters, digits and dashes.', 'bkt.f.prefixHelp': 'Only what is in this folder is shown. Empty: all of it.', 'bkt.f.namespaceHelp': 'Where its Secret is.', 'bkt.f.secretHelp': 'With the keys accessKey and secretKey.',
+    'bkt.f.public': 'Address for people', 'bkt.f.publicHelp': 'If the address above is reached only inside the cluster: the one that links are made for.',
+    'bkt.prepareHelp': 'The keys are never typed here: the agent reads them from a Secret that carries this label, and uses them only for the addresses its annotation lists. The keys need to list the bucket and to read its files and rules; changing rules needs s3:PutLifecycleConfiguration.',
+    'bkt.tab.files': 'Files', 'bkt.tab.usage': 'What takes the room', 'bkt.tab.rules': 'Deleting old files', 'bkt.cannotAsk': 'The bucket could not be asked',
+    'bkt.filesOff': 'The agent of this cluster reads no files: to download and share them, set KARTAL_BUCKET_FILES to "true" in its deployment.', 'bkt.sort': 'Sort what is shown',
+    'bkt.tooLarge': 'Files above 2 GiB do not go through the server: make a link instead.', 'bkt.download': 'Download', 'bkt.share': 'Share', 'bkt.empty': 'There is nothing here.', 'bkt.shown': '{0} shown.', 'bkt.more': 'Show more',
+    'bkt.shareTitle': 'Link to a file', 'bkt.shareText': 'Anyone who has the link can download the file until its time is up, without signing in. It cannot be taken back. Making it is written to the audit log, the link itself is not.',
+    'bkt.shareBackup': 'Backups are in this bucket: whoever downloads one has all of the database’s data.', 'bkt.shareAt': 'The link leads to {0}: whoever opens it must be able to reach that address.',
+    'bkt.for': 'Works for', 'bkt.for.hour': '1 hour', 'bkt.for.day': '1 day', 'bkt.for.days3': '3 days', 'bkt.for.days7': '7 days', 'bkt.makeLink': 'Make link', 'bkt.link': 'Link', 'bkt.copy': 'Copy', 'bkt.until': 'Works until {0}.',
+    'bkt.usageHint': 'The files are counted every six hours. Old versions, which a bucket with versioning keeps, are not in it.', 'bkt.countNow': 'Count now', 'bkt.notAll': 'The bucket has more files than could be counted; these are the ones that were.',
+    'bkt.newest': 'Newest file', 'bkt.byDir': 'By folder', 'bkt.noDir': 'in no folder', 'bkt.moreDirs': '{0} more folders are not shown.', 'bkt.largest': 'Largest files',
+    'bkt.rulesHint': 'The bucket itself keeps these rules and deletes by them, usually once a day; they go on when Kartal Gözü is not there.', 'bkt.versioned': 'This bucket keeps old versions: a file that is deleted goes on taking room until its old version is deleted too.',
+    'bkt.versionUnknown': 'Whether this bucket keeps old versions could not be found out.', 'bkt.rulesOff': 'The agent of this cluster changes no rules: to add and remove them, set KARTAL_BUCKET_RULES to "true" in its deployment.',
+    'bkt.noRules': 'No rules: nothing is deleted by itself.', 'bkt.rule.days': 'deleted {0} days after they are written', 'bkt.rule.old': 'old versions deleted after {0} days', 'bkt.rule.whole': 'the whole bucket',
+    'bkt.rule.harms': 'It deletes backups before their time. Databases, with the days their backups should be kept: {0}', 'bkt.rule.removeTitle': 'Remove the rule?', 'bkt.rule.removeText': 'Files it is for ({0}) are no longer deleted by it. What it deleted does not come back.',
+    'bkt.rule.add': 'Add rule', 'bkt.rule.addTitle': 'Delete old files', 'bkt.rule.prefix': 'Folder', 'bkt.rule.prefixHelp': 'From the top of the bucket, ending in /.', 'bkt.rule.after': 'Delete after (days)',
+    'bkt.rule.oldAfter': 'Old versions after (days)', 'bkt.rule.oldHelp': 'Counted from when the file was deleted or overwritten.', 'bkt.rule.everything': 'I mean every file of the bucket',
+    'bkt.rule.says': 'Files whose names begin with “{0}” are deleted when they are {1} days old.', 'bkt.rule.saysAll': 'EVERY file of the bucket is deleted when it is {0} days old.',
+    'bkt.rule.warn': 'The bucket deletes by the rule until it is removed, starting with the files that are that old already, usually within a day. A file that is gone does not come back.',
     spaceRegistryHelp: 'Projects, repositories and the images in them: push and pull, tags, layers, signatures, robot accounts.',
     registry: 'Projects', regproject: 'Project', regrepo: 'Repository', regartifact: 'Artifact', robots: 'Robot accounts',
     'role.none': 'no role', viaRegistry: 'Happened in the image registry',
@@ -1829,6 +1864,7 @@ const STRINGS = {
     'alert.RegistryVulnerableRunning': 'Zafiyetli imaj çalışıyor', 'alert.RegistryStoreFull': 'İmaj deposunun blob store’u doluyor',
     'alert.RegistryStoreProblem': 'İmaj deposunun blob store’u yanıt vermiyor', 'alert.SecurityFinding': 'Güvenlik bulgusu', 'alert.AppFinding': 'Uygulama taraması bulgusu',
     'alert.BackupFailed': 'Veritabanı yedeği alınamadı', 'alert.BackupLate': 'Veritabanının yeni yedeği yok', 'alert.RestoreFailed': 'Veritabanı yedeği geri dönmüyor',
+    'alert.ReplicaBehind': 'Veritabanı replikası geride', 'alert.ReplicaMissing': 'Veritabanı replikası eksik', 'alert.DatabaseUnwatched': 'Veritabanı izlenemiyor',
     updates: 'Güncellemeler ve güvenlik',
     updHint: 'Çalışan sürümler ve daha yenileri. GitHub’a ve açık kaynak zafiyet veritabanı OSV.dev’e tarayıcınız kendisi sorar, çünkü sunucunun internete çıkışı olmayabilir. Yalnızca depoların adları (Kartal Gözü’nün ve Kubernetes’in) ve sürüm numaraları gönderilir.',
     updOff: 'Bu sunucuda yeni sürüm sorgusu kapalı (KARTAL_VERSION_LOOKUPS=false): sürümler yalnızca birbiriyle karşılaştırılıyor.',
@@ -2065,20 +2101,23 @@ const STRINGS = {
     spaceAdmin: 'Yönetim', spaceAdminTitle: 'Yönetim',
     spaceAdminHelp: 'Kim neyi yapabilir: kullanıcılar, gruplar ve robot hesapları; bir cluster’a, namespace’e ya da imaj deposu projesine kimin eriştiği.',
     groups: 'Gruplar', access: 'Erişim', sessions: 'Oturumlar', adminlog: 'Denetim', modules: 'Modüller',
-    'mod.registry': 'İmaj deposu', 'mod.logs': 'Loglar', 'mod.databases': 'Veritabanları', 'mod.on': 'açık', 'mod.isOff': 'kapalı', 'mod.missing': 'kurulu değil',
+    'mod.registry': 'İmaj deposu', 'mod.logs': 'Loglar', 'mod.databases': 'Veritabanları', 'mod.buckets': 'Bucket’lar', 'mod.on': 'açık', 'mod.isOff': 'kapalı', 'mod.missing': 'kurulu değil',
     'mod.turnOn': 'Aç', 'mod.turnOff': 'Kapat', 'mod.open': 'Sayfasına git', 'mod.nowOn': '{0} açıldı.', 'mod.nowOff': '{0} kapatıldı.', 'mod.offTitle': '{0} kapatılsın mı?',
     'mod.about.registry': 'İmajların projeleri, taramaları, temizliği ve kopyalanması; kendi bölümünde.',
     'mod.about.logs': 'Bütün pod’ların ve sunucuların saklanan satırlarında arama; kendi bölümünde.',
     'mod.about.databases': 'PostgreSQL veritabanları: anlık durumları, bucket’a zamanlanmış yedekler ve yedeğin işe yaradığını gösteren geri dönüş denemeleri.',
     'mod.install.registry': 'Önce kartal-registry kurulmalı ve sunucuya KARTAL_REGISTRY_URL verilmeli.',
     'mod.install.logs': 'Önce kartal-logs kurulmalı ve sunucuya KARTAL_LOGS_URL verilmeli.',
-    'mod.install.databases': 'Bu sunucu onsuz başlatılmış.',
+    'mod.about.buckets': 'S3 bucket’ları: içlerinde ne olduğu ve ne kadar yer tuttuğu, dosya indirme, bir süre çalışan bağlantılar ve eski dosyaları silen kurallar. Yedeklerin gittiği bucket’lar da burada görünür.',
+    'mod.install.databases': 'Bu sunucu onsuz başlatılmış.', 'mod.install.buckets': 'Bu sunucu onsuz başlatılmış.',
     'mod.off.registry': 'Sayfaları, uyarıları ve MCP araçları kalkar. İmaj çekme, gönderme ve robot hesapları çalışmaya devam eder; node’lar ve CI bunlara ihtiyaç duyar. Deponun kendisini durdurmak için kartal-registry’yi 0’a ölçekleyin.',
     'mod.off.logs': 'Sayfaları ve log uyarıları kalkar. Satırlar toplanmaya ve saklanmaya devam eder. Onu durdurmak için kartal-logs’u 0’a ölçekleyin.',
     'mod.off.databases': 'Sayfaları ve uyarıları kalkar, zamanlanmış yedekler yeniden açılana kadar DURUR. Yapılan ayarlar ve bucket’lardaki yedekler kalır.',
+    'mod.off.buckets': 'Sayfaları kalkar. Bucket’lar ve kuralları olduğu gibi kalır, yedekler sürer, verilmiş bağlantılar süreleri dolana kadar çalışır.',
     'mod.agents': '{1} cluster’dan {0} tanesinin agent’ında hazır: {2}',
     'mod.hint': 'Kapalı bir modül herkes için kapalıdır. Her açma ve kapatma denetim kaydına yazılır.',
-    databases: 'Veritabanları', database: 'Veritabanı', spaceDatabasesHelp: 'PostgreSQL veritabanları: nasıl oldukları, yedekleri ve yedeklerin geri dönüp dönmediği.',
+    spaceData: 'Veri', spaceDataTitle: 'Veri', spaceDataHelp: 'PostgreSQL veritabanları ve yedekleri ile dosyaların durduğu S3 bucket’ları.',
+    databases: 'Veritabanları', database: 'Veritabanı', buckets: 'Bucket’lar', bucket: 'Bucket',
     'dbx.off': 'Veritabanları modülü kapalı ya da bir cluster’ın tamamında admin değilsiniz. Her şeyin admini onu Yönetim → Modüller’den açar.',
     'dbx.cardRestore': 'Geri dönüş denemeleri', 'dbx.hint': 'Her veritabanının kendi hakkında söyledikleri, cluster’ının agent’ından canlı gelir. Yedekler cluster’ın içinde alınır ve doğrudan sizin bucket’ınıza gider.',
     'dbx.noClusters': 'Hiçbir cluster’ın tamamında admin değilsiniz.',
@@ -2108,7 +2147,7 @@ const STRINGS = {
     'dbx.w.xid': '{0} {1} transaction yaşında: 2 milyara varmadan VACUUM FREEZE gerekiyor.',
     'dbx.seesLittle': '{0} kullanıcısı yalnızca kendi oturumlarını ve sorgularını görüyor. Ona pg_monitor rolünü verin.',
     'dbx.connections': 'Bağlantı', 'dbx.active': 'Şu an çalışan', 'dbx.idleInTx': 'Boşta transaction', 'dbx.size': 'Boyut', 'dbx.hit': 'Önbellekten', 'dbx.up': 'Ayakta', 'dbx.attention': 'İlgilenilmesi gerekenler',
-    'dbx.databases': 'Bu sunucudaki veritabanları', 'dbx.replication': 'Replikasyon', 'dbx.isReplica': 'Bu sunucu yalnızca okunan bir replika, {0} geride.', 'dbx.replicas': 'Replikalar', 'dbx.slots': 'Replikasyon slotları',
+    'dbx.databases': 'Bu sunucudaki veritabanları', 'dbx.replication': 'Replikasyon', 'dbx.isReplica': 'Bu sunucu yalnızca okunan bir replika, {0} geride.', 'dbx.slots': 'Replikasyon slotları',
     'dbx.inUse': 'kullanımda', 'dbx.unused': 'okuyan yok', 'dbx.slotsHint': 'Kimsenin okumadığı bir slot WAL’i sonsuza kadar tutar. Replikası bir daha gelmeyecekse pg_drop_replication_slot ile silin.',
     'dbx.skipped': 'Okunamayanlar', 'dbx.signedInAs': '{0} olarak bağlanıldı', 'dbx.encrypted': 'TLS ile', 'dbx.plain': 'TLS’siz',
     'dbx.sessionsHint': 'Şu an bağlı olanlar; önce bekleyenler ve onları bekletenler. Sorgulardaki değerler kişisel olabilir: yalnızca cluster’ın tamamının adminleri görür.',
@@ -2130,11 +2169,39 @@ const STRINGS = {
     'dbx.prepareHelp': 'Parolalar buraya hiç yazılmaz: agent onları veritabanının kendi namespace’indeki Secret’lardan okur, yalnızca bu etiketi taşıyanlardan.',
     'dbx.f.name': 'Ad', 'dbx.f.nameHelp': 'Küçük harf, rakam ve tire; sonradan değiştirilemez.', 'dbx.f.cluster': 'Cluster', 'dbx.f.namespace': 'Namespace', 'dbx.f.service': 'Service', 'dbx.f.serviceHelp': 'PostgreSQL’in önündeki Service.',
     'dbx.f.port': 'Port', 'dbx.f.database': 'Veritabanı adı', 'dbx.f.secret': 'Secret', 'dbx.f.secretHelp': 'Parolanın olduğu Secret.', 'dbx.f.passwordKey': 'Parolanın olduğu alan', 'dbx.f.user': 'Kullanıcı',
-    'dbx.f.userKey': 'ya da Secret’taki alanı', 'dbx.f.userKeyHelp': 'İkisinden birini doldurun.', 'dbx.f.tls': 'TLS', 'dbx.tls.prefer': 'sunuyorsa', 'dbx.tls.require': 'her zaman', 'dbx.tls.disable': 'hiçbir zaman',
+    'dbx.f.tls': 'TLS', 'dbx.tls.prefer': 'sunuyorsa', 'dbx.tls.require': 'her zaman', 'dbx.tls.disable': 'hiçbir zaman',
     'dbx.f.console': 'SQL konsolu: adminler burada yalnızca okuyan sorgular çalıştırabilir', 'dbx.f.backups': 'Yedekler', 'dbx.f.enabled': 'Her gün yedekle', 'dbx.f.time': 'Saat', 'dbx.f.zone': 'Saat dilimi', 'dbx.f.keep': 'Sakla (gün)',
     'dbx.f.keepHelp': 'En yenisi hiç silinmez.', 'dbx.f.drill': 'Geri dönmeyi dene (kaç günde bir)', 'dbx.f.drillHelp': '0: yalnızca elle.', 'dbx.f.max': 'Kullanabileceği yer (GiB)', 'dbx.f.maxHelp': 'Yedek ve geri dönüş pod’unun diski.',
     'dbx.f.endpoint': 'S3 adresi', 'dbx.f.bucket': 'Bucket', 'dbx.f.prefix': 'Klasör', 'dbx.f.region': 'Bölge', 'dbx.f.pathStyle': 'Bucket adı yolda (MinIO ve çoğu diğeri)', 'dbx.f.bucketSecret': 'Bucket’ın Secret’ı',
-    'dbx.f.bucketSecretHelp': 'Aynı namespace’te, o da etiketli.', 'dbx.f.accessKey': 'Erişim anahtarının alanı', 'dbx.f.secretKey': 'Gizli anahtarın alanı',
+    'dbx.f.bucketSecretHelp': 'Aynı namespace’te; accessKey ve secretKey alanları olmalı.', 'dbx.files': 'Bucket’taki dosyalar',
+    'dbx.f.replicas': 'Olması gereken replika sayısı', 'dbx.f.replicasHelp': 'Daha azı bağlıysa uyarı verilir. 0: izlenmez.', 'dbx.f.lag': 'Replika en çok kaç saniye geride olabilir', 'dbx.f.lagHelp': 'Daha geride kalırsa uyarı verilir. 0: izlenmez.',
+    'dbx.replicasNow': 'replika: {0}', 'dbx.lagNow': 'gecikme {0}', 'dbx.unwatched': 'İzlenemiyor:', 'dbx.isPrimary': 'Bu sunucu birincil.', 'dbx.thisServer': 'Yanıt veren:', 'dbx.logical': 'mantıksal: bazı tablolar, sunucunun kopyası değil',
+    'bkt.off': 'Bucket modülü kapalı ya da bir cluster’ın tamamında admin değilsiniz. Her şeyin admini onu Yönetim → Modüller’den açar.',
+    'bkt.noneCapable': 'Henüz hiçbir cluster’ın agent’ı bucket’lar için ayarlı değil: agent’ın deployment’ında KARTAL_BUCKETS (indirme ve bağlantı için KARTAL_BUCKET_FILES, kural değiştirmek için KARTAL_BUCKET_RULES) "true" yapılmalı.',
+    'bkt.agentOff': '{0} agent’ı bucket’lara bakmıyor: deployment’ında KARTAL_BUCKETS "true" yapılmalı.',
+    'bkt.hint': 'Her bucket’a kendi cluster’ının agent’ı sorar; anahtarlar ondadır. Dosyalar burada yalnızca okunur, yazılmaz ve silinmez.', 'bkt.add': 'Bucket ekle', 'bkt.none': 'Henüz bucket yok. İlkini ekleyin.',
+    'bkt.col.bucket': 'Bucket', 'bkt.col.size': 'Boyut', 'bkt.col.files': 'Dosya', 'bkt.col.counted': 'Sayıldı', 'bkt.col.name': 'Ad', 'bkt.col.modified': 'Yazıldı', 'bkt.col.dir': 'Klasör', 'bkt.col.which': 'Dosyalar', 'bkt.col.does': 'Ne olur',
+    'bkt.counting': 'sayılıyor…', 'bkt.notCounted': 'henüz sayılmadı', 'bkt.backupsOf': 'Buraya yedeklenenler: {0}', 'bkt.derived': 'Burada olmasının nedeni, şu yedeklerin ona gitmesi: {0}. Ayarları veritabanının ayarlarındadır.',
+    'bkt.removeText': 'Yalnızca Kartal Gözü onu unutur; bucket’a ve dosyalarına dokunulmaz.', 'bkt.gone': 'Bu yedeklerin bucket’ı bucket’lar arasında yok.',
+    'bkt.f.nameHelp': 'Küçük harf, rakam ve tire.', 'bkt.f.prefixHelp': 'Yalnızca bu klasörün içi gösterilir. Boş: tamamı.', 'bkt.f.namespaceHelp': 'Secret’ının olduğu yer.', 'bkt.f.secretHelp': 'accessKey ve secretKey alanları olmalı.',
+    'bkt.f.public': 'Kişiler için adres', 'bkt.f.publicHelp': 'Yukarıdaki adrese yalnızca cluster içinden ulaşılıyorsa: bağlantılar bu adrese verilir.',
+    'bkt.prepareHelp': 'Anahtarlar buraya hiç yazılmaz: agent onları bu etiketi taşıyan Secret’tan okur ve yalnızca notundaki (annotation) adreslerde kullanır. Anahtarların bucket’ı listeleme, dosyalarını ve kurallarını okuma izni olmalı; kural değiştirmek s3:PutLifecycleConfiguration ister.',
+    'bkt.tab.files': 'Dosyalar', 'bkt.tab.usage': 'Yeri ne tutuyor', 'bkt.tab.rules': 'Eski dosyaları silme', 'bkt.cannotAsk': 'Bucket’a sorulamadı',
+    'bkt.filesOff': 'Bu cluster’ın agent’ı dosya okumuyor: indirmek ve paylaşmak için deployment’ında KARTAL_BUCKET_FILES "true" yapılmalı.', 'bkt.sort': 'Gösterilenleri sırala',
+    'bkt.tooLarge': '2 GiB’tan büyük dosyalar sunucudan geçmez: onun yerine bağlantı oluşturun.', 'bkt.download': 'İndir', 'bkt.share': 'Paylaş', 'bkt.empty': 'Burada bir şey yok.', 'bkt.shown': '{0} tane gösteriliyor.', 'bkt.more': 'Devamını göster',
+    'bkt.shareTitle': 'Dosyaya bağlantı', 'bkt.shareText': 'Bağlantı kimdeyse, süresi dolana kadar giriş yapmadan dosyayı indirebilir. Geri alınamaz. Oluşturulduğu denetim kaydına yazılır, bağlantının kendisi yazılmaz.',
+    'bkt.shareBackup': 'Bu bucket’ta yedekler var: birini indiren kişi, veritabanındaki bütün verilere sahip olur.', 'bkt.shareAt': 'Bağlantı {0} adresine gider: açacak kişinin bu adrese ulaşabilmesi gerekir.',
+    'bkt.for': 'Geçerlilik süresi', 'bkt.for.hour': '1 saat', 'bkt.for.day': '1 gün', 'bkt.for.days3': '3 gün', 'bkt.for.days7': '7 gün', 'bkt.makeLink': 'Bağlantı oluştur', 'bkt.link': 'Bağlantı', 'bkt.copy': 'Kopyala', 'bkt.until': '{0} tarihine kadar geçerli.',
+    'bkt.usageHint': 'Dosyalar altı saatte bir sayılır. Sürüm tutan bir bucket’ın sakladığı eski sürümler buna dahil değildir.', 'bkt.countNow': 'Şimdi say', 'bkt.notAll': 'Bucket’ta sayılabilenden çok dosya var; bunlar sayılabilenler.',
+    'bkt.newest': 'En yeni dosya', 'bkt.byDir': 'Klasörlere göre', 'bkt.noDir': 'klasörsüz', 'bkt.moreDirs': '{0} klasör daha var, gösterilmiyor.', 'bkt.largest': 'En büyük dosyalar',
+    'bkt.rulesHint': 'Bu kuralları bucket’ın kendisi tutar ve onlara göre siler, genellikle günde bir kez; Kartal Gözü olmasa da işlerler.', 'bkt.versioned': 'Bu bucket eski sürümleri saklıyor: silinen bir dosya, eski sürümü de silinene kadar yer tutmaya devam eder.',
+    'bkt.versionUnknown': 'Bu bucket’ın eski sürümleri saklayıp saklamadığı öğrenilemedi.', 'bkt.rulesOff': 'Bu cluster’ın agent’ı kural değiştirmiyor: eklemek ve kaldırmak için deployment’ında KARTAL_BUCKET_RULES "true" yapılmalı.',
+    'bkt.noRules': 'Kural yok: hiçbir şey kendiliğinden silinmiyor.', 'bkt.rule.days': 'yazıldıktan {0} gün sonra silinir', 'bkt.rule.old': 'eski sürümler {0} gün sonra silinir', 'bkt.rule.whole': 'bucket’ın tamamı',
+    'bkt.rule.harms': 'Yedekleri zamanından önce siliyor. Veritabanları ve yedeklerinin saklanması gereken gün: {0}', 'bkt.rule.removeTitle': 'Kural kaldırılsın mı?', 'bkt.rule.removeText': 'İlgili dosyaları ({0}) artık silmez. Sildikleri geri gelmez.',
+    'bkt.rule.add': 'Kural ekle', 'bkt.rule.addTitle': 'Eski dosyaları sil', 'bkt.rule.prefix': 'Klasör', 'bkt.rule.prefixHelp': 'Bucket’ın en üstünden başlayarak, sonunda / ile.', 'bkt.rule.after': 'Kaç gün sonra silinsin',
+    'bkt.rule.oldAfter': 'Eski sürümler kaç gün sonra', 'bkt.rule.oldHelp': 'Dosyanın silindiği ya da üzerine yazıldığı günden sayılır.', 'bkt.rule.everything': 'Bucket’taki bütün dosyaları kastediyorum',
+    'bkt.rule.says': 'Adı “{0}” ile başlayan dosyalar {1} günlük olunca silinir.', 'bkt.rule.saysAll': 'Bucket’taki BÜTÜN dosyalar {0} günlük olunca silinir.',
+    'bkt.rule.warn': 'Bucket, kural kaldırılana kadar ona göre siler; o yaşa çoktan gelmiş dosyalardan başlar, genellikle bir gün içinde. Silinen dosya geri gelmez.',
     spaceRegistryHelp: 'Projeler, repolar ve içlerindeki imajlar: push ve pull, tag’ler, katmanlar, imzalar, robot hesapları.',
     registry: 'Projeler', regproject: 'Proje', regrepo: 'Repo', regartifact: 'Artifact', robots: 'Robot hesapları',
     'role.none': 'rol yok', viaRegistry: 'İmaj deposunda oldu',
@@ -2934,7 +3001,7 @@ function onRoute() {
     els.shell.classList.toggle('space-registry', spaceOf(state.view) === 'registry');
     els.shell.classList.toggle('space-admin', spaceOf(state.view) === 'admin');
     els.shell.classList.toggle('space-logs', spaceOf(state.view) === 'logs');
-    els.shell.classList.toggle('space-databases', spaceOf(state.view) === 'databases');
+    els.shell.classList.toggle('space-data', spaceOf(state.view) === 'data');
   }
   // Each half opens again where it was left.
   writeStore('localStorage', LAST_VIEW_KEY + spaceOf(state.view), state.view);
@@ -3061,8 +3128,8 @@ async function refresh({ auto = false } = {}) {
       await refreshRegistry(my, signal, auto);
       return;
     }
-    if (DB_SET.has(state.view)) {
-      await refreshDatabases(my, signal, auto);
+    if (DATA_SET.has(state.view)) {
+      await refreshData(my, signal, auto);
       return;
     }
     // A role in the image registry alone reaches no cluster.
@@ -3167,18 +3234,20 @@ async function refreshRegistry(my, signal, auto) {
   updateStamp();
 }
 
-// refreshDatabases loads a page of the databases, which are of every
-// cluster. What a server says of itself is asked for again on demand only.
-async function refreshDatabases(my, signal, auto) {
-  if (!state.me.databases) {
+// refreshData loads a page of the databases or the buckets, which are of
+// every cluster. What a server or a bucket says of itself is asked for
+// again on demand only.
+async function refreshData(my, signal, auto) {
+  const files = BUCKET_SET.has(state.view);
+  if (!(files ? state.me.buckets : state.me.databases)) {
     state.data = null;
-    state.error = new ApiError(-1, t('dbx.off'));
+    state.error = new ApiError(-1, t(files ? 'bkt.off' : 'dbx.off'));
     renderContent();
     return;
   }
   // A statement being written is not drawn over.
   if (auto && state.data && databasesBusy(state.view, state.rest)) return;
-  const data = await loadDatabases(state.view, state.rest, api, signal, auto ? state.data : null);
+  const data = await (files ? loadBuckets : loadDatabases)(state.view, state.rest, api, signal, auto ? state.data : null);
   if (my !== seq) return;
   const changed = state.error != null || JSON.stringify(data) !== JSON.stringify(state.data) || Date.now() - drawnAt > 60000;
   state.data = data;
@@ -3452,9 +3521,10 @@ function lastView(space) {
   const v = readStore('localStorage', LAST_VIEW_KEY + space);
   // A page under the registry's projects needs what it shows; its space
   // opens on the projects again.
-  if (VIEWS.includes(v) && spaceOf(v) === space && !REGISTRY_PAGES.has(v) && !DB_PAGES.has(v) && (!state.me || viewAllowed(v))) return v;
+  if (VIEWS.includes(v) && spaceOf(v) === space && !REGISTRY_PAGES.has(v) && !DATA_PAGES[v] && (!state.me || viewAllowed(v))) return v;
   // The admin space of a registry admin is its robot accounts.
   if (space === 'admin' && state.me) return ADMIN_VIEWS.find(viewAllowed) || SPACE_HOME.admin;
+  if (space === 'data' && state.me && !viewAllowed(SPACE_HOME.data)) return 'buckets';
   // Those who may not see the metrics open it on its alerts.
   if (space === 'observe' && state.me && !viewAllowed(SPACE_HOME.observe)) return [...OBSERVE_VIEWS].find(viewAllowed) || SPACE_HOME.observe;
   return SPACE_HOME[space];
@@ -3485,7 +3555,7 @@ function renderChooser() {
     whoAmI().then(m => {
       if (m && els.chooser && !state.me) {
         state.me = m;
-        if (m.registry || m.logs || m.databases || ADMIN_VIEWS.some(viewAllowed)) renderChooser();
+        if (m.registry || m.logs || m.databases || m.buckets || ADMIN_VIEWS.some(viewAllowed)) renderChooser();
       }
     });
   }
@@ -3503,7 +3573,7 @@ function renderChooser() {
       card('cluster', '⎈', ['overview', 'workloads', 'nodes', 'changes']),
       card('observe', '∿', ['dashboards', 'explore', 'appmetrics', 'alerts', 'uptime'].filter(id => !me || viewAllowed(id)).slice(0, 4)),
       me && me.logs ? card('logs', '☰', ['logsearch', 'logpatterns', 'logpods', 'logsources']) : null,
-      me && me.databases ? card('databases', '⛁', ['dbx.tab.backups', 'dbx.cardRestore', 'dbx.tab.sessions', 'dbx.tab.statements']) : null,
+      me && (me.databases || me.buckets) ? card('data', '⛁', [...(me.databases ? ['databases', 'dbx.tab.backups', 'dbx.cardRestore'] : []), ...(me.buckets ? ['buckets'] : [])]) : null,
       me && me.registry ? card('registry', '⬡', ['registry', 'reg.cardRepos', 'reg.cardPull', 'regrunning']) : null,
       me && ADMIN_VIEWS.some(viewAllowed) ? card('admin', '⚿', ADMIN_VIEWS.filter(viewAllowed)) : null));
   fill(root, els.chooser, toasts);
@@ -3571,7 +3641,7 @@ function spaces() {
   const me = state.me;
   const out = !me || me.role !== 'none' ? ['cluster', 'observe'] : [];
   if (me && me.logs && me.role !== 'none') out.push('logs');
-  if (me && me.databases) out.push('databases');
+  if (me && (me.databases || me.buckets)) out.push('data');
   if (me && me.registry) out.push('registry');
   if (me && ADMIN_VIEWS.some(viewAllowed)) out.push('admin');
   return out;
@@ -3851,7 +3921,7 @@ function viewAllowed(id) {
   const me = state.me;
   if (id === 'robots') return !!me && !!me.registry && !!me.registryAdmin;
   if (id === 'modules') return !!me && !!me.modules;
-  if (DB_SET.has(id)) return !!me && !!me.databases && !DB_PAGES.has(id);
+  if (DATA_SET.has(id)) return !!me && !!(BUCKET_SET.has(id) ? me.buckets : me.databases) && !DATA_PAGES[id];
   if (ADMIN_SET.has(id)) return !!me && !!me.users && me.everywhere === 'admin';
   if (spaceOf(id) === 'registry') {
     // The registry's projects; its access log, jobs, replication and stores
@@ -4049,8 +4119,8 @@ function navItem(id, counts, other) {
   const total = totalKey ? counts[totalKey] : null;
   const problems = navProblems(id, counts);
   // The registry's pages under its projects belong to its Projects, a
-  // database's to the databases.
-  const active = id === state.view || (id === 'registry' && REGISTRY_PAGES.has(state.view)) || (id === 'databases' && DB_PAGES.has(state.view));
+  // database's to the databases, and a bucket's to the buckets.
+  const active = id === state.view || (id === 'registry' && REGISTRY_PAGES.has(state.view)) || id === DATA_PAGES[state.view];
   const fav = navFavs.includes(id);
   return h('div', { class: 'nav-row' },
     h('a', {
@@ -4100,6 +4170,7 @@ const NAV_ICONS = {
   probes: ['M3 12h4l2-5 4 10 2-5h6'],
   logsearch: [[10.5, 10.5, 6.5], 'M15.2 15.2L21 21', 'M7.5 10.5h6'],
   databases: ['M4 6c0-1.7 3.1-3 7-3s7 1.3 7 3-3.1 3-7 3-7-1.3-7-3z', 'M4 6v11c0 1.7 3.1 3 7 3', 'M18 6v4', 'M4 11.5c0 1.7 3.1 3 7 3', 'M14 17.5l2.5 2.5 4.5-5'],
+  buckets: ['M4 7c0-1.4 3.6-2.5 8-2.5s8 1.1 8 2.5-3.6 2.5-8 2.5S4 8.4 4 7z', 'M4 7l2 11.5c.2 1.1 2.8 2 6 2s5.8-.9 6-2L20 7', 'M5 13c1.5.9 4 1.4 7 1.4s5.5-.5 7-1.4'],
   modules: [[3.5, 3.5, 7, 7, 1.5], [3.5, 13.5, 7, 7, 1.5], [13.5, 13.5, 7, 7, 1.5], 'M17 3.5v7', 'M13.5 7h7'],
   logpatterns: ['M4 6h16', 'M4 10h10', 'M4 14h16', 'M4 18h10', [19, 16, 2.5]],
   logpods: ['M12 3l8 4.5v9L12 21l-8-4.5v-9z', 'M8 10h8', 'M8 13h6'],
@@ -4198,7 +4269,8 @@ function renderHead() {
   const v = state.view;
   const table = TABLES[v];
   els.filter = v === 'overview' || v === 'regartifact' || v === 'modules' || (v === 'dashboards' && state.rest[0]) ||
-    (v === 'database' && !['sessions', 'statements', 'tables'].includes(state.rest[2])) ? null : h('input', {
+    (v === 'database' && !['sessions', 'statements', 'tables'].includes(state.rest[2])) ||
+    (v === 'bucket' && ['usage', 'rules'].includes(state.rest[2])) ? null : h('input', {
     type: 'text', class: 'filter', value: state.q, placeholder: t('filterRows'), 'aria-label': t('filterRows'),
     oninput: e => {
       state.q = e.target.value;
@@ -4273,10 +4345,10 @@ const regUI = {
   },
 };
 
-// The databases' helpers (databases.js).
+// The databases' and the buckets' helpers (databases.js, buckets.js).
 const dbUI = {
   h, t, button, pill, panel, emptyState, mono, bytes, age, ago, span, duration, modal, ask, toast, dialogField, formNote, api, matches, routeHash,
-  refresh: () => refresh(), view: () => state.view, selecting: () => selectionInside(els.content),
+  refresh: () => refresh(), redraw: () => renderContent(), view: () => state.view, me: () => state.me, selecting: () => selectionInside(els.content), copyText,
   words: () => state.q.toLowerCase().split(/\s+/).filter(Boolean),
 };
 
@@ -4328,6 +4400,7 @@ function renderContent() {
     case 'netmap': body = renderNetMap(state.data.map, nmUI); break;
     case 'logsearch': case 'logpatterns': case 'logpods': case 'logsources': body = renderLogs(state.view, state.data, logsUI); break;
     case 'databases': case 'database': body = renderDatabases(state.view, state.data, dbUI); break;
+    case 'buckets': case 'bucket': body = renderBuckets(state.view, state.data, dbUI); break;
     case 'modules': body = renderModules(state.data); break;
     case 'rollouts': body = renderRollouts(state.data.items); break;
     case 'appmetrics': body = renderAppMetrics(state.data.watches, state.data.store); break;
@@ -5102,7 +5175,8 @@ function alertPlace(a) {
 const ALERT_KINDS = ['AgentOffline', 'NodeNotReady', 'NodePressure', 'NodeDiskFilling', 'PodFailing', 'WorkloadDegraded', 'JobFailed',
   'VolumeClaimUnbound', 'VolumeFilling', 'CertificateExpiring', 'URLDown', 'MetricLimit', 'LogLimit', 'RolloutStuck', 'AgentVersion',
   'RegistryUnreachable', 'RegistryMetadata', 'RegistryJobFailed', 'RegistryDamaged', 'RegistryQuota', 'RegistryVulnerableRunning',
-  'RegistryStoreFull', 'RegistryStoreProblem', 'SecurityFinding', 'AppFinding', 'BackupFailed', 'BackupLate', 'RestoreFailed'];
+  'RegistryStoreFull', 'RegistryStoreProblem', 'SecurityFinding', 'AppFinding', 'BackupFailed', 'BackupLate', 'RestoreFailed',
+  'ReplicaBehind', 'ReplicaMissing', 'DatabaseUnwatched'];
 const SIL_FOR = [['1h', 3600e3], ['4h', 4 * 3600e3], ['1d', 86400e3], ['7d', 7 * 86400e3]];
 
 // maySilence tells whether the user may set or end a silence over a
@@ -5332,10 +5406,12 @@ async function removeLogRule(r) {
 
 // alertObject links an alert to the object when it is in this cluster.
 function alertObject(a) {
-  // A backup's alert leads to the database's backups.
+  // A backup's alert leads to the database's backups, a replica's to how
+  // the database is.
   if ((a.object || '').startsWith('Database/')) {
     const name = a.object.slice('Database/'.length);
-    return state.me && state.me.databases ? h('a', { class: 'ns-link', href: routeHash({ view: 'database', ns: '', rest: [a.cluster, name, 'backups'] }) }, name) : name;
+    const tab = /^(Replica|DatabaseUnwatched)/.test(a.kind) ? [] : ['backups'];
+    return state.me && state.me.databases ? h('a', { class: 'ns-link', href: routeHash({ view: 'database', ns: '', rest: [a.cluster, name, ...tab] }) }, name) : name;
   }
   if (a.cluster !== state.cluster) return a.object;
   // A watched metric's alert leads to its chart.
@@ -5481,7 +5557,8 @@ async function mailDialog() {
 // accounts are the registry's pages (registry.js).
 const ADMIN_ACTIONS = new Set(['add-user', 'change-user', 'remove-user', 'add-group', 'change-group', 'remove-group',
   'end-session', 'sign-in', 'change-own-password', 'registry-member', 'robot-add', 'robot-change', 'robot-rotate', 'robot-remove',
-  'module-on', 'module-off', 'add-database', 'change-database', 'remove-database']);
+  'module-on', 'module-off', 'add-database', 'change-database', 'remove-database',
+  'add-bucket', 'change-bucket', 'remove-bucket', 'add-bucket-rule', 'remove-bucket-rule', 'share-file', 'download-file']);
 
 async function loadAdmin(signal) {
   const v = state.view;
@@ -5492,6 +5569,10 @@ async function loadAdmin(signal) {
   ]);
   return Object.assign({ sessions, audit }, base);
 }
+
+// The modules that a cluster's agent works for, whose views have the
+// modules' names, and what is said when no agent does.
+const NONE_CAPABLE = { databases: 'dbx.noneCapable', buckets: 'bkt.noneCapable' };
 
 // The modules page switches parts of the server on and off.
 function renderModules(data) {
@@ -5517,10 +5598,10 @@ function renderModules(data) {
         h('div', { class: 'title' }, t('mod.' + m.name), ' ', pill(m.on ? '✓ ' + t('mod.on') : t(m.installed ? 'mod.isOff' : 'mod.missing'), m.on ? 'ok' : 'idle')),
         h('div', { class: 'detail' }, t('mod.about.' + m.name)),
         m.installed ? null : h('div', { class: 'detail' }, t('mod.install.' + m.name)),
-        m.installed && m.all != null && m.name === 'databases' ? h('div', { class: (m.clusters || []).length ? 'detail' : 'detail status-warn' },
-          (m.clusters || []).length ? t('mod.agents', m.clusters.length, m.all, m.clusters.join(', ')) : t('dbx.noneCapable')) : null),
+        m.installed && m.all != null && NONE_CAPABLE[m.name] ? h('div', { class: (m.clusters || []).length ? 'detail' : 'detail status-warn' },
+          (m.clusters || []).length ? t('mod.agents', m.clusters.length, m.all, m.clusters.join(', ')) : t(NONE_CAPABLE[m.name])) : null),
       h('div', { class: 'actions' },
-        m.on && m.name === 'databases' ? h('a', { class: 'btn', href: routeHash({ view: 'databases', ns: '' }) }, t('mod.open')) : null,
+        m.on && NONE_CAPABLE[m.name] ? h('a', { class: 'btn', href: routeHash({ view: m.name, ns: '' }) }, t('mod.open')) : null,
         h('button', { type: 'button', class: m.on ? 'btn' : 'btn primary', disabled: !m.installed, role: 'switch', 'aria-checked': String(m.on), onclick: () => turn(m) },
           t(m.on ? 'mod.turnOff' : 'mod.turnOn')))))),
     h('div', { class: 'more-note' }, t('mod.hint')),

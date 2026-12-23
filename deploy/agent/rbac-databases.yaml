@@ -7,9 +7,17 @@
 #
 #   kubectl -n shop label secret shop-db kartal-gozu.io/database=true
 #
-# and must be allowed to read that Secret. rbac-browse.yaml lets it read all
+# and backs up with a bucket's keys, from a Secret there that has another
+# label, and an annotation with the S3 services they may be used with:
+#
+#   kubectl -n shop label secret backup-bucket kartal-gozu.io/bucket=true
+#   kubectl -n shop annotate secret backup-bucket kartal-gozu.io/endpoints=https://s3.example.org
+#
+# It must be allowed to read those Secrets. rbac-browse.yaml lets it read all
 # of them; without it, give it a Role for just the Secrets it needs in each
-# database's namespace, such as the one at the end of this file.
+# database's namespace, such as the one at the end of this file. The buckets
+# module (KARTAL_BUCKETS) needs that Role for its Secrets and nothing else of
+# this file.
 #
 # The CronJobs and Jobs are written by the agent from a few checked fields;
 # the server cannot give it a pod to run. Still, who may make Jobs in a
@@ -39,8 +47,9 @@ roleRef:
 subjects:
   - kind: ServiceAccount
     name: kartal-agent
-# For each database's namespace, unless rbac-browse.yaml is included (apply
-# it by hand: kustomize would move it to the agent's own namespace):
+# For each namespace of a database or of a bucket's Secret, unless
+# rbac-browse.yaml is included (apply it by hand: kustomize would move it to
+# the agent's own namespace):
 #
 # apiVersion: rbac.authorization.k8s.io/v1
 # kind: Role

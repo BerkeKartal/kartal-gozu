@@ -31,7 +31,8 @@ resources:
   # KARTAL_SECURITY_SCAN):
   # - rbac-security.yaml
   # Look at PostgreSQL databases and back them up (also KARTAL_DATABASES and
-  # KARTAL_DATABASE_BACKUPS); the Secrets are labelled one by one:
+  # KARTAL_DATABASE_BACKUPS); the Secrets are labelled one by one. Buckets
+  # (KARTAL_BUCKETS) need only the Role for Secrets at the end of the file:
   # - rbac-databases.yaml
 
 images:
