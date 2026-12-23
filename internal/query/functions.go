@@ -3,6 +3,7 @@ package query
 import (
 	"fmt"
 	"math"
+	"slices"
 	"sort"
 	"strings"
 
@@ -141,10 +142,13 @@ func (ev *evaluator) rangeFunction(c *Call) (vector, error) {
 			if len(p) < 2 {
 				return 0, false
 			}
-			slope, intercept := regression(p, end)
 			if name == "deriv" {
+				slope, _ := regression(p, end)
 				return slope, true
 			}
+			// Ahead of the moment asked about, an offset or not, as in
+			// Prometheus.
+			slope, intercept := regression(p, ev.ts[i])
 			return intercept + slope*param[i], true
 		}
 	case "resets", "changes":
@@ -179,14 +183,14 @@ func overTime(name string, param scalar) windowFunc {
 		}
 		switch name {
 		case "avg_over_time", "sum_over_time":
-			s := 0.0
+			var s sum
 			for _, x := range p {
-				s += x.V
+				s.add(x.V)
 			}
 			if name == "avg_over_time" {
-				s /= float64(len(p))
+				return s.total() / float64(len(p)), true
 			}
-			return s, true
+			return s.total(), true
 		case "min_over_time", "max_over_time":
 			v := p[0].V
 			for _, x := range p[1:] {
@@ -274,33 +278,59 @@ func extrapolated(p []tsdb.Point, start, end int64, counter, isRate bool, rangeS
 // regression fits a line through the samples, with times in seconds
 // relative to at; it returns the slope and the value at at.
 func regression(p []tsdb.Point, at int64) (slope, intercept float64) {
-	var n, sumX, sumY, sumXY, sumX2 float64
-	for _, x := range p {
-		t := float64(x.T-at) / 1000
-		n++
-		sumX += t
-		sumY += x.V
-		sumXY += t * x.V
-		sumX2 += t * t
+	// A value that does not change has no slope at all, not the little that
+	// rounding leaves of one.
+	if !slices.ContainsFunc(p, func(x tsdb.Point) bool { return x.V != p[0].V }) {
+		if math.IsInf(p[0].V, 0) {
+			return math.NaN(), math.NaN()
+		}
+		return 0, p[0].V
 	}
-	cov := sumXY - sumX*sumY/n
-	varX := sumX2 - sumX*sumX/n
+	n := float64(len(p))
+	var x, y, xy, x2 sum
+	for _, s := range p {
+		t := float64(s.T-at) / 1000
+		x.add(t)
+		y.add(s.V)
+		xy.add(t * s.V)
+		x2.add(t * t)
+	}
+	cov := xy.total() - x.total()*y.total()/n
+	varX := x2.total() - x.total()*x.total()/n
 	if varX == 0 {
-		return 0, sumY / n
+		return 0, y.total() / n
 	}
 	slope = cov / varX
-	return slope, sumY/n - slope*sumX/n
+	return slope, y.total()/n - slope*x.total()/n
 }
 
-func variance(vs []float64) float64 {
-	var mean float64
-	for _, v := range vs {
-		mean += v
+// sum adds numbers up without losing the small ones to rounding, the way
+// Kahan and Neumaier found and Prometheus does it: ten times 0.1 is 1.
+type sum struct{ s, lost float64 }
+
+func (a *sum) add(x float64) {
+	t := a.s + x
+	switch {
+	case math.IsInf(t, 0):
+		a.lost = 0
+	case math.Abs(a.s) >= math.Abs(x):
+		a.lost += (a.s - t) + x
+	default:
+		a.lost += (x - t) + a.s
 	}
-	mean /= float64(len(vs))
-	var s float64
-	for _, v := range vs {
-		s += (v - mean) * (v - mean)
+	a.s = t
+}
+
+func (a *sum) total() float64 { return a.s + a.lost }
+
+// variance is worked out a value at a time (Welford's way), which leaves
+// exactly zero of values that are all the same.
+func variance(vs []float64) float64 {
+	var mean, s float64
+	for i, v := range vs {
+		d := v - mean
+		mean += d / float64(i+1)
+		s += d * (v - mean)
 	}
 	return s / float64(len(vs))
 }
@@ -322,6 +352,9 @@ func quantile(q float64, vs []float64) float64 {
 	lo := math.Max(0, math.Floor(rank))
 	hi := math.Min(n-1, lo+1)
 	w := rank - math.Floor(rank)
+	if w == 0 {
+		return vs[int(lo)] // the next one, which may be infinite, has no part in it
+	}
 	return vs[int(lo)]*(1-w) + vs[int(hi)]*w
 }
 

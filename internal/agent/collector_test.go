@@ -180,7 +180,7 @@ func TestCollectKeepsGoingWhenAPartIsForbidden(t *testing.T) {
 }
 
 func TestUnreadableWatchedNamespaceStaysListed(t *testing.T) {
-	_, kc := NewFakeKube(t)
+	f, kc := NewFakeKube(t)
 	c := &Collector{Kube: kc, Namespaces: []string{"demo", "missing"}}
 
 	snap := c.Collect(context.Background())
@@ -195,8 +195,17 @@ func TestUnreadableWatchedNamespaceStaysListed(t *testing.T) {
 	if !found {
 		t.Errorf("the unreadable namespace should be reported: %v", snap.Errors)
 	}
+	// What cannot be listed there is said of it alone.
+	if !snap.MissedIn("missing", "pods") || snap.MissedIn("demo", "pods") {
+		t.Errorf("which pods are not known: %v", snap.Errors)
+	}
 	if len(snap.Pods) != 1 {
 		t.Errorf("the readable namespace should still be collected: %d pods", len(snap.Pods))
+	}
+	f.Forbid = []string{"/namespaces/demo/pods"}
+	snap = c.Collect(context.Background())
+	if !snap.MissedIn("demo", "pods") || snap.MissedIn("demo", "deployments") {
+		t.Errorf("which pods are not known: %v", snap.Errors)
 	}
 }
 
@@ -392,6 +401,35 @@ func TestRunningImages(t *testing.T) {
 	}
 }
 
+// The images of init containers are told of too, each once: with no pod to
+// be seen, of a workload scaled to zero or a CronJob between its runs,
+// nothing else keeps them in the registry.
+func TestInitImages(t *testing.T) {
+	const template = `{"spec":{"initContainers":[{"name":"wait","image":"registry.example.org/shop/wait:1"},
+		{"name":"migrate","image":"registry.example.org/shop/migrate:3"},{"name":"wait-too","image":"registry.example.org/shop/wait:1"}],
+		"containers":[{"name":"web","image":"registry.example.org/shop/web:1.4"}]}}`
+	want := []string{"registry.example.org/shop/wait:1", "registry.example.org/shop/migrate:3"}
+	var r kube.Replicated
+	var d kube.DaemonSet
+	var cj kube.CronJob
+	for text, into := range map[string]any{
+		`{"spec":{"replicas":0,"template":` + template + `}}`:                                    &r,
+		`{"spec":{"template":` + template + `}}`:                                                 &d,
+		`{"spec":{"schedule":"0 1 * * *","jobTemplate":{"spec":{"template":` + template + `}}}}`: &cj,
+	} {
+		if err := json.Unmarshal([]byte(text), into); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for what, got := range map[string][]string{
+		"a Deployment's": replicatedWorkload("Deployment", r).InitImages, "a DaemonSet's": daemonSetWorkload(d).InitImages, "a CronJob's": toCronJob(cj).InitImages,
+	} {
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("%s init images: %v", what, got)
+		}
+	}
+}
+
 func TestIngressBackends(t *testing.T) {
 	var in kube.Ingress
 	raw := `{"metadata": {"namespace": "shop", "name": "web"}, "spec": {
@@ -409,5 +447,26 @@ func TestIngressBackends(t *testing.T) {
 	}
 	if got := toIngress(in).Rules; !reflect.DeepEqual(got, want) {
 		t.Errorf("rules = %+v, want %+v", got, want)
+	}
+}
+
+// Without the nodes there is no kubelet to ask: how full the volumes are is
+// not known, and that is said until they are asked again.
+func TestVolumeStatsWithoutTheNodes(t *testing.T) {
+	f, kc := NewFakeKube(t)
+	now := time.Now()
+	c := &Collector{Kube: kc, VolumeStats: true, Now: func() time.Time { return now }}
+	f.Forbid = []string{"/api/v1/nodes"}
+	if snap := c.Collect(context.Background()); !snap.Missed("volume stats") {
+		t.Errorf("no node to ask: %v", snap.Errors)
+	}
+	f.Forbid = nil
+	now = now.Add(10 * time.Second)
+	if snap := c.Collect(context.Background()); snap.VolumeClaims[0].CapacityBytes == 0 && !snap.Missed("volume stats") {
+		t.Errorf("not asked yet: %v", snap.Errors)
+	}
+	now = now.Add(2 * time.Minute)
+	if snap := c.Collect(context.Background()); snap.VolumeClaims[0].CapacityBytes == 0 || len(snap.Errors) != 0 {
+		t.Errorf("asked again: %v %+v", snap.Errors, snap.VolumeClaims[0])
 	}
 }

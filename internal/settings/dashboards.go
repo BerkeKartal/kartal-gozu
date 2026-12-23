@@ -91,7 +91,7 @@ var (
 )
 
 func plain(s string, most int) bool {
-	return len(s) <= most && strings.IndexFunc(s, func(r rune) bool { return unicode.IsControl(r) && r != '\n' && r != '\t' }) < 0
+	return !longer(s, most) && strings.IndexFunc(s, func(r rune) bool { return unicode.IsControl(r) && r != '\n' && r != '\t' }) < 0
 }
 
 // Normalize trims a dashboard, fills in its defaults and validates it.

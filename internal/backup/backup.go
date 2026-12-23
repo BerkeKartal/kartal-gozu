@@ -17,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -121,6 +122,8 @@ func (j *Job) list() ([]blobstore.Object, error) {
 			out = append(out, o)
 		}
 	}
+	// S3 lists by name; not every store that speaks as it does.
+	slices.SortFunc(out, func(a, b blobstore.Object) int { return strings.Compare(a.Name, b.Name) })
 	return out, nil
 }
 

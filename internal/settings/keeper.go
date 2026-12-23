@@ -15,11 +15,18 @@ import (
 type Keeper struct {
 	store Store
 
-	mu        sync.Mutex
+	// edit lets one change at a time reach the store. mu guards what is
+	// kept here, and is never held while the store is asked: every sign-in
+	// reads the settings, and a slow API server must not hold them all up.
+	edit      sync.Mutex
+	mu        sync.RWMutex
 	all       Settings
 	loadError string
 	onLoad    []func()
 }
+
+// storeTimeout is how long the store may take to be read or written.
+const storeTimeout = 15 * time.Second
 
 // NewKeeper loads what the store has. When that fails, the server still
 // starts, with nothing set, and the error is shown in the UI; Retry and
@@ -32,9 +39,13 @@ func NewKeeper(ctx context.Context, store Store, log *slog.Logger) *Keeper {
 	return k
 }
 
-// load reads the settings, with mu held or before anyone else can see k.
+// load reads the settings, with edit held or before anyone else can see k.
 func (k *Keeper) load(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, storeTimeout)
+	defer cancel()
 	all, err := k.store.Load(ctx)
+	k.mu.Lock()
+	defer k.mu.Unlock()
 	if err != nil {
 		k.loadError = err.Error()
 		return err
@@ -69,15 +80,13 @@ func (k *Keeper) Retry(ctx context.Context, every time.Duration) {
 			return
 		case <-time.After(every):
 		}
-		k.mu.Lock()
-		if k.loadError == "" {
-			k.mu.Unlock()
+		k.edit.Lock()
+		if k.LoadError() == "" {
+			k.edit.Unlock()
 			return
 		}
-		lctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-		err := k.load(lctx)
-		cancel()
-		k.mu.Unlock()
+		err := k.load(ctx)
+		k.edit.Unlock()
 		if err == nil {
 			k.loaded()
 			return
@@ -87,14 +96,15 @@ func (k *Keeper) Retry(ctx context.Context, every time.Duration) {
 
 // Get returns a copy of the settings.
 func (k *Keeper) Get() Settings {
-	k.mu.Lock()
-	defer k.mu.Unlock()
+	k.mu.RLock()
+	defer k.mu.RUnlock()
 	return k.all.clone()
 }
 
 // Update applies change to a copy of the settings and saves it. Nothing
-// changes when change fails or the save does. Settings that could not be
-// read are read again first: saving without them would replace them.
+// changes when change fails or the save does; change may not call Update.
+// Settings that could not be read are read again first: saving without them
+// would replace them.
 func (k *Keeper) Update(ctx context.Context, change func(*Settings) error) (Settings, error) {
 	recovered := false
 	defer func() {
@@ -103,21 +113,28 @@ func (k *Keeper) Update(ctx context.Context, change func(*Settings) error) (Sett
 			k.loaded()
 		}
 	}()
-	k.mu.Lock()
-	defer k.mu.Unlock()
-	if k.loadError != "" {
+	k.edit.Lock()
+	defer k.edit.Unlock()
+	if k.LoadError() != "" {
 		if err := k.load(ctx); err != nil {
 			return Settings{}, fmt.Errorf("the saved settings still cannot be read, and saving now would replace them: %w", err)
 		}
 		recovered = true
 	}
-	next := k.all.clone()
+	next := k.Get()
 	if err := change(&next); err != nil {
 		return Settings{}, err
 	}
-	if err := k.store.Save(ctx, next); err != nil {
+	// Whoever asked for the change may close the page meanwhile: a save cut
+	// short may have reached the store all the same, which would hold what
+	// the server does not, until a restart brings it back.
+	sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), storeTimeout)
+	defer cancel()
+	if err := k.store.Save(sctx, next); err != nil {
 		return Settings{}, err
 	}
+	k.mu.Lock()
+	defer k.mu.Unlock()
 	k.all = next
 	return next.clone(), nil
 }
@@ -127,8 +144,8 @@ func (k *Keeper) Where() string { return k.store.Where() }
 
 // LoadError is why the saved settings could not be read, if they could not.
 func (k *Keeper) LoadError() string {
-	k.mu.Lock()
-	defer k.mu.Unlock()
+	k.mu.RLock()
+	defer k.mu.RUnlock()
 	return k.loadError
 }
 
@@ -188,8 +205,8 @@ func (s Settings) clone() Settings {
 // Module tells whether an admin switched a module on or off; set is false
 // when none did.
 func (k *Keeper) Module(name string) (on, set bool) {
-	k.mu.Lock()
-	defer k.mu.Unlock()
+	k.mu.RLock()
+	defer k.mu.RUnlock()
 	on, set = k.all.Modules[name]
 	return on, set
 }

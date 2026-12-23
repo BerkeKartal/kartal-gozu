@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/BerkeKartal/kartal-gozu/internal/buckets"
+	"github.com/BerkeKartal/kartal-gozu/internal/guard"
 	"github.com/BerkeKartal/kartal-gozu/internal/protocol"
 	"github.com/BerkeKartal/kartal-gozu/internal/settings"
 )
@@ -207,7 +208,9 @@ func (s *Server) downloadFile(w http.ResponseWriter, r *http.Request) {
 	defer done()
 	// It takes as long as it takes, as long as it goes on.
 	rc := http.NewResponseController(w)
-	_ = rc.SetReadDeadline(time.Time{})
+	if err := rc.SetReadDeadline(time.Time{}); err != nil {
+		s.log.Debug("a download cannot last longer than the server's timeouts", "error", err)
+	}
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 
@@ -220,7 +223,13 @@ func (s *Server) downloadFile(w http.ResponseWriter, r *http.Request) {
 		// One part is asked for while the one before is written.
 		defer close(parts)
 		for off := int64(0); off < x.file.Bytes; off += protocol.MaxBucketPart {
-			data, err := s.filePart(ctx, x.bucket, x.file, off, min(protocol.MaxBucketPart, x.file.Bytes-off))
+			var data []byte
+			var err error
+			if caught := guard.Do(s.log, "a download", func() {
+				data, err = s.filePart(ctx, x.bucket, x.file, off, min(protocol.MaxBucketPart, x.file.Bytes-off))
+			}); caught != nil {
+				err = caught
+			}
 			select {
 			case parts <- part{data, err}:
 			case <-ctx.Done():

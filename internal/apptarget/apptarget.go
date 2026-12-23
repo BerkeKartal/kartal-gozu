@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/BerkeKartal/kartal-gozu/internal/appscan"
 	"github.com/BerkeKartal/kartal-gozu/internal/protocol"
@@ -101,10 +102,14 @@ func ViewOf(t settings.AppTarget) View {
 func Object(t settings.AppTarget, path string) string {
 	o := "App/" + t.Name + path
 	o = strings.Join(strings.Fields(o), "%20")
-	if len(o) > 290 {
-		o = o[:290]
+	if len(o) <= 290 {
+		return o
 	}
-	return o
+	end := 290
+	for !utf8.RuneStart(o[end]) {
+		end-- // half a character is none: it would not be read back as it was
+	}
+	return o[:end]
 }
 
 // Address is where an app is, in words: its address, or its Service or

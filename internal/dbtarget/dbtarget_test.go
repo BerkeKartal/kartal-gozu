@@ -95,8 +95,14 @@ func TestManager(t *testing.T) {
 		}
 		return got.Backup.Since
 	}
-	if at := since(func(d *settings.Database) { d.Backup.Hour = 5 }); !at.Equal(first) {
+	if at := since(func(d *settings.Database) { d.Backup.KeepDays = 5 }); !at.Equal(first) {
+		t.Errorf("kept for longer: since %s", at)
+	}
+	if at := since(func(d *settings.Database) { d.Backup.Hour = 5 }); !at.Equal(now) {
 		t.Errorf("another hour: since %s", at)
+	}
+	if at := since(func(d *settings.Database) { d.Backup.TimeZone = "Europe/Istanbul" }); !at.Equal(now) {
+		t.Errorf("another time zone: since %s", at)
 	}
 	if at := since(func(d *settings.Database) { d.Service = "postgres-new" }); !at.Equal(now) {
 		t.Errorf("another server: since %s", at)
@@ -124,9 +130,19 @@ func TestManager(t *testing.T) {
 }
 
 func TestDir(t *testing.T) {
-	for cluster, want := range map[string]string{"production": "production/shop", "Üretim 1/a": "retim-1-a/shop", "..": "cluster/shop"} {
+	for cluster, want := range map[string]string{"production": "production/shop", "prod-eu_1": "prod-eu_1/shop", "Üretim 1/a": "retim-1-a-a19fbc2b/shop", "..": "cluster-5ec1f7e7/shop"} {
 		if got := Dir(settings.Database{Cluster: cluster, Name: "shop"}); got != want {
 			t.Errorf("%q: %q, want %q", cluster, got, want)
 		}
+	}
+	// Clusters whose names differ only in what a directory's cannot have
+	// keep their backups apart.
+	seen := map[string]string{}
+	for _, cluster := range []string{"prod-eu", "prod.eu", "prod eu", "prod/eu", "-prod-eu", "cluster", "...", "ü"} {
+		dir := Dir(settings.Database{Cluster: cluster, Name: "shop"})
+		if other, ok := seen[dir]; ok {
+			t.Errorf("%q and %q share %s", cluster, other, dir)
+		}
+		seen[dir] = cluster
 	}
 }

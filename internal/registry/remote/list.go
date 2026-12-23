@@ -2,6 +2,7 @@ package remote
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/url"
 	"sort"
@@ -136,6 +137,9 @@ func Images(ctx context.Context, src Source, c *Client, pattern string, match fu
 					continue
 				}
 				imgs, err := harborImages(ctx, c, p.Name, r)
+				if errors.Is(err, ErrNotFound) {
+					continue // deleted since it was listed
+				}
 				if err != nil {
 					return nil, err
 				}
@@ -178,6 +182,12 @@ func Images(ctx context.Context, src Source, c *Client, pattern string, match fu
 				continue
 			}
 			tags, err := c.Tags(ctx, r)
+			// A catalog lists repositories without a tag too (pushed by
+			// digest, or whose tags were all deleted), which are not found
+			// when asked for them: one must not stop the others' copying.
+			if errors.Is(err, ErrNotFound) && !Fixed(pattern) {
+				continue
+			}
 			if err != nil {
 				return nil, err
 			}

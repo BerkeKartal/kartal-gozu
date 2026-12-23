@@ -4,10 +4,13 @@ import (
 	"encoding/json"
 	"io"
 	"log/slog"
+	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -92,5 +95,53 @@ func TestLogsSeeWhatTheUserMay(t *testing.T) {
 	json.Unmarshal(do(s, "GET", "/api/v1/me", teamTok, "").Body.Bytes(), &me)
 	if me["logs"] != true {
 		t.Errorf("me: %v", me["logs"])
+	}
+}
+
+// TestSlowLogStoreHoldsNobodyUp has three users with a role somewhere
+// search while the log store takes its time to say its sources: they wait
+// for the store, not for one another.
+func TestSlowLogStoreHoldsNobodyUp(t *testing.T) {
+	together := make(chan struct{})
+	var asked atomic.Int64
+	ls := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/stats") {
+			if asked.Add(1) == 3 {
+				close(together)
+			}
+			select {
+			case <-together:
+			case <-time.After(5 * time.Second):
+				http.Error(w, `{"error":"the others never came"}`, http.StatusGatewayTimeout)
+				return
+			}
+			io.WriteString(w, `{"sourceNames":["prod"]}`)
+			return
+		}
+		io.WriteString(w, `{}`)
+	}))
+	defer ls.Close()
+	viewer, _ := auth.ParseGrant("viewer@prod/team-a")
+	s := New(Config{
+		AgentTokens: map[string]string{agentTok: "prod"},
+		Users:       map[string]auth.User{teamTok: auth.NewUser("takim", []auth.Grant{viewer})},
+		AdminToken:  adminTok,
+		StaleAfter:  time.Minute, MaxPollWait: time.Second, CommandTimeout: time.Second,
+		LogsURL: ls.URL, LogsSecret: "logs-secret-0123456789",
+	}, store.New("prod"), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	var wg sync.WaitGroup
+	for range 3 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if rec := do(s, "POST", "/api/v1/logs/search", teamTok, `{}`); rec.Code != 200 {
+				t.Errorf("a search: %d %s", rec.Code, rec.Body)
+			}
+		}()
+	}
+	wg.Wait()
+	// The names are kept for a while, for whoever comes next.
+	if rec := do(s, "POST", "/api/v1/logs/search", teamTok, `{}`); rec.Code != 200 || asked.Load() != 3 {
+		t.Errorf("the next search: %d, the store was asked %d times", rec.Code, asked.Load())
 	}
 }

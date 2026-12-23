@@ -437,11 +437,11 @@ func TestIndexOfClosedDays(t *testing.T) {
 // dayChunks counts the chunks in a day's chunks file.
 func dayChunks(t *testing.T, dir string) int {
 	t.Helper()
-	series, err := readSeries(filepath.Join(dir, seriesFile))
+	series, _, err := readSeries(filepath.Join(dir, seriesFile))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := scanChunks(filepath.Join(dir, chunksFile), series); err != nil {
+	if _, _, err := scanChunks(filepath.Join(dir, chunksFile), series); err != nil {
 		t.Fatal(err)
 	}
 	n := 0

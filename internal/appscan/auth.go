@@ -258,9 +258,10 @@ func readJWT(token string) (claims, bool) {
 		return claims{}, false
 	}
 	num := func(k string) *float64 {
-		var f float64
+		// A pointer: null is no number, where a number would stay 0, 1970.
+		var f *float64
 		if raw, ok := c.All[k]; ok && json.Unmarshal(raw, &f) == nil {
-			return &f
+			return f
 		}
 		return nil
 	}

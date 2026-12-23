@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -227,5 +229,37 @@ func TestNewestPodsRequests(t *testing.T) {
 		if a.Pods != 2 || a.Requests == nil || a.Requests.CPUMilli != 250 {
 			t.Errorf("requests of %s first: %+v", pods[0].Name, a.Requests)
 		}
+	}
+}
+
+// The server saves the usage on its way out, whatever its timer is doing:
+// two at once must not write into each other's file.
+func TestSaveTwiceAtOnce(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "sizing.json")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	for g := range 4 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := range 40 {
+				s.Record(strings.Repeat("c", 1+g*i%7), snapAt(pod("web-1", 100, 200*mib)), time.Now())
+				if err := s.Save(); err != nil {
+					t.Error(err)
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	again, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(again.data) != len(s.data) {
+		t.Errorf("the file holds %d clusters, not %d", len(again.data), len(s.data))
 	}
 }

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/BerkeKartal/kartal-gozu/internal/alert"
+	"github.com/BerkeKartal/kartal-gozu/internal/guard"
 	"github.com/BerkeKartal/kartal-gozu/internal/settings"
 )
 
@@ -69,6 +70,20 @@ func (m *Monitor) Start(ctx context.Context) {
 	m.ctx = ctx
 	m.mu.Unlock()
 	m.reconcile(30 * time.Second)
+	// Every check says how it is as it runs. An alert kept from before a
+	// restart, of a check that is gone since, has none to end it.
+	go func() {
+		t := time.NewTicker(10 * time.Minute)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				m.raise()
+			}
+		}
+	}()
 }
 
 // reconcile starts and stops runners to match the saved checks. A new or
@@ -126,7 +141,10 @@ func (m *Monitor) run(ctx context.Context, c settings.Check, first time.Duration
 		case <-ctx.Done():
 			return
 		}
-		res := m.Probe(ctx, c)
+		var res Result
+		if err := guard.Do(m.log, "a check of an address", func() { res = m.Probe(ctx, c) }); err != nil {
+			res = Result{Time: m.Now().UTC(), Error: err.Error()}
+		}
 		<-m.sem
 		if ctx.Err() != nil {
 			return // stopped or changed while asking: not this check's result any more
@@ -145,7 +163,12 @@ func (m *Monitor) record(c settings.Check, res Result) {
 	}
 	h := m.history[c.ID]
 	// Only the latest result keeps its certificate; it is all that is shown.
+	// One that failed before it saw any, as when nothing answered in time,
+	// says nothing about it: the one seen last still expires when it does.
 	if n := len(h); n > 0 {
+		if res.Cert == nil && !res.OK {
+			res.Cert = h[n-1].Cert
+		}
 		h[n-1].Cert = nil
 	}
 	h = append(h, res)

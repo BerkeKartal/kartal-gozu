@@ -688,7 +688,8 @@ only after the right password); every other refusal reads "wrong user name
 or password".
 
 A sign-in gives a session that lasts `KARTAL_SESSION_TTL` (12 hours by
-default), kept in the server's memory; signing out ends it at once. Tokens
+default), kept in the server's memory; signing out ends it at once. A user
+has at most 100 at a time: one more ends the oldest. Tokens
 from `KARTAL_USERS` keep working next to directory sign-in, for scripts. Five
 failed attempts for a name within 15 minutes, or 30 within a minute in all,
 make the server turn further attempts away for a while; every attempt is in
@@ -795,7 +796,8 @@ restart.
   Kubernetes. With neither, they last until the server restarts, and the form
   says so.
 - The password is never sent back to the browser. Leave the field empty to
-  keep the saved one.
+  keep the saved one; with another server it must be given again, as the
+  saved one is not sent to a new address.
 - When the `KARTAL_SMTP_*` variables are set, they win: the form shows them
   and cannot change them.
 - Every save and every test goes to the audit log.
@@ -1001,7 +1003,7 @@ service with NSSM or as a scheduled task at start-up (it keeps its place in
 |---|---|---|
 | `KARTAL_LOGS_URL` | — | Where kartal-logs takes lines |
 | `KARTAL_LOGS_TOKEN` / `_FILE` | — | The source's token |
-| `NODE_NAME`, `KARTAL_LOGSHIP_PODS_DIR` | —, `/var/log/pods` | On a node: its name, and the pods' logs |
+| `NODE_NAME` (or `KARTAL_LOGSHIP_NODE`), `KARTAL_LOGSHIP_PODS_DIR` | —, `/var/log/pods` | On a node: its name, and the pods' logs |
 | `KARTAL_LOGSHIP_EXCLUDE_NAMESPACES` | — | Namespaces whose lines are not sent |
 | `KARTAL_LOGSHIP_FILES` | — | On a server: the files, as globs separated by commas |
 | `KARTAL_LOGSHIP_HOST` | the host name | The host label of a server's lines |
@@ -1016,7 +1018,10 @@ The push API is `POST /logs/v1/push` with the source's token as a bearer
 token and, gzipped or not, `{"streams": [{"labels": {"namespace": …, "pod":
 …}, "entries": [{"t": <Unix nanoseconds or RFC 3339>, "m": "text", "l":
 "error", "e": true}]}]}`: anything that can send JSON over HTTP can send
-lines.
+lines. A push sent again, as its answer did not come, is not kept twice
+when it has the same `Kartal-Batch` header, a name of its own of at most 64
+characters. One refused with 400 or 413 will not be taken however often it
+is sent; after any other error, send it again.
 
 ## Metric store
 
@@ -1440,10 +1445,13 @@ each statement, without its values.
 **Backups** are CronJobs named `kartal-backup-<name>` in the database's
 namespace, so they go on while Kartal Gözü is away. Each runs `pg_dump` of
 the server's own major version, then uploads the file to
-`<folder>/<cluster>/<name>/<time>.dump`. Backups older than the days to keep
+`<folder>/<cluster>/<name>/<time>.dump`. A cluster whose name has other
+characters than letters, digits, `-` and `_` has them as `-` there, and a few
+letters of its own at the end. Backups older than the days to keep
 are deleted after a good one; the newest never is, nor are files of other
-names. An alert says when a backup failed, and when the last good one is
-more than 26 hours old.
+names. An alert says when a backup failed, when the last good one is
+more than 26 hours old, and when the agent has not been able to look at
+the backups for an hour.
 
 - The pod needs room for the dump on its node (`emptyDir`), up to the limit
   set in the form.
@@ -1681,7 +1689,8 @@ users, passwords, directory and roles the rest has.
   template keeps the 5 latest and what is newer than 180 days. Retention
   never deletes an image that runs, or may run, in a cluster: the agents
   report the images and digests of every pod, workload and CronJob, and a
-  cluster whose agent says nothing at the moment counts as it said last.
+  cluster whose agent says nothing at the moment, or could not list some of
+  them, counts as it said last.
   Nor an artifact with an immutable tag. A project's admins set its rules,
   and try them in a dry run that lists what would go.
 - **Jobs.** *Garbage collection* runs while the registry serves: it takes
@@ -1699,7 +1708,8 @@ users, passwords, directory and roles the rest has.
   Harbor, Nexus (its Docker API below `/repository/<name>/`), or any of the
   Distribution API (Docker Hub, GitLab, another of these), with a user
   name and a password or token, a CA of their own if need be. The
-  password is sealed with AES-GCM and never shown again. A *rule* copies
+  password is sealed with AES-GCM and never shown again, and has to be
+  given again when the source's address changes. A *rule* copies
   what it picks of a source, repositories and tags by pattern (and those
   pushed within some days, where the source tells), into a project, by
   hand or on a schedule of its own. What is here already is left; the
@@ -1900,7 +1910,9 @@ that ended; not a dry run). Patterns of repositories (within the project:
 - The address, the headers' values and the secret are kept sealed, with
   the key of the sources' passwords; the UI shows the address without its
   secrets (`https://hooks.slack.com/services/…`), and an error names only
-  its host. A webhook reaches whatever the registry reaches, the cluster's
+  its host. When the address changes, the headers' values have to be given
+  again: the saved ones are not sent to a new address. A webhook reaches
+  whatever the registry reaches, the cluster's
   services too, and its deliveries show the start of what the address
   answered, which is why only the registry's admins set, change, test and
   delete them; a project's admins see them and their deliveries.

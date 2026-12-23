@@ -12,7 +12,9 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
+	"github.com/BerkeKartal/kartal-gozu/internal/guard"
 	"github.com/BerkeKartal/kartal-gozu/internal/registry/blobstore"
 	"github.com/BerkeKartal/kartal-gozu/internal/registry/manifest"
 	"github.com/BerkeKartal/kartal-gozu/internal/registry/meta"
@@ -191,7 +193,7 @@ func (s *Server) createProject(w http.ResponseWriter, r *http.Request) {
 		adminError(w, http.StatusBadRequest, "a project name is lowercase letters and digits, which . _ - may join, at most 64")
 		return
 	}
-	if len(in.Description) > 500 {
+	if utf8.RuneCountInString(in.Description) > 500 {
 		adminError(w, http.StatusBadRequest, "the description is longer than 500 characters")
 		return
 	}
@@ -247,7 +249,7 @@ func (s *Server) updateProject(w http.ResponseWriter, r *http.Request) {
 	if !readBody(w, r, &in) {
 		return
 	}
-	if in.Description != nil && len(*in.Description) > 500 {
+	if in.Description != nil && utf8.RuneCountInString(*in.Description) > 500 {
 		adminError(w, http.StatusBadRequest, "the description is longer than 500 characters")
 		return
 	}
@@ -826,7 +828,11 @@ func (s *Server) updateScannerDB(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Minute)
 		defer cancel()
 		detail := ""
-		st, err := s.cfg.Scanner.UpdateDB(ctx)
+		var st scanner.Status
+		var err error
+		if caught := guard.Do(s.cfg.Log, "updating the scanner's databases", func() { st, err = s.cfg.Scanner.UpdateDB(ctx) }); caught != nil {
+			err = caught
+		}
 		if err != nil {
 			s.cfg.Log.Warn("registry: updating the scanner's databases", "err", err)
 			detail = "failed: " + err.Error()

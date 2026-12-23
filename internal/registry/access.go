@@ -18,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/BerkeKartal/kartal-gozu/internal/guard"
 	"github.com/BerkeKartal/kartal-gozu/internal/registry/blobstore"
 	"github.com/BerkeKartal/kartal-gozu/internal/registry/meta"
 )
@@ -86,6 +87,9 @@ type accessLog struct {
 	w   *bufio.Writer
 	day string
 	mem []Access
+	// failed is when the file last could not be opened or written: it is
+	// tried again a while later, not at every line.
+	failed time.Time
 }
 
 func newAccessLog(dir string, days int, log *slog.Logger) *accessLog {
@@ -110,8 +114,11 @@ func (l *accessLog) add(a Access) {
 	}
 	day := a.Time.UTC().Format(time.DateOnly)
 	if day != l.day || l.w == nil {
+		if time.Since(l.failed) < accessRetry {
+			return
+		}
 		if err := l.open(day); err != nil {
-			l.log.Warn("registry: the access log cannot be written", "err", err)
+			l.broke(err)
 			return
 		}
 	}
@@ -119,7 +126,24 @@ func (l *accessLog) add(a Access) {
 	if err != nil {
 		return
 	}
-	l.w.Write(append(b, '\n'))
+	if _, err := l.w.Write(append(b, '\n')); err != nil {
+		l.broke(err)
+	}
+}
+
+// accessRetry is how long after the log could not be written it is tried
+// again.
+const accessRetry = 10 * time.Second
+
+// broke lets go of a file that could not be written, as on a full disk. A
+// bufio.Writer that failed once fails for good: without this, nothing more
+// of the day would be written, even with room again.
+func (l *accessLog) broke(err error) {
+	l.log.Warn("registry: the access log cannot be written; some of its lines are lost", "err", err)
+	if l.f != nil {
+		l.f.Close()
+	}
+	l.f, l.w, l.day, l.failed = nil, nil, "", time.Now()
 }
 
 func (l *accessLog) open(day string) error {
@@ -132,8 +156,29 @@ func (l *accessLog) open(day string) error {
 		return err
 	}
 	l.f, l.w, l.day = f, bufio.NewWriterSize(f, 64<<10), day
+	// Half a line, as a full disk or a crash leaves it, does not take the
+	// next one along.
+	if whole, err := endsLine(f.Name()); err == nil && !whole {
+		l.w.WriteByte('\n')
+	}
 	l.prune(day)
 	return nil
+}
+
+// endsLine tells whether a file is empty or ends with a line's end.
+func endsLine(path string) (bool, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return false, err
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil || fi.Size() == 0 {
+		return err == nil, err
+	}
+	var last [1]byte
+	_, err = f.ReadAt(last[:], fi.Size()-1)
+	return last[0] == '\n', err
 }
 
 // prune removes the days older than the log keeps.
@@ -174,7 +219,7 @@ func (l *accessLog) flush() {
 	defer l.mu.Unlock()
 	if l.w != nil {
 		if err := l.w.Flush(); err != nil {
-			l.log.Warn("registry: the access log cannot be written", "err", err)
+			l.broke(err)
 		}
 	}
 }
@@ -288,23 +333,64 @@ func (l *accessLog) query(q AccessQuery, now time.Time) AccessPage {
 		if day < first {
 			break
 		}
-		b, err := os.ReadFile(filepath.Join(l.dir, day+".jsonl"))
-		if err != nil {
-			continue
-		}
-		lines := bytes.Split(bytes.TrimSpace(b), []byte("\n"))
-		for j := len(lines) - 1; j >= 0; j-- {
+		full := false
+		if err := linesBack(filepath.Join(l.dir, day+".jsonl"), func(line []byte) bool {
 			var a Access
 			// A line being written is not read.
-			if json.Unmarshal(lines[j], &a) != nil {
-				continue
-			}
-			if !take(a) {
-				return out
-			}
+			full = json.Unmarshal(line, &a) == nil && !take(a)
+			return !full
+		}); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			l.log.Warn("registry: a day of the access log cannot be read", "day", day, "err", err)
+		}
+		if full {
+			return out
 		}
 	}
 	return out
+}
+
+// backBlock is how much of a day linesBack reads at a time.
+const backBlock = 256 << 10
+
+// linesBack reads a file's lines from the last to the first, until use
+// says that is enough. A busy registry's day may be larger than memory, and
+// the newest lines are mostly all that is wanted.
+func linesBack(path string, use func(line []byte) bool) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	// rest is the start of a line whose earlier part is not read yet.
+	var rest []byte
+	for off := fi.Size(); off > 0; {
+		n := min(off, backBlock)
+		off -= n
+		block := make([]byte, n, int(n)+len(rest))
+		if _, err := f.ReadAt(block, off); err != nil {
+			return err
+		}
+		block = append(block, rest...)
+		for {
+			i := bytes.LastIndexByte(block, '\n')
+			if i < 0 {
+				break
+			}
+			if line := block[i+1:]; len(line) > 0 && !use(line) {
+				return nil
+			}
+			block = block[:i]
+		}
+		rest = block
+	}
+	if len(rest) > 0 {
+		use(rest)
+	}
+	return nil
 }
 
 // ---------------------------------------------------------------- the requests
@@ -449,7 +535,7 @@ func (s *Server) flushAccess(done <-chan struct{}) {
 			s.access.flush()
 			return
 		case <-t.C:
-			s.access.flush()
+			_ = guard.Do(s.cfg.Log, "writing the access log", s.access.flush)
 		}
 	}
 }

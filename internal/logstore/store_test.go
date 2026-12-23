@@ -793,3 +793,45 @@ func BenchmarkSearch(b *testing.B) {
 		}
 	}
 }
+
+// When a source stops sending, nothing begins another hour: the last one it
+// wrote is compacted and goes in its time all the same, and lines that come
+// after days go on well.
+func TestLastHourGoesToo(t *testing.T) {
+	now := time.Date(2026, 11, 27, 10, 30, 0, 0, time.UTC)
+	dir := t.TempDir()
+	s, err := Open(dir, Options{Retention: 24 * time.Hour, Now: func() time.Time { return now }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	line := func() {
+		t.Helper()
+		if _, _, err := s.Append("prod", []Push{{Labels: Labels{Namespace: "shop", Pod: "a"}, Entries: []Entry{{Time: now.UnixNano(), Text: "hello"}}}}); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Flush(true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	line()
+	if n := s.Expire(); n != 0 {
+		t.Errorf("%d segments went in their hour", n)
+	}
+	line()
+	now = now.Add(4 * time.Hour)
+	if n := s.Expire(); n != 0 {
+		t.Errorf("%d segments went before their time", n)
+	}
+	if n, err := s.Compact(); n != 1 || err != nil {
+		t.Errorf("%d segments compacted: %v", n, err)
+	}
+	now = now.Add(48 * time.Hour)
+	if n := s.Expire(); n != 1 || s.Stats().Lines != 0 {
+		t.Errorf("%d segments went after two days, %d lines stay", n, s.Stats().Lines)
+	}
+	line()
+	if st := s.Stats(); st.Lines != 1 || st.Segments != 1 {
+		t.Errorf("after the first line in days: %+v", st)
+	}
+}

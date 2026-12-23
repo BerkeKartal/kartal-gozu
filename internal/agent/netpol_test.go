@@ -64,6 +64,13 @@ func TestPolicyReport(t *testing.T) {
 		}
 	}
 
+	// Policies do not hold for a pod on its node's network.
+	onNode := pod
+	onNode.Spec.HostNetwork = true
+	if rep := policyReport(onNode, []kube.NetworkPolicy{podsOnly}, 8082); rep.Verdict != "none" || rep.Suggestion != "" || len(rep.Policies) != 0 {
+		t.Errorf("a pod on its node's network: %+v", rep)
+	}
+
 	rep := policyReport(pod, []kube.NetworkPolicy{podsOnly, ranges}, 8082)
 	if got := rep.Policies[0].Rules; len(got) != 1 || got[0] != "from pods in namespaces {all} on 8082" {
 		t.Errorf("rules of ctl-policy: %q", got)

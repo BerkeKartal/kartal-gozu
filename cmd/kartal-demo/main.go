@@ -241,7 +241,7 @@ func run(listen, adminToken string, namespaces int, withLDAP, withRegistry bool,
 	go server.Watch(ctx)
 	checks.Start(ctx)
 	watches.Start(ctx)
-	go db.Run(ctx, time.Minute)
+	go db.Run(ctx, time.Minute, func(err error) { log.Warn("writing the metric store", "err", err) })
 	collector.Start(ctx)
 	// An Elasticsearch with the web apps' logs, which only the production
 	// cluster's agent may reach.

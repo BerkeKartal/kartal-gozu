@@ -39,6 +39,11 @@ var admitRank = map[string]int{"nothing": 0, "pods": 1, "ranges": 2, "all": 3}
 
 func policyReport(pod kube.Pod, policies []kube.NetworkPolicy, port int) protocol.PolicyReport {
 	rep := protocol.PolicyReport{Pod: pod.Metadata.Name, Port: strconv.Itoa(port), Verdict: "none", Policies: []protocol.PolicyMatch{}}
+	if pod.Spec.HostNetwork {
+		// Its connections are its node's: policies do not tell it from the
+		// node, whatever their selectors say.
+		return rep
+	}
 	sort.Slice(policies, func(i, j int) bool { return policies[i].Metadata.Name < policies[j].Metadata.Name })
 	most := "nothing"
 	for _, np := range policies {

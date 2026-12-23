@@ -59,7 +59,7 @@ func (s Silence) Validate(now time.Time) error {
 			return fmt.Errorf("only a namespace or an object may end in *, not the %s %q", f.name, f.value)
 		}
 	}
-	if len(s.Comment) > 500 || strings.IndexFunc(s.Comment, unicode.IsControl) >= 0 {
+	if longer(s.Comment, 500) || strings.IndexFunc(s.Comment, unicode.IsControl) >= 0 {
 		return errors.New("the comment may be up to 500 characters on one line")
 	}
 	switch {

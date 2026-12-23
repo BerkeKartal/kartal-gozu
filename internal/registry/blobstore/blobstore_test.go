@@ -2,9 +2,12 @@ package blobstore
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -229,5 +232,73 @@ func TestFileDeleteIf(t *testing.T) {
 	}
 	if _, deleted, err := f.DeleteIf(Digest(kept), before, func() bool { return true }); err != nil || deleted {
 		t.Errorf("kept: %v %v", deleted, err)
+	}
+}
+
+// fills is a file on a disk that has room for only so much.
+type fills struct {
+	f    io.Writer
+	room int
+}
+
+func (w *fills) Write(p []byte) (int, error) {
+	if len(p) <= w.room {
+		w.room -= len(p)
+		return w.f.Write(p)
+	}
+	n, _ := w.f.Write(p[:w.room])
+	w.room = 0
+	return n, errors.New("no space left on device")
+}
+
+// A disk that filled up in the middle of a write took a part of it: the
+// digest counts just that part, so that the upload, gone on with later, is
+// what it is.
+func TestADigestOfAFullDisk(t *testing.T) {
+	content := []byte(strings.Repeat("kartal", 1000))
+	var disk bytes.Buffer
+	u := &upload{h: sha256.New()}
+	k := &kept{&fills{&disk, 2500}, u}
+	n, err := io.Copy(k, bytes.NewReader(content))
+	if err == nil || n != 2500 || u.size != 2500 || disk.Len() != 2500 {
+		t.Fatalf("copied %d (%v), counted %d, kept %d", n, err, u.size, disk.Len())
+	}
+	k = &kept{&disk, u}
+	if _, err := io.Copy(k, bytes.NewReader(content[2500:])); err != nil {
+		t.Fatal(err)
+	}
+	if got := "sha256:" + hex.EncodeToString(u.h.Sum(nil)); got != Digest(content) || got != Digest(disk.Bytes()) {
+		t.Errorf("the digest %s", got)
+	}
+}
+
+// What a crash left of a blob being written goes with the uploads' walk,
+// once nobody can be writing it any more.
+func TestWalkUploadsClearsHalfBlobs(t *testing.T) {
+	root := t.TempDir()
+	f, err := NewFile(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-25 * time.Hour)
+	for name, at := range map[string]time.Time{"put-1": old, "ping-2": old, "put-3": time.Now(), "other": old} {
+		p := filepath.Join(root, "uploads", name)
+		if err := os.WriteFile(p, []byte("x"), 0o640); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(p, at, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := f.WalkUploads(func(id string, _ int64, _ time.Time) error { return errors.New(id + " is no upload") }); err != nil {
+		t.Fatal(err)
+	}
+	es, _ := os.ReadDir(filepath.Join(root, "uploads"))
+	var got []string
+	for _, e := range es {
+		got = append(got, e.Name())
+	}
+	if strings.Join(got, " ") != "other put-3" {
+		t.Errorf("left: %v", got)
 	}
 }

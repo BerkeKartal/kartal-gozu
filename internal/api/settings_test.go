@@ -68,7 +68,7 @@ func TestEmailSettings(t *testing.T) {
 	}
 
 	// Nobody listens on port 1: the test fails, as a bad server would.
-	test := `{"enabled":true,"addr":"127.0.0.1:1","from":"kartal@example.org","to":["ops@example.org"]}`
+	test := `{"enabled":true,"addr":"127.0.0.1:1","username":"kartal","password":"given-again","from":"kartal@example.org","to":["ops@example.org"]}`
 	if rec := do(s, "POST", path+"/test", adminTok, test); rec.Code != 502 {
 		t.Errorf("test against nothing: %d %s", rec.Code, rec.Body)
 	}

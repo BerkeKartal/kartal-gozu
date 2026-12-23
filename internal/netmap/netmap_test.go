@@ -332,3 +332,25 @@ func TestIngressDefaultBackend(t *testing.T) {
 		t.Errorf("no link to web: %v", m.Links)
 	}
 }
+
+// A route to a name outside the cluster names the port; the Service need
+// not list any.
+func TestExternalNameWithoutPorts(t *testing.T) {
+	snap := &protocol.Snapshot{EndpointsKnown: true,
+		Services: []protocol.Service{{Namespace: "shop", Name: "legacy", Type: "ExternalName", ExternalName: "legacy.example.org"}},
+		Routes: []protocol.Route{{Namespace: "shop", Name: "legacy", Rules: []protocol.RouteRule{
+			{Match: "PathPrefix(`/old`)", Services: []protocol.RouteService{{Name: "legacy", Port: "8443"}}},
+			{Match: "PathPrefix(`/named`)", Services: []protocol.RouteService{{Name: "legacy", Port: "https"}}},
+		}}}}
+	m := Build(snap, "shop", true)
+	r := box(t, m, "route:shop/IngressRoute/legacy")
+	if got := codes(r.Rows[0].Problems); len(got) != 0 {
+		t.Errorf("by its number: %v", got)
+	}
+	if l, ok := link(m, r.Rows[0].ID, "svc:shop/legacy"); !ok || l.Status != "" {
+		t.Errorf("its link: %+v %v", l, ok)
+	}
+	if got := codes(r.Rows[1].Problems); !slices.Equal(got, []string{"bad:noPort(legacy,https)"}) {
+		t.Errorf("by a name the Service does not have: %v", got)
+	}
+}

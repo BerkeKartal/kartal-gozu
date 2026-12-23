@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -117,5 +118,33 @@ func TestEmail(t *testing.T) {
 		if !strings.Contains(msg, want) {
 			t.Errorf("the mail lacks %q:\n%s", want, msg)
 		}
+	}
+}
+
+// One problem's long story does not make a message that Teams (28 KB) or a
+// mail server (998 bytes a line) refuses as a whole.
+func TestLongDetailsAreCut(t *testing.T) {
+	n := Notification{Cluster: "prod"}
+	for range 2 * maxLines {
+		a := Alert{Kind: BackupFailed, Severity: critical, Namespace: "shop", Object: "Database/shop",
+			Detail: "pg_dump: error: ğ" + strings.Repeat("a line that goes on, ", 100) + "\nand the next\r\none"}
+		n.Firing, n.Resolved = append(n.Firing, a), append(n.Resolved, a)
+	}
+	for _, l := range n.Lines(maxLines) {
+		if len(l) > 990 || strings.ContainsAny(l, "\r\n") {
+			t.Fatalf("a line of %d bytes: %q", len(l), l)
+		}
+	}
+	var size int
+	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		size = len(b)
+	}))
+	defer srv.Close()
+	if err := (Teams{URL: srv.URL}).Send(context.Background(), n); err != nil {
+		t.Fatal(err)
+	}
+	if size == 0 || size > 28<<10 {
+		t.Errorf("the card takes %d bytes", size)
 	}
 }

@@ -44,20 +44,29 @@ type logSourceCache struct {
 
 func (s *Server) logSourceNames(ctx context.Context) ([]string, error) {
 	c := &s.logSources
+	asked := s.now()
 	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.names != nil && s.now().Sub(c.at) < 30*time.Second {
-		return c.names, nil
+	names, at := c.names, c.at
+	c.mu.Unlock()
+	if names != nil && asked.Sub(at) < 30*time.Second {
+		return names, nil
 	}
+	// Asked without the lock: while the store is slow to answer, the others'
+	// searches would wait for one another, each its turn.
 	var st logstore.Stats
 	if err := s.logsCall(ctx, http.MethodGet, "/admin/v1/stats", nil, &st); err != nil {
 		return nil, err
 	}
-	c.names, c.at = st.SourceNames, s.now()
-	if c.names == nil {
-		c.names = []string{}
+	names = st.SourceNames
+	if names == nil {
+		names = []string{}
 	}
-	return c.names, nil
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.names == nil || asked.After(c.at) {
+		c.names, c.at = names, asked
+	}
+	return names, nil
 }
 
 // logScope is what of the log store a user sees: everything, or some
@@ -233,6 +242,10 @@ func (s *Server) logsRaw(ctx context.Context, method, path string, body any) (in
 	b, err := io.ReadAll(io.LimitReader(resp.Body, maxLogsAnswer+1))
 	if err == nil && len(b) > maxLogsAnswer {
 		return 0, nil, fmt.Errorf("its answer is larger than %d MiB", maxLogsAnswer>>20)
+	}
+	if err == nil && resp.StatusCode == http.StatusUnauthorized {
+		status, b := refusedSecret("the log store", "KARTAL_LOGS_SECRET")
+		return status, b, nil
 	}
 	return resp.StatusCode, b, err
 }

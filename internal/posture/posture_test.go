@@ -421,6 +421,33 @@ func TestRolesUnread(t *testing.T) {
 	}
 }
 
+// Who may change what a workload runs may run anything, as who may make
+// one; scaling it, or reading it, is not that.
+func TestChangingAWorkloadRunsPods(t *testing.T) {
+	has := func(group, resource, verb string) bool {
+		for _, p := range powers {
+			if p.name == "run pods" {
+				return p.test([]PolicyRule{{APIGroups: []string{group}, Resources: []string{resource}, Verbs: []string{verb}}}, true)
+			}
+		}
+		t.Fatal("no such power")
+		return false
+	}
+	for _, c := range []struct {
+		group, resource, verb string
+		want                  bool
+	}{
+		{"apps", "deployments", "patch", true}, {"apps", "statefulsets", "update", true}, {"apps", "daemonsets", "patch", true},
+		{"apps", "replicasets", "update", true}, {"batch", "cronjobs", "patch", true}, {"", "replicationcontrollers", "update", true},
+		{"batch", "jobs", "create", true}, {"", "pods", "create", true},
+		{"apps", "deployments/scale", "patch", false}, {"apps", "deployments", "get", false}, {"batch", "jobs", "patch", false}, {"", "pods", "patch", false},
+	} {
+		if got := has(c.group, c.resource, c.verb); got != c.want {
+			t.Errorf("%s %s of %q: %v", c.verb, c.resource, c.group, got)
+		}
+	}
+}
+
 func TestCommandLine(t *testing.T) {
 	got := commandLine([]string{"/app", "--db-password=a1", "-token", "b2"}, []string{"--verbose", "--name", "x", "-p", "8080"})
 	want := "/app\n--db-password=a1\n-token\ntoken=b2\nb2\n--verbose\n--name\nx\n-p\n8080\n"

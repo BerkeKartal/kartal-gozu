@@ -52,7 +52,10 @@ type Fake struct {
 	NoContent bool
 	// Hidden are keys that the access key may not read.
 	Hidden map[string]bool
-	asked  []string
+	// Unsorted says that a page of a listing is not in the order of names,
+	// as some stores that speak as S3 does give it.
+	Unsorted bool
+	asked    []string
 }
 
 // Object is an object of the bucket.
@@ -335,6 +338,9 @@ func (f *Fake) list(w http.ResponseWriter, q url.Values) {
 	if truncated {
 		// Tokens with + / = in them, as S3's are.
 		b.WriteString("<NextContinuationToken>" + base64.StdEncoding.EncodeToString([]byte(names[len(names)-1])) + "</NextContinuationToken>")
+	}
+	if f.Unsorted {
+		slices.Reverse(names)
 	}
 	for _, k := range names {
 		if dirs[k] {

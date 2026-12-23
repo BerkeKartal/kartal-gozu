@@ -17,6 +17,7 @@ import (
 	"github.com/BerkeKartal/kartal-gozu/internal/appscan"
 	"github.com/BerkeKartal/kartal-gozu/internal/apptarget"
 	"github.com/BerkeKartal/kartal-gozu/internal/auth"
+	"github.com/BerkeKartal/kartal-gozu/internal/guard"
 	"github.com/BerkeKartal/kartal-gozu/internal/protocol"
 	"github.com/BerkeKartal/kartal-gozu/internal/secrets"
 	"github.com/BerkeKartal/kartal-gozu/internal/settings"
@@ -111,7 +112,16 @@ func (s *Server) startAppScan(t settings.AppTarget, by string) error {
 	s.apps.running[t.Cluster] = t.ID
 	st.running, st.started, st.by, st.scheduled = true, s.now(), by, by == ""
 	s.apps.mu.Unlock()
-	go s.runAppScan(t, by)
+	go func() {
+		if err := guard.Do(s.log, "an app scan", func() { s.runAppScan(t, by) }); err != nil {
+			s.apps.mu.Lock()
+			defer s.apps.mu.Unlock()
+			st.running, st.err = false, err.Error()
+			if s.apps.running[t.Cluster] == t.ID {
+				delete(s.apps.running, t.Cluster)
+			}
+		}
+	}()
 	return nil
 }
 
@@ -236,7 +246,9 @@ func (s *Server) appAlerts(cluster string) {
 }
 
 // scheduleApps starts the scans of apps that are due, one per call: each
-// app every EveryHours, and securityRetry after one failed.
+// app every EveryHours, and securityRetry after one failed. What waited the
+// longest goes first: a cluster's scans may take longer than there is time
+// for, and the last ones would never have a turn.
 func (s *Server) scheduleApps(now time.Time) {
 	if s.cfg.AppTargets == nil {
 		return
@@ -256,7 +268,15 @@ func (s *Server) scheduleApps(now time.Time) {
 			}
 		}
 	}
-	for _, t := range s.cfg.AppTargets.List("") {
+	targets := s.cfg.AppTargets.List("")
+	s.apps.mu.Lock()
+	last := map[string]time.Time{}
+	for id, st := range s.apps.of {
+		last[id] = st.started
+	}
+	s.apps.mu.Unlock()
+	slices.SortStableFunc(targets, func(a, b settings.AppTarget) int { return last[a.ID].Compare(last[b.ID]) })
+	for _, t := range targets {
 		if t.EveryHours <= 0 {
 			continue
 		}

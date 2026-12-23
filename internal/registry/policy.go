@@ -29,6 +29,7 @@ const maxVulnCache = 4096
 func (s *Server) vulnRefs(digest string) ([]vulnRef, bool) {
 	s.vulnMu.Lock()
 	refs, ok := s.vulnCache[digest]
+	forgot := s.vulnForgot
 	s.vulnMu.Unlock()
 	if ok {
 		return refs, true
@@ -47,6 +48,12 @@ func (s *Server) vulnRefs(digest string) ([]vulnRef, bool) {
 		}
 	}
 	s.vulnMu.Lock()
+	defer s.vulnMu.Unlock()
+	// A scan may have replaced the report while it was read: kept, the old
+	// one's would decide until the next scan.
+	if s.vulnForgot != forgot {
+		return refs, true
+	}
 	if len(s.vulnCache) >= maxVulnCache {
 		for k := range s.vulnCache {
 			delete(s.vulnCache, k)
@@ -54,7 +61,6 @@ func (s *Server) vulnRefs(digest string) ([]vulnRef, bool) {
 		}
 	}
 	s.vulnCache[digest] = refs
-	s.vulnMu.Unlock()
 	return refs, true
 }
 
@@ -63,6 +69,7 @@ func (s *Server) vulnRefs(digest string) ([]vulnRef, bool) {
 func (s *Server) forgetVulns(digest string) {
 	s.vulnMu.Lock()
 	delete(s.vulnCache, digest)
+	s.vulnForgot++
 	s.vulnMu.Unlock()
 }
 

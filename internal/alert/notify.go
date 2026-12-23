@@ -11,6 +11,7 @@ import (
 	"mime"
 	"net"
 	"net/http"
+	"net/mail"
 	"net/smtp"
 	"net/url"
 	"slices"
@@ -184,13 +185,32 @@ func postJSON(ctx context.Context, client *http.Client, target string, v any) er
 // Email sends a plain-text mail through an SMTP relay. Port 465 speaks TLS
 // from the start; elsewhere STARTTLS is used when the server offers it. A
 // username turns on authentication, which Go allows only over TLS or to
-// localhost.
+// localhost. Addresses may have names beside them: Ops <ops@example.org>.
 type Email struct {
 	Addr     string // host:port
 	From     string
 	To       []string
 	Username string
 	Password string
+}
+
+// notAllError is of a notification that some of its recipients were not
+// sent. The others have it, so it is not sent again.
+type notAllError struct{ err error }
+
+func (e *notAllError) Error() string { return "not sent to everyone: " + e.err.Error() }
+func (e *notAllError) Unwrap() error { return e.err }
+
+// address is a mailbox as the relay is told it, and as a header has it.
+func address(s string) (bare, header string) {
+	a, err := mail.ParseAddress(s)
+	if err != nil {
+		return s, s
+	}
+	if a.Name == "" {
+		return a.Address, a.Address
+	}
+	return a.Address, a.String()
 }
 
 func (e Email) Name() string { return "email" }
@@ -207,8 +227,15 @@ func (e Email) Send(ctx context.Context, n Notification) error {
 	if n.URL != "" {
 		body.WriteString("\r\n" + n.URL + "\r\n")
 	}
+	_, from := address(e.From)
+	to := make([]string, len(e.To))
+	for i, t := range e.To {
+		_, to[i] = address(t)
+	}
 	var msg bytes.Buffer
-	fmt.Fprintf(&msg, "From: %s\r\nTo: %s\r\nSubject: %s\r\nDate: %s\r\n", e.From, strings.Join(e.To, ", "),
+	// Each recipient on a line of its own: a server takes no line over 998
+	// bytes.
+	fmt.Fprintf(&msg, "From: %s\r\nTo: %s\r\nSubject: %s\r\nDate: %s\r\n", from, strings.Join(to, ",\r\n "),
 		mime.QEncoding.Encode("utf-8", n.Title()), time.Now().Format(time.RFC1123Z))
 	msg.WriteString("MIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: 8bit\r\n\r\n")
 	msg.WriteString(body.String())
@@ -218,7 +245,8 @@ func (e Email) Send(ctx context.Context, n Notification) error {
 		auth = smtp.PlainAuth("", e.Username, e.Password, host)
 	}
 	err = e.send(ctx, host, auth, msg.Bytes())
-	if ctx.Err() != nil {
+	var notAll *notAllError
+	if err != nil && ctx.Err() != nil && !errors.As(err, &notAll) {
 		return ctx.Err()
 	}
 	return err
@@ -255,13 +283,20 @@ func (e Email) send(ctx context.Context, host string, auth smtp.Auth, msg []byte
 			return err
 		}
 	}
-	if err := c.Mail(e.From); err != nil {
+	from, _ := address(e.From)
+	if err := c.Mail(from); err != nil {
 		return err
 	}
-	for _, to := range e.To {
+	// One who left must not keep the others from hearing of a problem.
+	var refused []string
+	for _, t := range e.To {
+		to, _ := address(t)
 		if err := c.Rcpt(to); err != nil {
-			return err
+			refused = append(refused, to+": "+err.Error())
 		}
+	}
+	if len(refused) == len(e.To) {
+		return errors.New(strings.Join(refused, "; "))
 	}
 	w, err := c.Data()
 	if err != nil {
@@ -273,5 +308,11 @@ func (e Email) send(ctx context.Context, host string, auth smtp.Auth, msg []byte
 	if err := w.Close(); err != nil {
 		return err
 	}
-	return c.Quit()
+	// The relay has it; how it says goodbye does not matter, and a message
+	// taken for not sent would be sent again.
+	_ = c.Quit()
+	if len(refused) > 0 {
+		return &notAllError{errors.New(strings.Join(refused, "; "))}
+	}
+	return nil
 }

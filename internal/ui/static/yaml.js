@@ -12,16 +12,23 @@ const DATE = /^\d{4}-\d\d?-\d\d?([Tt ]|$)/;
 // read back as the same string.
 function plain(s) {
   return s !== '' && s.trim() === s && !SPECIAL_FIRST.has(s[0]) && !s.includes(': ') && !s.includes(' #') &&
-    !s.endsWith(':') && !/[\n\r\t\u0000-\u001f\u007f﻿]/.test(s) && !KEYWORD.test(s) && !NUMBER.test(s) && !DATE.test(s);
+    !s.endsWith(':') && !/[\n\t]/.test(s) && !UNWRITABLE.test(s) && !KEYWORD.test(s) && !NUMBER.test(s) && !DATE.test(s);
 }
+
+// UNWRITABLE are the characters YAML takes only escaped, or for the end of
+// a line: controls, and the byte order mark, which no one would see.
+const UNWRITABLE = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u2028\u2029\ufeff\ufffe\uffff]/;
 
 function str(s) {
-  return plain(s) ? s : JSON.stringify(s);
+  if (plain(s)) return s;
+  return JSON.stringify(s).replace(/[\u007f-\u009f\u2028\u2029\ufeff\ufffe\uffff]/g, c => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'));
 }
 
-// A multi-line string becomes a literal block when that round-trips exactly.
+// A multi-line string becomes a literal block when that round-trips exactly:
+// not one whose first line with anything on it is indented, as that says how
+// far the others are.
 function literal(s) {
-  return s.includes('\n') && !/[\r\u0000-\u0008\u000b-\u001f\u007f]/.test(s) && !/^[ \t]/.test(s);
+  return s.includes('\n') && !UNWRITABLE.test(s) && /^\n*[^ \t\n]/.test(s);
 }
 
 function isEmpty(v) {

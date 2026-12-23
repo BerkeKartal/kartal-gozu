@@ -20,6 +20,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/BerkeKartal/kartal-gozu/internal/alert"
+	"github.com/BerkeKartal/kartal-gozu/internal/guard"
 	"github.com/BerkeKartal/kartal-gozu/internal/protocol"
 	"github.com/BerkeKartal/kartal-gozu/internal/settings"
 )
@@ -63,11 +64,12 @@ type series struct {
 	reads  string // settings.Watch.Reads of the points
 	points []Point
 	// last is a counter's previous value, by pod and labels, for its rate;
-	// readAt is when the pods were last read.
-	last   map[string]reading
-	readAt time.Time
-	err    string
-	pods   int
+	// readAt is when the pods were last read, answered when each last was.
+	last     map[string]reading
+	readAt   time.Time
+	answered map[string]time.Time
+	err      string
+	pods     int
 }
 
 // Monitor reads the watches kept in the settings.
@@ -84,9 +86,8 @@ type Monitor struct {
 	pods func(cluster string) ([]protocol.Pod, bool)
 	ask  func(ctx context.Context, cluster string, cmd protocol.Command) (protocol.Result, error)
 
-	mu      sync.Mutex
-	series  map[string]*series // by watch ID
-	alerted map[string]bool    // clusters told about metric alerts
+	mu     sync.Mutex
+	series map[string]*series // by watch ID
 	// round keeps one reading at a time; edit keeps changes in order;
 	// raising keeps the alerts in order.
 	round   sync.Mutex
@@ -96,7 +97,7 @@ type Monitor struct {
 
 func New(keeper *settings.Keeper, alerts *alert.Manager, log *slog.Logger) *Monitor {
 	return &Monitor{keeper: keeper, alerts: alerts, log: log, Every: DefaultEvery, Now: time.Now,
-		series: map[string]*series{}, alerted: map[string]bool{}}
+		series: map[string]*series{}}
 }
 
 // Attach gives the monitor its way to the clusters: their pods, from the
@@ -146,7 +147,7 @@ func (m *Monitor) Round(ctx context.Context) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			m.readCluster(ctx, cluster, list)
+			_ = guard.Do(m.log, "reading watched metrics", func() { m.readCluster(ctx, cluster, list) })
 		}()
 	}
 	wg.Wait()
@@ -181,6 +182,10 @@ func (m *Monitor) readCluster(ctx context.Context, cluster string, list []settin
 			m.fail(w, "the agent of this cluster is not connected")
 		}
 		return
+	}
+	started := map[string]time.Time{}
+	for _, p := range pods {
+		started[p.Namespace+"/"+p.Name] = p.StartedAt
 	}
 	targets := map[string][]string{}
 	wants := map[endpoint]*want{}
@@ -240,7 +245,7 @@ func (m *Monitor) readCluster(ctx context.Context, cluster string, list []settin
 			m.fail(w, msg)
 			continue
 		}
-		m.record(w, ps, got[e], now)
+		m.record(w, ps, got[e], started, now)
 	}
 }
 
@@ -273,7 +278,7 @@ func sortedKeys(set map[string]bool) []string {
 func (m *Monitor) seriesOf(w settings.Watch) *series {
 	s := m.series[w.ID]
 	if s == nil || s.reads != w.Reads() {
-		s = &series{reads: w.Reads(), last: map[string]reading{}}
+		s = &series{reads: w.Reads(), last: map[string]reading{}, answered: map[string]time.Time{}}
 		m.series[w.ID] = s
 	}
 	return s
@@ -295,7 +300,12 @@ func (m *Monitor) fail(w settings.Watch, msg string) {
 // Degraded. A counter's series that appears between two readings started
 // from zero, as counters do, so all it counts is new. Only a metric that is
 // not there at all is an error: the wrong name, port or path.
-func (m *Monitor) record(w settings.Watch, pods []string, answers map[string]protocol.PodSamples, now time.Time) {
+//
+// Since when it is new goes by its pod: since that last answered, or, for
+// one that never did, since it started (started, by namespace/name). A pod
+// that ran for days before it first answered did not count all of it since
+// the last reading.
+func (m *Monitor) record(w settings.Watch, pods []string, answers map[string]protocol.PodSamples, started map[string]time.Time, now time.Time) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	s := m.seriesOf(w)
@@ -304,7 +314,7 @@ func (m *Monitor) record(w settings.Watch, pods []string, answers map[string]pro
 	named := false
 	firstErr := ""
 	seen := map[string]bool{}
-	answered := map[string]bool{}
+	answered := map[string]time.Time{}
 	for _, pod := range pods {
 		a, ok := answers[pod]
 		if !ok || a.Error != "" {
@@ -315,9 +325,19 @@ func (m *Monitor) record(w settings.Watch, pods []string, answers map[string]pro
 					firstErr = pod + " did not answer"
 				}
 			}
+			if t, ok := s.answered[pod]; ok {
+				answered[pod] = t
+			}
 			continue
 		}
-		answered[pod] = true
+		answered[pod] = now
+		from, before := s.answered[pod]
+		if up := started[w.Namespace+"/"+pod]; !before {
+			from = s.readAt
+			if !up.IsZero() && up.Before(from) {
+				from = up
+			}
+		}
 		for _, smp := range a.Samples {
 			v := float64(smp.Value)
 			if smp.Name == w.Metric {
@@ -335,7 +355,7 @@ func (m *Monitor) record(w settings.Watch, pods []string, answers map[string]pro
 			seen[key] = true
 			prev, had := s.last[key]
 			if !had && !s.readAt.IsZero() {
-				prev, had = reading{v: 0, t: s.readAt}, true
+				prev, had = reading{v: 0, t: from}, true
 			}
 			if had && now.After(prev.t) {
 				grew := v - prev.v
@@ -352,10 +372,11 @@ func (m *Monitor) record(w settings.Watch, pods []string, answers map[string]pro
 	// counter is not taken for new when the pod answers again.
 	for k := range s.last {
 		pod, _, _ := strings.Cut(k, "\x00")
-		if !seen[k] && (answered[pod] || !slices.Contains(pods, pod)) {
+		if !seen[k] && (answered[pod].Equal(now) || !slices.Contains(pods, pod)) {
 			delete(s.last, k)
 		}
 	}
+	s.answered = answered
 	s.pods = len(pods) - failed
 	switch {
 	case failed == len(pods):
@@ -369,13 +390,12 @@ func (m *Monitor) record(w settings.Watch, pods []string, answers map[string]pro
 	default:
 		s.err = ""
 	}
-	first := s.readAt.IsZero()
 	s.readAt = now
 	value := 0.0
 	switch {
 	case len(values) > 0:
 		value = join(w.Aggregate, values)
-	case matched > 0 && w.Rate && first:
+	case matched > 0 && w.Rate:
 		return // a rate needs two readings
 	}
 	s.points = append(s.points, Point{T: now.UnixMilli(), V: value})
@@ -496,16 +516,12 @@ func (m *Monitor) raise() {
 		}
 		byCluster[w.Cluster] = list
 	}
-	for c := range m.alerted {
+	m.mu.Unlock()
+	for _, c := range m.alerts.ClustersWith(alert.MetricLimit) {
 		if _, ok := byCluster[c]; !ok {
 			byCluster[c] = nil
 		}
 	}
-	m.alerted = map[string]bool{}
-	for c := range byCluster {
-		m.alerted[c] = true
-	}
-	m.mu.Unlock()
 	for c, list := range byCluster {
 		m.alerts.ObserveMetrics(c, list, now)
 	}
@@ -573,12 +589,8 @@ func thin(points []Point, from int64, most int) []Point {
 		return append([]Point{}, points...)
 	}
 	out := make([]Point, 0, most)
-	per := float64(len(points)) / float64(most)
-	for b := 0; b < most; b++ {
-		lo, hi := int(float64(b)*per), int(float64(b+1)*per)
-		if hi <= lo {
-			continue
-		}
+	for b := range most {
+		lo, hi := b*len(points)/most, (b+1)*len(points)/most
 		var t, v float64
 		for _, p := range points[lo:hi] {
 			t += float64(p.T)

@@ -259,6 +259,9 @@ type tool struct {
 	everywhere                    bool
 	args                          []toolArg
 	readOnly, destructive, repeat bool
+	// newestLast says an answer too long is cut at its start, not at its
+	// end: a log's last lines matter most.
+	newestLast bool
 	// call is the REST call the arguments make; an error is the caller's.
 	call func(a toolArgs) (method, target string, body any, err error)
 }
@@ -429,7 +432,7 @@ func (s *Server) callTool(r *http.Request, t *tool, raw map[string]any) toolResu
 		req.Header.Set("Content-Type", contentType)
 	}
 	req.RemoteAddr, req.Host = r.RemoteAddr, r.Host
-	rec := &toolResponse{header: http.Header{}, status: http.StatusOK}
+	rec := &toolResponse{header: http.Header{}, status: http.StatusOK, end: t.newestLast}
 	s.handler.ServeHTTP(rec, req)
 	// What an assistant asked is logged, at the level a request with the
 	// same answer is: the endpoint itself answers 200 even when a tool fails.
@@ -455,8 +458,10 @@ func (s *Server) callTool(r *http.Request, t *tool, raw map[string]any) toolResu
 	return toolResult{Content: []toolText{{Type: "text", Text: rec.text()}}}
 }
 
-// toolResponse keeps what a tool's REST call answers, up to maxToolText.
+// toolResponse keeps what a tool's REST call answers, up to maxToolText:
+// its start, or with end its end.
 type toolResponse struct {
+	end    bool
 	header http.Header
 	status int
 	wrote  bool
@@ -475,6 +480,13 @@ func (t *toolResponse) WriteHeader(code int) {
 func (t *toolResponse) Write(p []byte) (int, error) {
 	t.WriteHeader(http.StatusOK)
 	t.total += len(p)
+	if t.end {
+		t.body.Write(p)
+		if over := t.body.Len() - maxToolText; over > 0 {
+			t.body.Next(over)
+		}
+		return len(p), nil
+	}
 	if room := maxToolText - t.body.Len(); room > 0 {
 		t.body.Write(p[:min(len(p), room)])
 	}
@@ -486,7 +498,18 @@ func (t *toolResponse) text() string {
 	if t.total <= len(s) {
 		return s
 	}
-	for !utf8.ValidString(s) && len(s) > 0 {
+	if t.end {
+		if _, rest, ok := strings.Cut(s, "\n"); ok && rest != "" {
+			s = rest
+		}
+		return fmt.Sprintf("[cut: the last %d of %d bytes; ask for fewer lines to get them whole]\n\n", len(s), t.total) + s
+	}
+	// Only a character cut in two goes: one that is not UTF-8 further up
+	// must not take all that follows it along.
+	for i := 0; i < utf8.UTFMax; i++ {
+		if r, size := utf8.DecodeLastRuneInString(s); r != utf8.RuneError || size != 1 {
+			break
+		}
 		s = s[:len(s)-1]
 	}
 	return s + fmt.Sprintf("\n\n[cut: the first %d of %d bytes; ask for less, such as one namespace, problems=true or fewer log lines]", len(s), t.total)
@@ -636,7 +659,7 @@ var mcpTools = []tool{
 		},
 	},
 	{
-		name: "pod_logs", title: "Read a pod's logs", role: auth.Viewer, readOnly: true, repeat: true,
+		name: "pod_logs", title: "Read a pod's logs", role: auth.Viewer, readOnly: true, repeat: true, newestLast: true,
 		doc: "The last lines a pod's container wrote. previous=true reads the container that ran before the last restart, which tells why it crashed.",
 		args: []toolArg{clusterArg(), namespaceArg(),
 			{name: "pod", typ: "string", doc: "The pod's name.", required: true},

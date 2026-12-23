@@ -61,11 +61,16 @@ var powers = []struct {
 }{
 	{everything, func(r []PolicyRule, _ bool) bool { return allows(r, "*", "*", "*") }},
 	{"read Secrets", func(r []PolicyRule, _ bool) bool { return allowsAny(r, "", "secrets", "get", "list", "watch") }},
+	// Changing what a workload runs is running it; a Job's cannot be
+	// changed.
 	{"run pods", func(r []PolicyRule, _ bool) bool {
-		return allowsAny(r, "", "pods", "create") || allowsAny(r, "apps", "deployments", "create") ||
-			allowsAny(r, "apps", "daemonsets", "create") || allowsAny(r, "apps", "statefulsets", "create") ||
-			allowsAny(r, "batch", "jobs", "create") || allowsAny(r, "batch", "cronjobs", "create") ||
-			allowsAny(r, "apps", "replicasets", "create") || allowsAny(r, "", "replicationcontrollers", "create")
+		return allowsAny(r, "", "pods", "create") || allowsAny(r, "batch", "jobs", "create") ||
+			allowsAny(r, "apps", "deployments", "create", "update", "patch") ||
+			allowsAny(r, "apps", "daemonsets", "create", "update", "patch") ||
+			allowsAny(r, "apps", "statefulsets", "create", "update", "patch") ||
+			allowsAny(r, "apps", "replicasets", "create", "update", "patch") ||
+			allowsAny(r, "batch", "cronjobs", "create", "update", "patch") ||
+			allowsAny(r, "", "replicationcontrollers", "create", "update", "patch")
 	}},
 	{"run commands in pods", func(r []PolicyRule, _ bool) bool {
 		return allowsAny(r, "", "pods/exec", "create", "get") || allowsAny(r, "", "pods/attach", "create", "get")

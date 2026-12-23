@@ -2,6 +2,7 @@ package logstore
 
 import (
 	"compress/gzip"
+	"context"
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
@@ -26,6 +27,13 @@ import (
 // A server outside the clusters labels its lines with "host" and "file". t
 // is Unix nanoseconds or an RFC 3339 time, none being now; l is the level,
 // found in the line when left out; e says the line went to stderr.
+
+// BatchHeader names a push, anyhow but each its own: sent again, as when
+// its answer was lost on the way, it is not kept twice.
+const BatchHeader = "Kartal-Batch"
+
+// errBodyCut is a body that did not come whole, for no fault of its own.
+var errBodyCut = errors.New("the body did not come whole; send it again")
 
 // PushBody is what a push carries.
 type PushBody struct {
@@ -108,7 +116,17 @@ func Ingest(s *Store, tokens map[string]string, log *slog.Logger) http.Handler {
 			writeError(w, http.StatusUnauthorized, "a valid token is needed")
 			return
 		}
+		batch := r.Header.Get(BatchHeader)
+		if len(batch) > 64 {
+			writeError(w, http.StatusBadRequest, BatchHeader+" is longer than 64 characters")
+			return
+		}
 		body, err := readBody(w, r)
+		if errors.Is(err, errBodyCut) {
+			// A shipper drops what is refused as 400.
+			writeError(w, http.StatusRequestTimeout, err.Error())
+			return
+		}
 		if err != nil {
 			writeError(w, http.StatusBadRequest, err.Error())
 			return
@@ -123,7 +141,7 @@ func Ingest(s *Store, tokens map[string]string, log *slog.Logger) http.Handler {
 			writeError(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		accepted, dropped, err := s.Append(source, pushes)
+		accepted, dropped, err := s.AppendBatch(source, batch, pushes)
 		if err != nil {
 			log.Error("keeping lines", "source", source, "err", err)
 			writeError(w, http.StatusServiceUnavailable, "the lines could not be kept; send them again")
@@ -149,9 +167,13 @@ func sourceOf(tokens map[string]string, r *http.Request) string {
 }
 
 func readBody(w http.ResponseWriter, r *http.Request) ([]byte, error) {
-	var rd io.Reader = http.MaxBytesReader(w, r.Body, maxPushBody)
+	in := &failing{Reader: http.MaxBytesReader(w, r.Body, maxPushBody)}
+	var rd io.Reader = in
 	if strings.EqualFold(r.Header.Get("Content-Encoding"), "gzip") {
 		zr, err := gzip.NewReader(rd)
+		if in.cut() {
+			return nil, errBodyCut
+		}
 		if err != nil {
 			return nil, errors.New("the body is not gzip")
 		}
@@ -159,6 +181,9 @@ func readBody(w http.ResponseWriter, r *http.Request) ([]byte, error) {
 		rd = zr
 	}
 	b, err := io.ReadAll(io.LimitReader(rd, maxPushDecoded+1))
+	if in.cut() {
+		return nil, errBodyCut
+	}
 	if err != nil {
 		return nil, errors.New("reading the body: " + err.Error())
 	}
@@ -166,6 +191,25 @@ func readBody(w http.ResponseWriter, r *http.Request) ([]byte, error) {
 		return nil, errors.New("the body is larger than 256 MiB")
 	}
 	return b, nil
+}
+
+// failing keeps the error reading ended with.
+type failing struct {
+	io.Reader
+	err error
+}
+
+func (f *failing) Read(b []byte) (int, error) {
+	n, err := f.Reader.Read(b)
+	if err != nil {
+		f.err = err
+	}
+	return n, err
+}
+
+// cut tells whether the connection ended before the body did.
+func (f *failing) cut() bool {
+	return f.err != nil && f.err != io.EOF && !errors.As(f.err, new(*http.MaxBytesError))
 }
 
 // convert checks a push and makes it the store's: known labels, made sane
@@ -257,20 +301,45 @@ func cut(s string, n int) string {
 // one to end. Each may read gigabytes.
 const maxSearches = 4
 
+// searchWait is how long a search waits for its turn: with the time it may
+// take then, less than kartal-server waits for an answer.
+const searchWait = 10 * time.Second
+
+var errBusy = errors.New("other searches are running, and this one did not get its turn; try again in a moment")
+
+// turns are the searches that may run at once.
+type turns chan struct{}
+
+// take waits for a turn, to be given back with leave: errBusy when none
+// comes in time, or why the asker gave up.
+func (t turns) take(ctx context.Context, wait time.Duration) error {
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	select {
+	case t <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return errBusy
+	}
+}
+
+func (t turns) leave() { <-t }
+
 // Admin is the API kartal-server searches with, behind the secret both
 // share. The server says what the user may see (Scope); the store never
 // widens it.
 func Admin(s *Store, secret string) http.Handler {
 	mux := http.NewServeMux()
-	running := make(chan struct{}, maxSearches)
-	// turn waits for a search's turn; false when the asker gave up.
-	turn := func(r *http.Request) bool {
-		select {
-		case running <- struct{}{}:
-			return true
-		case <-r.Context().Done():
-			return false
+	running := make(turns, maxSearches)
+	// turn waits for a search's turn; false when there is none.
+	turn := func(w http.ResponseWriter, r *http.Request) bool {
+		err := running.take(r.Context(), searchWait)
+		if errors.Is(err, errBusy) {
+			writeError(w, http.StatusServiceUnavailable, err.Error())
 		}
+		return err == nil
 	}
 	mux.HandleFunc("GET /healthz", healthz)
 	guard := func(h http.HandlerFunc) http.HandlerFunc {
@@ -285,10 +354,10 @@ func Admin(s *Store, secret string) http.Handler {
 	}
 	mux.HandleFunc("POST /admin/v1/search", guard(func(w http.ResponseWriter, r *http.Request) {
 		var q Query
-		if !readJSON(w, r, &q) || !turn(r) {
+		if !readJSON(w, r, &q) || !turn(w, r) {
 			return
 		}
-		defer func() { <-running }()
+		defer running.leave()
 		res, err := s.Search(r.Context(), q)
 		if err != nil {
 			writeError(w, http.StatusBadRequest, err.Error())
@@ -298,10 +367,10 @@ func Admin(s *Store, secret string) http.Handler {
 	}))
 	mux.HandleFunc("POST /admin/v1/patterns", guard(func(w http.ResponseWriter, r *http.Request) {
 		var q Query
-		if !readJSON(w, r, &q) || !turn(r) {
+		if !readJSON(w, r, &q) || !turn(w, r) {
 			return
 		}
-		defer func() { <-running }()
+		defer running.leave()
 		res, err := s.Patterns(r.Context(), q)
 		if err != nil {
 			writeError(w, http.StatusBadRequest, err.Error())

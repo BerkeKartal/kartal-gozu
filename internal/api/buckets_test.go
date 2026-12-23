@@ -338,12 +338,16 @@ func TestDownloadTickets(t *testing.T) {
 		t.Errorf("after a HEAD: %d", rec.Code)
 	}
 	u = ticket()
-	later := time.Now().Add(2 * time.Minute)
-	e.s.now = func() time.Time { return later }
+	// Its minute is over; the server's clock itself is read all the time.
+	e.s.downloads.mu.Lock()
+	for k, x := range e.s.downloads.tickets {
+		x.until = time.Now().Add(-time.Second)
+		e.s.downloads.tickets[k] = x
+	}
+	e.s.downloads.mu.Unlock()
 	if rec := do(e.s, "GET", u, "", ""); rec.Code != 404 {
 		t.Errorf("two minutes later: %d", rec.Code)
 	}
-	e.s.now = time.Now
 	e.s.downloads.mu.Lock()
 	e.s.downloads.running["demo"] = maxDownloads
 	e.s.downloads.mu.Unlock()

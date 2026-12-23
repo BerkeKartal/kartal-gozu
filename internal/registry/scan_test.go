@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -576,5 +577,83 @@ func TestTheScannerGetsTokensWhereItIs(t *testing.T) {
 		if got := w.Header().Get("WWW-Authenticate"); !strings.Contains(got, `realm="`+want+`"`) {
 			t.Errorf("%s: %s", host, got)
 		}
+	}
+}
+
+// An image whose scan failed is scanned again when it is pushed again; one
+// whose scan went well is not.
+func TestPushedAgainAfterAFailedScan(t *testing.T) {
+	e, f := newScanEnv(t)
+	scanOnPush(e, "shop")
+	ci := e.token("ci", "repository:shop/web:pull,push")
+	asked := func() int {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		return len(f.asked)
+	}
+	f.mu.Lock()
+	f.fail["shop/web"] = "the network is down"
+	f.mu.Unlock()
+	web, _ := e.pushImage("shop/web", "1", ci, "amd64")
+	if sc := e.scanned(web); sc.Status != meta.ScanFailed {
+		t.Fatalf("the first scan: %+v", sc)
+	}
+	f.mu.Lock()
+	delete(f.fail, "shop/web")
+	f.mu.Unlock()
+	if again, _ := e.pushImage("shop/web", "1", ci, "amd64"); again != web {
+		t.Fatalf("the same image got another digest: %s", again)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if sc, _ := e.db.Scan(web); sc.Status == meta.ScanDone && !e.reg.pendingScan(web) {
+			break
+		}
+		if time.Now().After(deadline) {
+			sc, _ := e.db.Scan(web)
+			t.Fatalf("pushed again: %+v", sc)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	n := asked()
+	e.pushImage("shop/web", "2", ci, "amd64")
+	if e.reg.pendingScan(web) || asked() != n {
+		t.Error("an image whose scan went well was scanned again")
+	}
+}
+
+// Reports kept from a scanner that masked only the start of some secrets
+// do not show the rest of them.
+func TestKeptReportsHideTheRestOfSecrets(t *testing.T) {
+	e, _ := newScanEnv(t)
+	d := "sha256:" + strings.Repeat("ab", 32)
+	err := e.reg.writeReport(d, scanner.Result{Report: scanner.Report{Secrets: []scanner.Secret{
+		{Rule: "kartal-env-secret", Match: "DB_PASSWORD=******#2024x"}, {Rule: "kartal-env-secret", Match: "DB_PASSWORD=******"}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := e.reg.readReport(d)
+	if err != nil || strings.Contains(res.Report.Secrets[0].Match, "2024") || res.Report.Secrets[1].Match != "DB_PASSWORD=******" {
+		t.Errorf("%+v %v", res.Report.Secrets, err)
+	}
+}
+
+// A report a crash left half written goes at the next start; whole ones
+// stay.
+func TestHalfReportsGo(t *testing.T) {
+	dir := t.TempDir()
+	sub := filepath.Join(dir, "sha256")
+	if err := os.MkdirAll(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{".report-1", "abc.json.gz"} {
+		if err := os.WriteFile(filepath.Join(sub, name), []byte("x"), 0o640); err != nil {
+			t.Fatal(err)
+		}
+	}
+	New(Config{ScanDir: dir})
+	es, _ := os.ReadDir(sub)
+	if len(es) != 1 || es[0].Name() != "abc.json.gz" {
+		t.Errorf("left: %v", es)
 	}
 }

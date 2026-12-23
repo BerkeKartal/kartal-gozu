@@ -437,12 +437,24 @@ func (b *builder) target(row *Row, from string, rs protocol.RouteService) {
 		return
 	}
 	i := portIndex(s, rs.Port)
+	if i < 0 && s.ExternalName != "" && number(rs.Port) {
+		// A name outside is reached on the port the route names: such a
+		// Service need not list any.
+		b.link(row.ID, sb.ID, "")
+		return
+	}
 	if i < 0 {
 		row.Problems = append(row.Problems, problem(Bad, "noPort", rs.Name, rs.Port))
 		b.link(row.ID, sb.ID, Bad)
 		return
 	}
 	b.link(row.ID, sb.Rows[i].ID, "")
+}
+
+// number tells whether a port is written as one, not by its name.
+func number(port string) bool {
+	n, err := strconv.Atoi(port)
+	return err == nil && n > 0 && n <= 65535
 }
 
 // portIndex finds the port of a Service that a route names, by number or

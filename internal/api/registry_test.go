@@ -36,6 +36,7 @@ const (
 )
 
 type regEnv struct {
+	db     *meta.DB
 	t      *testing.T
 	srv    *Server
 	st     *store.Store
@@ -71,7 +72,7 @@ func newRegEnv(t *testing.T, opts ...func(*registry.Config)) *regEnv {
 		regLeadTok: auth.NewUser("lead", []auth.Grant{lead}),
 	}
 	accts := accounts.New(keeper, nil)
-	e := &regEnv{t: t, st: store.New("demo", "lab")}
+	e := &regEnv{t: t, st: store.New("demo", "lab"), db: db}
 	rcfg := registry.Config{Store: blobs, DB: db, Log: log, SourcesKey: registry.SourcesKey(regSecret)}
 	for _, o := range opts {
 		o(&rcfg)
@@ -601,5 +602,39 @@ func TestRegistrySources(t *testing.T) {
 	}
 	if code, _ := e.call("DELETE", "/api/v1/registry/sources/"+src.ID, bossTok, ""); code != 204 {
 		t.Errorf("delete: %d", code)
+	}
+}
+
+// Lists that could not be read are not lists of nothing: retention would
+// delete what runs.
+func TestRegistryRunningUnread(t *testing.T) {
+	e := newRegEnv(t)
+	running := func(snap *protocol.Snapshot) registry.ClusterImages {
+		t.Helper()
+		if err := e.st.PutSnapshot("demo", snap, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		_, b := e.call("GET", "/api/v1/registry/running", regSecret, "")
+		var out struct {
+			Clusters []registry.ClusterImages
+		}
+		if err := json.Unmarshal(b, &out); err != nil || len(out.Clusters) == 0 {
+			t.Fatalf("%v: %s", err, b)
+		}
+		return out.Clusters[0]
+	}
+	api := []protocol.Workload{{Name: "api", Images: []string{"registry.example.org/team-a/api:2.0"}, InitImages: []string{"registry.example.org/team-a/migrate:2.0"}}}
+	nightly := []protocol.CronJob{{Name: "report", Images: []string{"registry.example.org/team-a/report:1"}, InitImages: []string{"registry.example.org/team-a/wait:1"}}}
+	for _, what := range []string{"pods", "deployments", "statefulsets", "daemonsets", "jobs", "cronjobs", protocol.PartPanicked} {
+		got := running(&protocol.Snapshot{Workloads: api, Errors: []string{what + ": context deadline exceeded"}})
+		if got.Known || strings.Join(got.Refs, ",") != "team-a/api:2.0,team-a/migrate:2.0" {
+			t.Errorf("without the %s: %+v", what, got)
+		}
+	}
+	// A Job that is suspended has no pod that would name its image.
+	held := []protocol.Job{{Name: "import", Images: []string{"registry.example.org/team-a/import:1"}}}
+	got := running(&protocol.Snapshot{Workloads: api, CronJobs: nightly, Jobs: held, Errors: []string{"pod metrics: not now"}})
+	if !got.Known || strings.Join(got.Refs, ",") != "team-a/api:2.0,team-a/import:1,team-a/migrate:2.0,team-a/report:1,team-a/wait:1" {
+		t.Errorf("with all it runs: %+v", got)
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -209,12 +210,63 @@ type esBucket struct {
 	KeyAsString string          `json:"key_as_string"`
 	DocCount    float64         `json:"doc_count"`
 	M           *struct {
-		Value  *float64            `json:"value"`
-		Values map[string]*float64 `json:"values"`
+		Value  esNumber            `json:"value"`
+		Values map[string]esNumber `json:"values"`
 	} `json:"m"`
 	T *struct {
 		Buckets []esBucket `json:"buckets"`
 	} `json:"t"`
+}
+
+// esNumber is a statistic, if there is one: of no documents it is null, or
+// "NaN" before 7.0.
+type esNumber struct {
+	v  float64
+	ok bool
+}
+
+func (n *esNumber) UnmarshalJSON(b []byte) error {
+	v, err := strconv.ParseFloat(strings.Trim(string(b), `"`), 64)
+	*n = esNumber{v, err == nil && !math.IsNaN(v)}
+	return nil
+}
+
+// shards tells whether all of an index answered: a search or a count that
+// some of its shards failed is answered all the same, with what the others
+// have.
+type shards struct {
+	Shards struct {
+		Total    int `json:"total"`
+		Failed   int `json:"failed"`
+		Failures []struct {
+			Reason struct {
+				Reason string `json:"reason"`
+			} `json:"reason"`
+		} `json:"failures"`
+	} `json:"_shards"`
+	TimedOut bool `json:"timed_out"`
+}
+
+// missing says what an answer lacks, if anything.
+func (s shards) missing() string {
+	switch {
+	case s.Shards.Failed > 0:
+		why := ""
+		if f := s.Shards.Failures; len(f) > 0 && f[0].Reason.Reason != "" {
+			why = ": " + f[0].Reason.Reason
+		}
+		return fmt.Sprintf("%d of %d shards did not answer%s", s.Shards.Failed, s.Shards.Total, why)
+	case s.TimedOut:
+		return "the search ran out of time"
+	}
+	return ""
+}
+
+func (s shards) warnings() []string {
+	if m := s.missing(); m != "" {
+		return []string{"only a part of the documents is counted: " + m}
+	}
+	return nil
 }
 
 // ESSeries makes the series of a query.
@@ -242,6 +294,7 @@ func (c *Client) ESSeries(ctx context.Context, src settings.DataSource, q ESQuer
 		return nil, err
 	}
 	var r struct {
+		shards
 		Aggregations struct {
 			T *struct {
 				Buckets []esBucket `json:"buckets"`
@@ -254,7 +307,7 @@ func (c *Client) ESSeries(ctx context.Context, src settings.DataSource, q ESQuer
 	if err := json.Unmarshal(body, &r); err != nil {
 		return nil, fmt.Errorf("the source does not answer as Elasticsearch does: %w", err)
 	}
-	res := &query.Result{Start: q.Start, End: q.Start + (n-1)*q.Step, Step: q.Step, Series: []query.Series{}}
+	res := &query.Result{Start: q.Start, End: q.Start + (n-1)*q.Step, Step: q.Step, Series: []query.Series{}, Warnings: r.warnings()}
 	add := func(labels map[string]string, buckets []esBucket) {
 		s := query.Series{Labels: labels, Values: query.Values{V: make([]float64, n), OK: make([]bool, n)}}
 		for _, b := range buckets {
@@ -293,12 +346,12 @@ func (b esBucket) value(metric string) (float64, bool) {
 	if b.M == nil {
 		return 0, false
 	}
-	if b.M.Value != nil {
-		return *b.M.Value, true
+	if b.M.Value.ok {
+		return b.M.Value.v, true
 	}
 	for _, v := range b.M.Values {
-		if v != nil {
-			return *v, true
+		if v.ok {
+			return v.v, true
 		}
 	}
 	return 0, false
@@ -318,7 +371,7 @@ func (b esBucket) keyText() string {
 
 // ESCount tells how many documents match a query between two times, in
 // Unix milliseconds: exactly, where a search stops counting at ten
-// thousand.
+// thousand. With an error it may still tell how many there are at least.
 func (c *Client) ESCount(ctx context.Context, src settings.DataSource, index, text string, start, end int64, scope Scope) (int64, error) {
 	if index == "" {
 		index = src.Index
@@ -338,10 +391,16 @@ func (c *Client) ESCount(ctx context.Context, src settings.DataSource, index, te
 		return 0, err
 	}
 	var r struct {
+		shards
 		Count *int64 `json:"count"`
 	}
 	if err := json.Unmarshal(body, &r); err != nil || r.Count == nil {
 		return 0, errors.New("the source does not answer as Elasticsearch does")
+	}
+	// Fewer than there are must not end a log rule's alert; what there is
+	// may be enough to raise one.
+	if m := r.missing(); m != "" {
+		return *r.Count, errors.New("the documents could not all be counted: " + m)
 	}
 	return *r.Count, nil
 }
@@ -379,6 +438,7 @@ func (c *Client) ESLogs(ctx context.Context, src settings.DataSource, q ESLogsQu
 		return nil, err
 	}
 	var r struct {
+		shards
 		Hits struct {
 			Total json.RawMessage `json:"total"`
 			Hits  []struct {
@@ -415,6 +475,11 @@ func (c *Client) ESLogs(ctx context.Context, src settings.DataSource, q ESLogsQu
 		if len(h.Sort) > 0 {
 			if num, ok := h.Sort[0].(json.Number); ok {
 				line.T, _ = num.Int64()
+				// A date_nanos field sorts by nanoseconds: read as
+				// milliseconds, any of them is thousands of years ahead.
+				if line.T > 1e14 {
+					line.T /= 1e6
+				}
 			}
 		}
 		var doc map[string]any
@@ -428,7 +493,7 @@ func (c *Client) ESLogs(ctx context.Context, src settings.DataSource, q ESLogsQu
 		}
 		out.Lines = append(out.Lines, line)
 	}
-	res := &query.Result{Start: q.Start, End: q.Start + (n-1)*q.Step, Step: q.Step, Series: []query.Series{}}
+	res := &query.Result{Start: q.Start, End: q.Start + (n-1)*q.Step, Step: q.Step, Series: []query.Series{}, Warnings: r.warnings()}
 	s := query.Series{Labels: map[string]string{tsdb.MetricName: "count"}, Values: query.Values{V: make([]float64, n), OK: make([]bool, n)}}
 	for _, b := range r.Aggregations.T.Buckets {
 		key, err := strconv.ParseInt(string(b.Key), 10, 64)

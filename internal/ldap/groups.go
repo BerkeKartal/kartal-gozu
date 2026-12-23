@@ -2,6 +2,7 @@ package ldap
 
 import (
 	"context"
+	"encoding/hex"
 	"fmt"
 	"strings"
 
@@ -80,11 +81,29 @@ func normalizeDN(dn string) string {
 }
 
 // firstValue is the value of a DN's first part: "Team-A" in
-// "CN=Team-A,OU=Groups,DC=example,DC=org".
+// "CN=Team-A,OU=Groups,DC=example,DC=org", and "Team, A" in
+// "CN=Team\, A,OU=Groups,DC=example,DC=org".
 func firstValue(dn string) string {
-	first, _, _ := strings.Cut(dn, ",")
-	_, v, _ := strings.Cut(first, "=")
-	return strings.TrimSpace(v)
+	_, v, _ := strings.Cut(dn, "=")
+	v = strings.TrimLeft(v, " ")
+	var out []byte
+	kept := 0 // up to here, a space was written with a backslash
+	for i := 0; i < len(v) && v[i] != ','; i++ {
+		if v[i] != '\\' || i+1 == len(v) {
+			out = append(out, v[i])
+			continue
+		}
+		// A character as it is, or a byte as two hex digits (RFC 4514).
+		i++
+		if b, err := hex.DecodeString(v[i:min(i+2, len(v))]); err == nil && len(b) == 1 {
+			out = append(out, b[0])
+			i++
+		} else {
+			out = append(out, v[i])
+		}
+		kept = len(out)
+	}
+	return string(out[:kept]) + strings.TrimRight(string(out[kept:]), " ")
 }
 
 // ErrNoAccess is someone the directory knows but no rule lets in.

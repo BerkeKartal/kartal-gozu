@@ -60,6 +60,11 @@ func TestUploadAndDownload(t *testing.T) {
 	if p, _ := os.ReadFile(filepath.Join(j.Volume, PasswdFile)); !strings.HasPrefix(string(p), "postgres:x:65532:65532:") {
 		t.Errorf("passwd: %q", p)
 	}
+	// The latest is the latest whatever order the store lists them in.
+	f.Do(func(f *s3test.Fake) { f.Unsorted = true })
+	if r, err := j.Download(); err != nil || r.Key != "production/shop/20261231T030007Z.dump" {
+		t.Errorf("listed in another order: brought back %+v %v", r, err)
+	}
 }
 
 // Only the backups of this database that are old enough go: not what

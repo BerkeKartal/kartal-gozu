@@ -3,7 +3,9 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -61,11 +63,45 @@ func (s *Server) signOut(name string) {
 	}
 }
 
+// signOutChanged ends a user's sessions when a change to their account
+// changed what they may do: not for a new full name.
+func (s *Server) signOutChanged(before, after accounts.Entry) {
+	if !sameSet(before.Grants, after.Grants) || !sameSet(before.Groups, after.Groups) || before.Disabled != after.Disabled {
+		s.signOut(after.Name)
+	}
+}
+
 // signOutGroups ends the sessions of everyone the groups reach.
 func (s *Server) signOutGroups(groups ...accounts.GroupEntry) {
 	if s.sessions != nil {
 		s.sessions.EndWhere(accounts.Reaches(groups...))
 	}
+}
+
+// signOutGroupChanged ends the sessions a change to a group reaches: with
+// the grants it had, only of those it has come to reach or no longer does.
+func (s *Server) signOutGroupChanged(before, after accounts.GroupEntry) {
+	if !sameSet(before.Grants, after.Grants) {
+		s.signOutGroups(before, after)
+		return
+	}
+	if s.sessions != nil && len(after.Grants) > 0 {
+		was, is := accounts.Reaches(before), accounts.Reaches(after)
+		s.sessions.EndWhere(func(u auth.User) bool { return was(u) != is(u) })
+	}
+}
+
+// sameSet tells whether two lists hold the same, in whatever order.
+func sameSet(a, b []string) bool {
+	in := func(xs, of []string) bool {
+		for _, x := range xs {
+			if !slices.Contains(of, x) {
+				return false
+			}
+		}
+		return true
+	}
+	return in(a, b) && in(b, a)
 }
 
 // userBody is a user to add or a change to one. Fields left out stay as
@@ -167,12 +203,19 @@ func (s *Server) userUpdate(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
+	// As they were at the latest now: a change made meanwhile ends their
+	// sessions itself.
+	before, _ := m.Find(name)
 	e, err := m.Update(ctx, name, b.input(), userOf(r).Name)
 	s.note(r, "change-user", "user/"+name, b.detail(), err)
 	if accountError(w, err) {
 		return
 	}
-	s.signOut(e.Name)
+	if b.Password != "" {
+		s.signOut(e.Name)
+	} else {
+		s.signOutChanged(before, e)
+	}
 	writeJSON(w, http.StatusOK, e)
 }
 
@@ -260,7 +303,7 @@ func (s *Server) groupUpdate(w http.ResponseWriter, r *http.Request) {
 	if accountError(w, err) {
 		return
 	}
-	s.signOutGroups(before, after)
+	s.signOutGroupChanged(before, after)
 	writeJSON(w, http.StatusOK, after)
 }
 
@@ -329,13 +372,26 @@ func (s *Server) ownPassword(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "your password is not kept here; change it where it is (KARTAL_USERS or the directory)")
 		return
 	}
+	// Wrong passwords count here as they do at the sign-in: whoever got
+	// hold of a session could try any number of them otherwise.
+	name := accountKey(u.Name)
+	end, wait := s.throttle.begin(r.Context(), name, s.now)
+	if wait > 0 {
+		writeError(w, http.StatusTooManyRequests, fmt.Sprintf("too many wrong passwords; try again in %d minutes", int(wait.Minutes())+1))
+		return
+	}
+	defer end()
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
 	err := m.ChangeOwn(ctx, u.Name, b.Current, b.Password)
 	s.note(r, "change-own-password", "user/"+u.Name, "", err)
+	if errors.Is(err, accounts.ErrWrongPassword) {
+		s.throttle.failed(name, s.now())
+	}
 	if accountError(w, err) {
 		return
 	}
+	s.throttle.succeeded(name)
 	// Whoever else holds a session of theirs is out; this one stays.
 	if s.sessions != nil {
 		s.sessions.EndOthers(u.Name, bearerToken(r))

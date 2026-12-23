@@ -77,15 +77,18 @@ func Parse(text string) (Schedule, error) {
 // field reads one field into a set of bits, and tells whether it was *.
 func field(text string, lo, hi int, names map[string]int) (uint64, bool, error) {
 	var bits uint64
-	all := text == "*"
+	all := text == "*" || text == "*/1"
 	for _, part := range strings.Split(text, ",") {
-		step := 1
+		step, stepped := 1, false
 		if i := strings.IndexByte(part, '/'); i >= 0 {
+			stepped = true
 			n, err := strconv.Atoi(part[i+1:])
 			if err != nil || n < 1 {
 				return 0, false, fmt.Errorf("%q is not a step", part[i+1:])
 			}
-			step, part = n, part[:i]
+			// Longer than the field is as good as no step, and cannot
+			// overflow below.
+			step, part = min(n, hi+1), part[:i]
 		}
 		from, to := lo, hi
 		switch {
@@ -107,9 +110,14 @@ func field(text string, lo, hi int, names map[string]int) (uint64, bool, error) 
 			if err != nil {
 				return 0, false, err
 			}
+			// 5/10 is from 5 on, 0/1 every one. A week ends on its sixth
+			// day: 7 is another name of the first.
 			from, to = v, v
-			if step > 1 {
-				to = hi
+			if stepped {
+				to = max(v, hi)
+				if hi == 7 {
+					to = max(v, 6)
+				}
 			}
 		}
 		for v := from; v <= to; v += step {
@@ -140,11 +148,11 @@ func (s Schedule) Next(t time.Time, loc *time.Location) time.Time {
 	end := t.AddDate(5, 0, 0)
 	for t.Before(end) {
 		if s.month&(1<<uint(t.Month())) == 0 {
-			t = time.Date(t.Year(), t.Month()+1, 1, 0, 0, 0, 0, loc)
+			t = begin(t, time.Date(t.Year(), t.Month()+1, 1, 0, 0, 0, 0, loc))
 			continue
 		}
 		if !s.day(t) {
-			t = time.Date(t.Year(), t.Month(), t.Day()+1, 0, 0, 0, 0, loc)
+			t = begin(t, time.Date(t.Year(), t.Month(), t.Day()+1, 0, 0, 0, 0, loc))
 			continue
 		}
 		if s.hour&(1<<uint(t.Hour())) == 0 {
@@ -163,6 +171,16 @@ func (s Schedule) Next(t time.Time, loc *time.Location) time.Time {
 		return t
 	}
 	return time.Time{}
+}
+
+// begin is the beginning of a day after t's, meant to be at midnight. Where
+// the clocks change just then, there is no midnight, and time.Date may give
+// eleven the evening before: the day begins an hour on.
+func begin(t, midnight time.Time) time.Time {
+	for midnight.Hour() > 12 || !midnight.After(t) {
+		midnight = midnight.Add(time.Hour)
+	}
+	return midnight
 }
 
 func (s Schedule) day(t time.Time) bool {

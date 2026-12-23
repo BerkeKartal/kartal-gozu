@@ -98,14 +98,19 @@ func (s *Store) Record(cluster string, snap *protocol.Snapshot, at time.Time) {
 		sr.put(minute, u.CPUMilli, u.MemoryBytes)
 	}
 	var total protocol.Resources
+	known := false
 	for _, n := range snap.Nodes {
 		put(Key("node", "", n.Name), n.Usage)
 		if n.Usage != nil {
+			known = true
 			total.CPUMilli += n.Usage.CPUMilli
 			total.MemoryBytes += n.Usage.MemoryBytes
 		}
 	}
-	put(Key("cluster", "", ""), &total)
+	// Nodes that could not be read used something, not nothing.
+	if known {
+		put(Key("cluster", "", ""), &total)
+	}
 	for _, p := range snap.Pods {
 		put(Key("pod", p.Namespace, p.Name), p.Usage)
 	}

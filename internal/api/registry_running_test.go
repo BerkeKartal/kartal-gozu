@@ -76,7 +76,8 @@ func TestRunningVulnerableImages(t *testing.T) {
 		t.Fatalf("scan: %d %s", code, b)
 	}
 	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(20 * time.Millisecond) {
-		if _, b := e.call("GET", "/api/v1/registry/vulnerabilities?repo=team-a/web&ref=1.0", regViewTok, ""); strings.Contains(string(b), "CVE-2026-1000") {
+		// Its report is kept before what it comes to.
+		if _, b := e.call("GET", "/api/v1/registry/vulnerabilities?repo=team-a/web&ref=1.0", regViewTok, ""); strings.Contains(string(b), "CVE-2026-1000") && strings.Contains(string(b), `"status":"done"`) {
 			break
 		}
 		if time.Now().After(deadline) {
@@ -121,17 +122,56 @@ func TestRunningVulnerableImages(t *testing.T) {
 	}
 
 	// A critical vulnerability that runs is an alert, for the project's
-	// people and the registry's admins.
-	var vuln alert.Alert
-	for _, a := range e.srv.registryAlerts(ctx) {
-		if a.Kind == alert.RegistryVulnerableRunning {
-			vuln = a
+	// people and the registry's admins; also while another cluster's pods
+	// cannot be listed.
+	put := func(cluster string, snap *protocol.Snapshot) {
+		t.Helper()
+		if err := e.st.PutSnapshot(cluster, snap, time.Now()); err != nil {
+			t.Fatal(err)
 		}
 	}
+	running := func() (vuln alert.Alert) {
+		for _, a := range e.srv.registryAlerts(ctx) {
+			if a.Kind == alert.RegistryVulnerableRunning {
+				vuln = a
+			}
+		}
+		return vuln
+	}
+	unlisted := &protocol.Snapshot{Errors: []string{"pods: context deadline exceeded"}}
+	put("lab", unlisted)
+	vuln := running()
 	if vuln.Object != "team-a/web@"+d[7:19] || vuln.Severity != "warning" || !strings.Contains(vuln.Detail, "1 critical") ||
 		!strings.Contains(vuln.Detail, "demo/shop Deployment/web") {
 		t.Fatalf("the alert: %+v", vuln)
 	}
+	// It stays while the pods that ran it cannot be listed, and ends once
+	// they can and none does, though the other cluster still says nothing.
+	was, _ := e.st.Cluster("demo")
+	put("demo", unlisted)
+	if a := running(); a != vuln {
+		t.Errorf("without the pods: %+v", a)
+	}
+	put("demo", &protocol.Snapshot{})
+	if a := running(); a.Object != "" {
+		t.Errorf("none runs it: %+v", a)
+	}
+	put("demo", was.Snapshot)
+	if a := running(); a != vuln {
+		t.Errorf("it runs again: %+v", a)
+	}
+	// Of an agent that sees some namespaces, one that cannot be listed keeps
+	// what ran there, and nothing else.
+	put("demo", &protocol.Snapshot{Errors: []string{"pods in shop: forbidden"}})
+	if a := running(); a != vuln {
+		t.Errorf("without the pods of its namespace: %+v", a)
+	}
+	put("demo", &protocol.Snapshot{Errors: []string{"pods in ops: forbidden"}})
+	if a := running(); a.Object != "" {
+		t.Errorf("without another namespace's pods: %+v", a)
+	}
+	put("demo", was.Snapshot)
+	running()
 	lead, _ := auth.ParseGrant("viewer@registry:team-a")
 	ops, _ := auth.ParseGrant("admin@*/*")
 	if !alertVisible(auth.NewUser("lead", []auth.Grant{lead}), vuln) || alertVisible(auth.NewUser("ops", []auth.Grant{ops}), vuln) {
@@ -195,6 +235,38 @@ func TestLookupImage(t *testing.T) {
 	}
 }
 
+// An image that runs in a cluster whose pods cannot be listed for hours is
+// kept with it once, however often it is looked at.
+func TestRunningAlertsKeepTheirClusters(t *testing.T) {
+	var l lastAlerts
+	web := func(clusters ...string) []runningAlert {
+		var places []place
+		for _, c := range clusters {
+			places = append(places, place{c, "shop"})
+		}
+		return []runningAlert{{alert.Alert{Kind: alert.RegistryVulnerableRunning, Object: "team-a/web@1"}, places}}
+	}
+	listed := func(place) bool { return false }
+	l.running(web("demo", "lab"), listed, nil)
+	unlisted := func(p place) bool { return p.cluster == "lab" }
+	for range 5 {
+		// Some of lab's namespaces answer, and not others.
+		if got := l.running(web("demo", "lab"), unlisted, nil); len(got) != 1 || len(l.runs[0].places) != 2 {
+			t.Fatalf("%+v of %v", got, l.runs)
+		}
+	}
+	l.running(web("demo"), unlisted, nil)
+	if got := l.running(nil, unlisted, nil); len(got) != 1 {
+		t.Errorf("it may run in lab still: %+v", got)
+	}
+	if got := l.running(nil, listed, context.DeadlineExceeded); len(got) != 1 {
+		t.Errorf("a registry that does not answer: %+v", got)
+	}
+	if got := l.running(nil, listed, nil); len(got) != 0 {
+		t.Errorf("it runs nowhere: %+v", got)
+	}
+}
+
 // A look at the registry that fails keeps the alerts it last found.
 func TestRegistryAlertsSurviveAFailedLook(t *testing.T) {
 	var l lastAlerts
@@ -210,5 +282,23 @@ func TestRegistryAlertsSurviveAFailedLook(t *testing.T) {
 	}
 	if got := l.of("quota", nil, nil); len(got) != 0 {
 		t.Errorf("all well again: %+v", got)
+	}
+}
+
+// Pods of one namespace that cannot be listed do not keep the others'
+// metrics from being read.
+func TestPodsThatCouldNotBeListed(t *testing.T) {
+	e := newRegEnv(t)
+	put := func(errs ...string) {
+		t.Helper()
+		if err := e.st.PutSnapshot("demo", &protocol.Snapshot{Pods: []protocol.Pod{{Name: "web-1", Namespace: "shop", Phase: "Running"}}, Errors: errs}, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, why := range []string{"pods in ops: pods is forbidden", "pods: pods is forbidden"} {
+		put(why)
+		if pods, ok := e.srv.snapshotPods("demo"); !ok || len(pods) != 1 {
+			t.Errorf("%s: %v %v", why, pods, ok)
+		}
 	}
 }

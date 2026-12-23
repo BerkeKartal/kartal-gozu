@@ -1,7 +1,10 @@
 package registry
 
 import (
+	"bufio"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/url"
@@ -182,5 +185,77 @@ func TestAccessLogKeepsItsDays(t *testing.T) {
 	}
 	if len(m.mem) > 2*accessMemory {
 		t.Errorf("kept in memory: %d", len(m.mem))
+	}
+}
+
+// full is a disk with no room.
+type full struct{}
+
+func (full) Write([]byte) (int, error) { return 0, errors.New("no space left on device") }
+
+// Once there is room again the day's log goes on, and half a line that the
+// full disk took spoils no other.
+func TestAccessLogAfterAFullDisk(t *testing.T) {
+	dir := t.TempDir()
+	l := newAccessLog(dir, 0, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	defer l.Close()
+	now := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
+	pull := func(repo string) {
+		now = now.Add(time.Second)
+		l.add(Access{Time: now, Action: AccessPull, Project: "shop", Repo: repo})
+	}
+	pull("shop/before")
+	l.flush()
+	l.mu.Lock()
+	l.f.WriteString(`{"time":"2026-12-22T10:0`)
+	l.w = bufio.NewWriterSize(full{}, 16)
+	l.mu.Unlock()
+	pull("shop/lost")
+	pull("shop/lost-too")
+	l.mu.Lock()
+	l.failed = l.failed.Add(-accessRetry)
+	l.mu.Unlock()
+	pull("shop/after")
+	var got []string
+	for _, a := range l.query(AccessQuery{}, now.Add(time.Minute)).Entries {
+		got = append(got, a.Repo)
+	}
+	if strings.Join(got, ",") != "shop/after,shop/before" {
+		t.Errorf("after the disk was full: %v", got)
+	}
+}
+
+// A day larger than what is read at once gives every line, whole, the
+// newest first.
+func TestAccessLogOfABusyDay(t *testing.T) {
+	dir := t.TempDir()
+	l := newAccessLog(dir, 0, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	defer l.Close()
+	start := time.Date(2026, 12, 22, 0, 0, 0, 0, time.UTC)
+	const n = 6000
+	for i := range n {
+		l.add(Access{Time: start.Add(time.Duration(i) * time.Second), Action: AccessPull, Project: "shop",
+			Repo: fmt.Sprintf("shop/web-%d", i), Agent: strings.Repeat("x", i%190)})
+	}
+	until, at := start.Add(24*time.Hour), n-1
+	for {
+		page := l.query(AccessQuery{Until: until, Limit: 1000}, until)
+		for _, a := range page.Entries {
+			if a.Repo != fmt.Sprintf("shop/web-%d", at) {
+				t.Fatalf("%s where %d is due", a.Repo, at)
+			}
+			at--
+			until = a.Time
+		}
+		if !page.More {
+			break
+		}
+	}
+	if at != -1 {
+		t.Errorf("%d lines are missing", at+1)
+	}
+	lines := 0
+	if err := linesBack(filepath.Join(dir, "2026-12-22.jsonl"), func([]byte) bool { lines++; return lines < 3 }); err != nil || lines != 3 {
+		t.Errorf("stopping after three: %d %v", lines, err)
 	}
 }

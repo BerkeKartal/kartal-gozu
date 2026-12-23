@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -719,15 +720,20 @@ func TestSecurityAlerts(t *testing.T) {
 	m := NewManager(0, nil, rec)
 	now := time.Now()
 	web := Alert{Severity: warning, Namespace: "shop", Object: "Deployment/web", Detail: "Privileged container (app)"}
-	m.ObserveSecurity("prod", []Alert{web}, now)
+	m.ObserveSecurity("prod", []Alert{web}, nil, now)
 	m.Observe("prod", &protocol.Snapshot{}, now.Add(15*time.Second))
 	m.ObserveRollouts("prod", nil, now.Add(16*time.Second))
 	if n := m.ActiveCount("prod", func(a Alert) bool { return a.Kind == SecurityFinding }); n != 1 {
 		t.Fatalf("after a snapshot: %d security alerts, want 1", n)
 	}
 	// The next scan finds the same: nothing new to say.
-	m.ObserveSecurity("prod", []Alert{web}, now.Add(time.Hour))
-	m.ObserveSecurity("prod", nil, now.Add(2*time.Hour))
+	m.ObserveSecurity("prod", []Alert{web}, nil, now.Add(time.Hour))
+	// One that could not look at everything ends nothing it did not look at.
+	m.ObserveSecurity("prod", nil, func(a *Alert) bool { return a.Object == "Deployment/api" }, now.Add(90*time.Minute))
+	if n := m.ActiveCount("prod", func(a Alert) bool { return a.Kind == SecurityFinding }); n != 1 {
+		t.Fatalf("after a scan that did not look there: %d security alerts, want 1", n)
+	}
+	m.ObserveSecurity("prod", nil, nil, now.Add(2*time.Hour))
 	sent := rec.wait(t, 2)
 	if len(sent) != 2 || len(sent[0].Firing) != 1 || sent[0].Firing[0].Kind != SecurityFinding || sent[0].Firing[0].Cluster != "prod" ||
 		len(sent[1].Resolved) != 1 || sent[1].Resolved[0].Object != "Deployment/web" {
@@ -776,5 +782,161 @@ func TestEveryKindHasATitle(t *testing.T) {
 	}
 	if len(titles) != len(kinds) {
 		t.Errorf("%d titles for %d kinds: a kind is missing from this test", len(titles), len(kinds))
+	}
+}
+
+// A list that could not be read says nothing of what was in it: its alerts
+// stay, and nobody is told that they are over.
+func TestWhatASnapshotDoesNotSay(t *testing.T) {
+	full := func() *protocol.Snapshot {
+		s := broken()
+		disk := func(used int64) *protocol.Disk { return &protocol.Disk{UsedBytes: used, CapacityBytes: 100} }
+		s.Nodes[1].Disk, s.Nodes[1].ImageDisk = disk(85), disk(96)
+		s.Workloads = append(s.Workloads, protocol.Workload{Kind: "StatefulSet", Namespace: "a", Name: "db", Desired: 1})
+		s.Jobs = []protocol.Job{{Namespace: "a", Name: "seed", Failed: 3, Condition: "Failed"}}
+		s.VolumeClaims = []protocol.VolumeClaim{{Namespace: "a", Name: "waits", Phase: "Pending"},
+			{Namespace: "a", Name: "data", Phase: "Bound", UsedBytes: 90, CapacityBytes: 100}}
+		s.Certificates = []protocol.Certificate{{Namespace: "a", Secret: "tls", NotAfter: time.Date(2026, 9, 1, 0, 0, 0, 0, time.UTC)}}
+		return s
+	}
+	now := time.Date(2026, 9, 30, 10, 0, 0, 0, time.UTC)
+	names := func(m *Manager) string {
+		var out []string
+		for _, a := range m.State().Active {
+			out = append(out, a.Kind+" "+a.Object)
+		}
+		slices.Sort(out)
+		return strings.Join(out, ", ")
+	}
+	start := func() *Manager {
+		m := NewManager(time.Hour, nil)
+		m.Observe("prod", full(), now)
+		return m
+	}
+	all := names(start())
+	if n := strings.Count(all, ", ") + 1; n != 10 {
+		t.Fatalf("%d problems to begin with: %s", n, all)
+	}
+	for what, change := range map[string]func(s *protocol.Snapshot){
+		"nodes": func(s *protocol.Snapshot) {
+			s.Nodes = nil
+			s.VolumeClaims[1].UsedBytes, s.VolumeClaims[1].CapacityBytes = 0, 0 // no kubelet to ask
+		},
+		"pods":                   func(s *protocol.Snapshot) { s.Pods = nil },
+		"deployments":            func(s *protocol.Snapshot) { s.Workloads = s.Workloads[1:] },
+		"statefulsets":           func(s *protocol.Snapshot) { s.Workloads = s.Workloads[:1] },
+		"jobs":                   func(s *protocol.Snapshot) { s.Jobs = nil },
+		"persistentvolumeclaims": func(s *protocol.Snapshot) { s.VolumeClaims = nil },
+		"certificates":           func(s *protocol.Snapshot) { s.Certificates = nil },
+		"volume stats": func(s *protocol.Snapshot) {
+			s.Nodes[1].Disk, s.Nodes[1].ImageDisk = nil, nil
+			s.VolumeClaims[1].UsedBytes, s.VolumeClaims[1].CapacityBytes = 0, 0
+		},
+		protocol.PartPanicked: func(s *protocol.Snapshot) { *s = protocol.Snapshot{Errors: s.Errors} },
+	} {
+		m, s := start(), full()
+		s.Errors = []string{what + ": the server was unable to return a response in the time allotted"}
+		change(s)
+		m.Observe("prod", s, now.Add(time.Minute))
+		if got := names(m); got != all {
+			t.Errorf("without the %s: %s\nnot: %s", what, got, all)
+		}
+		// Read again, what is over is over.
+		s = &protocol.Snapshot{Nodes: []protocol.Node{{Name: "n1", Ready: true}, {Name: "n2", Ready: true}}}
+		m.Observe("prod", s, now.Add(2*time.Minute))
+		if got := names(m); got != "" {
+			t.Errorf("after the %s: still %s", what, got)
+		}
+	}
+	// A node that went away has its disk's alert with it until it is back.
+	m, s := start(), full()
+	s.Nodes[1].Ready, s.Nodes[1].Disk, s.Nodes[1].ImageDisk = false, nil, nil
+	m.Observe("prod", s, now.Add(time.Minute))
+	if got := names(m); !strings.Contains(got, "NodeDiskFilling n2,") || !strings.Contains(got, "NodeDiskFilling n2 (images)") {
+		t.Errorf("a full node that is not ready: %s", got)
+	}
+}
+
+// Of an agent that sees some namespaces, one that cannot be listed keeps
+// its own alerts, and no other's.
+func TestANamespaceThatCannotBeListed(t *testing.T) {
+	m := NewManager(time.Hour, nil)
+	now := time.Date(2026, 9, 30, 10, 0, 0, 0, time.UTC)
+	of := func(ns string) *protocol.Snapshot {
+		return &protocol.Snapshot{
+			Pods:         []protocol.Pod{{Namespace: ns, Name: "crash", Phase: "Running", Reason: "CrashLoopBackOff"}},
+			Workloads:    []protocol.Workload{{Kind: "Deployment", Namespace: ns, Name: "web", Desired: 2, Ready: 1}},
+			Jobs:         []protocol.Job{{Namespace: ns, Name: "seed", Failed: 3, Condition: "Failed"}},
+			VolumeClaims: []protocol.VolumeClaim{{Namespace: ns, Name: "waits", Phase: "Pending"}},
+		}
+	}
+	both, b := of("a"), of("b")
+	both.Pods, both.Workloads = append(both.Pods, b.Pods...), append(both.Workloads, b.Workloads...)
+	both.Jobs, both.VolumeClaims = append(both.Jobs, b.Jobs...), append(both.VolumeClaims, b.VolumeClaims...)
+	m.Observe("prod", both, now)
+	if n := len(m.State().Active); n != 8 {
+		t.Fatalf("%d problems to begin with", n)
+	}
+	m.Observe("prod", &protocol.Snapshot{Errors: []string{"pods in a: forbidden", "deployments in a: forbidden", "jobs in a: forbidden",
+		"persistentvolumeclaims in a: forbidden"}}, now.Add(time.Minute))
+	left := m.State().Active
+	for _, a := range left {
+		if a.Namespace != "a" {
+			t.Errorf("still an alert: %s %s/%s", a.Kind, a.Namespace, a.Object)
+		}
+	}
+	if len(left) != 4 {
+		t.Errorf("%d alerts are left", len(left))
+	}
+}
+
+// slow is a channel that takes a while, and whose first sends may fail.
+type slow struct {
+	flaky
+	takes time.Duration
+	done  int
+}
+
+func (s *slow) Send(ctx context.Context, n Notification) error {
+	time.Sleep(s.takes)
+	if err := s.flaky.Send(ctx, n); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.done++
+	return nil
+}
+
+// TestDrain ends a server with notifications on their way: they are sent
+// first, one that failed without its long wait, and a channel that does not
+// answer holds the end up no longer than it may.
+func TestDrain(t *testing.T) {
+	for _, c := range []struct {
+		name         string
+		takes        time.Duration
+		fails, sends int
+		most, within time.Duration
+		done         int
+	}{
+		{"two under way", 60 * time.Millisecond, 0, 2, 5 * time.Second, 3 * time.Second, 2},
+		{"one that failed", time.Millisecond, 1, 1, 5 * time.Second, 3 * time.Second, 1},
+		{"one that hangs", 2 * time.Second, 0, 1, 50 * time.Millisecond, time.Second, 0},
+		{"none", 0, 0, 0, 5 * time.Second, time.Second, 0},
+	} {
+		s := &slow{flaky: flaky{fails: c.fails}, takes: c.takes}
+		m := NewManager(0, nil, s)
+		m.Retry = []time.Duration{time.Hour}
+		for i := range c.sends {
+			m.Observe(fmt.Sprint("cluster-", i), broken(), time.Now())
+		}
+		start := time.Now()
+		m.Drain(c.most)
+		s.mu.Lock()
+		done := s.done
+		s.mu.Unlock()
+		if took := time.Since(start); done != c.done || took > c.within {
+			t.Errorf("%s: %d were sent, after %v", c.name, done, took)
+		}
 	}
 }

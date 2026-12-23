@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -275,5 +276,36 @@ func TestNexus(t *testing.T) {
 	}
 	if _, err := remote.Open(remote.Source{Kind: remote.KindNexus, URL: srv.URL}); err == nil {
 		t.Error("a Nexus source without its repository")
+	}
+}
+
+// A catalog lists a repository without a tag too, which is not found when
+// asked for its tags: the others are listed all the same. One asked for by
+// name that is not there is an error.
+func TestARepositoryWithoutTags(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v2/_catalog":
+			io.WriteString(w, `{"repositories":["shop/api","shop/emptied","shop/web"]}`)
+		case "/v2/shop/api/tags/list", "/v2/shop/web/tags/list":
+			io.WriteString(w, `{"tags":["1.0"]}`)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			io.WriteString(w, `{"errors":[{"code":"NAME_UNKNOWN","message":"repository name not known to registry"}]}`)
+		}
+	}))
+	defer srv.Close()
+	src := remote.Source{Kind: remote.KindRegistry, URL: srv.URL}
+	c, err := remote.Open(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	all := func(string) bool { return true }
+	imgs, err := remote.Images(context.Background(), src, c, "shop/**", all)
+	if err != nil || len(imgs) != 2 || imgs[0].Repo != "shop/api" || imgs[1].Repo != "shop/web" {
+		t.Errorf("the images: %+v, %v", imgs, err)
+	}
+	if _, err := remote.Images(context.Background(), src, c, "shop/emptied", all); !errors.Is(err, remote.ErrNotFound) {
+		t.Errorf("one asked for by name: %v", err)
 	}
 }

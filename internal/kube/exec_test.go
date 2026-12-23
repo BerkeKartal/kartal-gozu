@@ -136,3 +136,16 @@ func TestExecExitCodeAndLimit(t *testing.T) {
 		t.Errorf("got %+v", out)
 	}
 }
+
+// A stream closed before the command's status came is a failure, not a
+// command that went well: the connection was cut on the way.
+func TestExecWithoutAStatus(t *testing.T) {
+	url, _ := fakeExecServer(t, [][]byte{
+		frame(true, opBinary, "\x01"+"half of it"),
+		frame(true, opClose, ""),
+	})
+	out, err := New(url, "", false).Exec(context.Background(), "/api/v1/namespaces/a/pods/p/exec?command=x", 1024)
+	if err == nil || out.ExitCode == 0 || string(out.Stdout) != "half of it" {
+		t.Errorf("got %+v, %v", out, err)
+	}
+}

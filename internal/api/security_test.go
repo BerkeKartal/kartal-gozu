@@ -432,3 +432,45 @@ func TestSecurityWhatTellsNoConnection(t *testing.T) {
 		}
 	}
 }
+
+// A scan during which the API server did not answer for a part of the
+// cluster ends no alert of what it could not look at: what it had found is
+// there still.
+func TestAPartOfASecurityScan(t *testing.T) {
+	st, s, alerts := newSecurityServer()
+	st.PutSnapshot("demo", scanningAgent, time.Now())
+	scan := func(rep protocol.SecurityReport) {
+		t.Helper()
+		b, _ := json.Marshal(rep)
+		asked := answer(st, protocol.Result{OK: true, Output: string(b)}, nil)
+		if rec := do(s, "POST", securityPath+"/scan", adminTok, ""); rec.Code != 202 {
+			t.Fatalf("start: %d %s", rec.Code, rec.Body)
+		}
+		<-asked
+		if v := waitScan(t, s); v.Error != "" {
+			t.Fatal(v.Error)
+		}
+	}
+	web := protocol.SecurityFinding{Check: "privileged", Severity: secrets.Critical, Namespace: "shop", Object: "Deployment/web"}
+	conf := protocol.SecurityFinding{Check: "secret-in-configmap", Severity: secrets.High, Title: "Password", Namespace: "shop", Object: "ConfigMap/settings"}
+	both := []string{"warning shop ConfigMap/settings: Secret in a ConfigMap: Password", "warning shop Deployment/web: Privileged container"}
+	scan(protocol.SecurityReport{Findings: []protocol.SecurityFinding{web, conf}})
+	if got := securityAlertsOf(alerts); !slices.Equal(got, both) {
+		t.Fatalf("alerts: %q", got)
+	}
+	missed := []string{"ConfigMaps: the server is busy"}
+	scan(protocol.SecurityReport{Findings: []protocol.SecurityFinding{web}, Skipped: missed, Incomplete: true})
+	if got := securityAlertsOf(alerts); !slices.Equal(got, both) {
+		t.Errorf("after a scan that could not read the ConfigMaps: %q", got)
+	}
+	// What it did look at counts: the workload is no longer that weak.
+	web.Severity = secrets.Low
+	scan(protocol.SecurityReport{Findings: []protocol.SecurityFinding{web}, Skipped: missed, Incomplete: true})
+	if got := securityAlertsOf(alerts); !slices.Equal(got, both[:1]) {
+		t.Errorf("once the workload was put right: %q", got)
+	}
+	scan(protocol.SecurityReport{Findings: []protocol.SecurityFinding{}})
+	if got := securityAlertsOf(alerts); len(got) != 0 {
+		t.Errorf("after a scan that saw all: %q", got)
+	}
+}

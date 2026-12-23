@@ -3,8 +3,13 @@ package registry
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
+	"io"
+	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -300,5 +305,129 @@ func TestStoresDoNotShareTheirPlace(t *testing.T) {
 		if strings.HasPrefix(r, "GET ") {
 			t.Errorf("the check read %s", r)
 		}
+	}
+}
+
+// A store its projects use is pointed at another place only when their
+// blobs are there: a typing mistake would empty every project of it.
+func TestAStoreInUseKeepsItsBlobs(t *testing.T) {
+	e := newStoresEnv(t)
+	old, moved := t.TempDir(), t.TempDir()
+	put := func(dir string) answer {
+		return e.do("PUT", "/admin/v1/stores/archive", "admin-secret", []byte(`{"kind":"file","path":"`+dir+`"}`))
+	}
+	if a := e.do("POST", "/admin/v1/stores", "admin-secret", []byte(`{"name":"archive","kind":"file","path":"`+old+`"}`)); a.code != 201 {
+		t.Fatalf("add: %d %s", a.code, a.body)
+	}
+	// One nothing uses goes anywhere.
+	if a := put(moved); a.code != 200 {
+		t.Fatalf("an empty store moved: %d %s", a.code, a.body)
+	}
+	if a := put(old); a.code != 200 {
+		t.Fatalf("and back: %d %s", a.code, a.body)
+	}
+	if a := e.do("POST", "/admin/v1/projects", "admin-secret", []byte(`{"name":"arch","store":"archive"}`)); a.code != 201 {
+		t.Fatalf("a project: %d %s", a.code, a.body)
+	}
+	root := e.token("root", "repository:arch/web:pull,push")
+	e.pushImage("arch/web", "1.0", root, "amd64")
+	if a := put(moved); a.code != 400 || !strings.Contains(string(a.body), "not in the new place") {
+		t.Errorf("moved without its blobs: %d %s", a.code, a.body)
+	}
+	if a := e.do("GET", "/v2/arch/web/manifests/1.0", root, nil); a.code != 200 {
+		t.Errorf("a pull after the refusal: %d", a.code)
+	}
+	// Its quota may change where it is.
+	if a := e.do("PUT", "/admin/v1/stores/archive", "admin-secret", []byte(`{"kind":"file","path":"`+old+`","quota":1000000}`)); a.code != 200 {
+		t.Errorf("a quota: %d %s", a.code, a.body)
+	}
+	// With its blobs copied, it moves: but for one that was lost already,
+	// which nobody could copy.
+	from, _ := blobstore.NewFile(old)
+	to, _ := blobstore.NewFile(moved)
+	e.pushImage("arch/lost", "1.0", e.token("root", "repository:arch/lost:pull,push"), "arm64")
+	if err := from.Delete(fmt.Sprintf("sha256:%x", sha256.Sum256([]byte("layer of arch/lost arm64")))); err != nil {
+		t.Fatal(err)
+	}
+	for digest := range walked(t, from) {
+		f, _, err := from.Open(digest)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := io.ReadAll(f)
+		f.Close()
+		if err := to.Put(digest, b); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A place that has none of them, while the old one's disk is not there
+	// to tell what it had, is not taken for it either.
+	away := old + "-away"
+	if err := os.Rename(old, away); err != nil {
+		t.Fatal(err)
+	}
+	if a := put(t.TempDir()); a.code != 400 {
+		t.Errorf("moved to an empty place while the old one is away: %d %s", a.code, a.body)
+	}
+	if err := os.RemoveAll(old); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(away, old); err != nil {
+		t.Fatal(err)
+	}
+	if a := put(moved); a.code != 200 {
+		t.Errorf("moved with its blobs: %d %s", a.code, a.body)
+	}
+	if a := e.do("GET", "/v2/arch/web/manifests/1.0", root, nil); a.code != 200 {
+		t.Errorf("a pull after the move: %d", a.code)
+	}
+}
+
+// hung is a store that does not answer.
+type hung struct {
+	blobstore.Store
+	asked atomic.Int32
+	until chan struct{}
+}
+
+func (h *hung) Ping() error { h.asked.Add(1); <-h.until; return nil }
+
+// A store that hangs is asked once, not at every look: each one would hold
+// a thread until it answers.
+func TestAHungStoreIsAskedOnce(t *testing.T) {
+	e := newStoresEnv(t)
+	h := &hung{Store: e.reg.cfg.Store, until: make(chan struct{})}
+	e.reg.cfg.Store = h
+	first, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	e.reg.checkStores(first)
+	cancel()
+	for range 5 {
+		e.reg.checkStores(context.Background())
+	}
+	if n := h.asked.Load(); n != 1 {
+		t.Errorf("asked %d times", n)
+	}
+	if v := e.storeViews()["default"]; !strings.Contains(v.Problem, "has not answered") {
+		t.Errorf("the view: %+v", v)
+	}
+	// Once it answers, it is asked again, and is well.
+	close(h.until)
+	for deadline := time.Now().Add(5 * time.Second); e.storeViews()["default"].Problem != ""; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("still a problem")
+		}
+		e.reg.checkStores(context.Background())
+	}
+}
+
+// A description's length is counted in characters, as the message says:
+// ş is one.
+func TestDescriptionsInCharacters(t *testing.T) {
+	e := newStoresEnv(t)
+	if a := e.do("PUT", "/admin/v1/projects/shop", "admin-secret", []byte(`{"description":"`+strings.Repeat("ş", 500)+`"}`)); a.code != 200 {
+		t.Errorf("500 characters: %d %s", a.code, a.body)
+	}
+	if a := e.do("POST", "/admin/v1/projects", "admin-secret", []byte(`{"name":"uzun","description":"`+strings.Repeat("ğ", 501)+`"}`)); a.code != 400 {
+		t.Errorf("501 characters: %d %s", a.code, a.body)
 	}
 }

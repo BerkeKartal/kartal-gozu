@@ -65,11 +65,17 @@ type seen struct {
 type Tracker struct {
 	mu    sync.Mutex
 	last  map[string]map[string]*seen // cluster → Kind/namespace/name
+	never map[string]protocol.Unread  // the lists no snapshot of a cluster had yet
 	items []*Rollout                  // oldest first
 	next  int64
 }
 
-func New() *Tracker { return &Tracker{last: map[string]map[string]*seen{}} }
+func New() *Tracker {
+	return &Tracker{last: map[string]map[string]*seen{}, never: map[string]protocol.Unread{}}
+}
+
+// lists names the list each kind of workload comes in.
+var lists = map[string]string{"Deployment": "deployments", "StatefulSet": "statefulsets", "DaemonSet": "daemonsets"}
 
 func images(w protocol.Workload) string {
 	s := append([]string(nil), w.Images...)
@@ -79,16 +85,9 @@ func images(w protocol.Workload) string {
 
 // Observe takes a cluster's snapshot: new versions start rollouts, and the
 // rollouts under way move on. The first snapshot of a cluster is only the
-// baseline. Workloads whose list failed this time are left as they were.
+// baseline, and so is the first that has a list. Workloads whose list failed
+// this time are left as they were.
 func (t *Tracker) Observe(cluster string, snap *protocol.Snapshot, now time.Time) {
-	failed := map[string]bool{}
-	for _, e := range snap.Errors {
-		what, _, _ := strings.Cut(e, ":")
-		failed[what] = true
-	}
-	listed := map[string]bool{
-		"Deployment": !failed["deployments"], "StatefulSet": !failed["statefulsets"], "DaemonSet": !failed["daemonsets"],
-	}
 	problems := map[string][]string{}
 	for _, p := range snap.Pods {
 		if p.Owner != "" && p.Troubled() && p.Reason != "" {
@@ -102,8 +101,12 @@ func (t *Tracker) Observe(cluster string, snap *protocol.Snapshot, now time.Time
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	prev, first := t.last[cluster], t.last[cluster] == nil
+	never := t.never[cluster]
 	if first {
 		prev = map[string]*seen{}
+		t.never[cluster] = snap.Errors
+	} else {
+		t.never[cluster] = protocol.Unread(snap.Errors).Still(never)
 	}
 	next := map[string]*seen{}
 	for _, w := range snap.Workloads {
@@ -114,7 +117,7 @@ func (t *Tracker) Observe(cluster string, snap *protocol.Snapshot, now time.Time
 			cur.active = p.active
 		}
 		next[key] = cur
-		if first {
+		if first || p == nil && never.In(w.Namespace, lists[w.Kind]) {
 			continue
 		}
 		cause := ""
@@ -160,8 +163,9 @@ func (t *Tracker) Observe(cluster string, snap *protocol.Snapshot, now time.Time
 		if _, ok := next[key]; ok {
 			continue
 		}
-		kind, _, _ := strings.Cut(key, "/")
-		if !listed[kind] {
+		kind, name, _ := strings.Cut(key, "/")
+		namespace, _, _ := strings.Cut(name, "/")
+		if snap.MissedIn(namespace, lists[kind]) {
 			next[key] = p
 			continue
 		}

@@ -1,11 +1,22 @@
 // The image registry's pages: its projects, a project, a repository's
 // artifacts, an artifact, and the robot accounts. app.js hands in its
-// helpers (ui) and the data it loaded with loadRegistry; nothing here keeps
-// state of its own.
+// helpers (ui) and the data it loaded with loadRegistry. A page is drawn
+// again whenever its data changed, and once a minute: what is narrowed down
+// on it is kept here (narrowed).
+
+import { wordsOf } from './words.js';
 
 export const REGISTRY_VIEWS = ['registry', 'regproject', 'regrepo', 'regartifact', 'regrunning', 'reglogs', 'regjobs', 'regreplication', 'regsources', 'regstores', 'robots'];
 
 const enc = encodeURIComponent;
+
+// narrowed is how the lists of running images and of an image's
+// vulnerabilities (of is the image) are narrowed down.
+const narrowed = { onlyBad: true, vulns: { of: '', sev: '', fixable: false, q: '' } };
+
+// A job that is not told of for a moment is asked for again, this often.
+const JOB_MISSES = 10;
+const jobGone = e => e.status === 401 || e.status === 403 || e.status === 404;
 
 // loadRegistry asks the server for what a page shows.
 export async function loadRegistry(view, rest, api, signal) {
@@ -349,8 +360,9 @@ function projectDialog(ui, project, info) {
   const desc = h('input', { type: 'text', value: editing ? project.description || '' : '' });
   const pub = h('input', { type: 'checkbox', checked: editing && project.public });
   const rules = h('input', { type: 'text', class: 'mono', value: editing ? (project.immutable || []).join(', ') : '', placeholder: 'v*, release-*' });
-  const quota = h('input', { type: 'number', min: '0', step: 'any', disabled: !admin, placeholder: '∞',
-    value: editing && project.quota ? String(Math.round(project.quota / GIB * 100) / 100) : '' });
+  // Shown rounded: one that is left as it is stays what it was.
+  const quotaWas = editing && project.quota ? String(Math.round(project.quota / GIB * 100) / 100) : '';
+  const quota = h('input', { type: 'number', min: '0', step: 'any', disabled: !admin, placeholder: '∞', value: quotaWas });
   // Scanning on push is there when the registry has a scanner.
   const scans = !!(info && info.scanner);
   const scanOnPush = h('input', { type: 'checkbox', checked: editing && !!project.scanOnPush });
@@ -374,7 +386,7 @@ function projectDialog(ui, project, info) {
     onsubmit: async e => {
       e.preventDefault();
       const body = { public: pub.checked, description: desc.value, immutable: rules.value.split(/[\s,]+/).filter(Boolean) };
-      if (admin) body.quota = quota.value ? Math.round(Number(quota.value) * GIB) : 0;
+      if (admin) body.quota = quota.value === quotaWas ? (editing && project.quota) || 0 : Math.round(Number(quota.value) * GIB);
       if (admin && !store.disabled && (!editing || store.value !== (project.store || 'default'))) body.store = store.value;
       if (scans) body.scanOnPush = scanOnPush.checked;
       if (scans && editing) {
@@ -849,7 +861,7 @@ function platformText(a) {
 }
 
 function repositoryPage(data, ui) {
-  const { h, t, button, bytes, age, emptyState, routeHash, ask, api, mono, copyText } = ui;
+  const { h, t, button, bytes, age, emptyState, routeHash, ask, api, copyText } = ui;
   const repo = data.repo;
   const project = repo.split('/')[0];
   const mine = role(data);
@@ -1065,7 +1077,9 @@ function retentionDialog(ui, p) {
     const untagged = h('input', { type: 'checkbox', checked: !!r.untagged });
     const keep = h('select', { 'aria-label': t('reg.rule.keep') }, KEEPS.map(k => h('option', { value: k, selected: k === r.keep }, t('reg.keepOpt.' + k))));
     const n = h('input', { type: 'number', min: '1', step: '1', value: String(r.keep && r.keep.startsWith('latest') ? r.count || 5 : r.days || 30) });
-    const sync = () => { n.hidden = keep.value === 'always'; };
+    // Hidden, it is not checked, or it would keep the form from being saved
+    // without a word.
+    const sync = () => { n.hidden = n.disabled = keep.value === 'always'; };
     keep.addEventListener('change', sync);
     sync();
     const row = h('div', { class: 'reg-rule' },
@@ -1122,19 +1136,23 @@ function jobDialog(ui, id, title) {
   const box = h('div', { class: 'dialog wide' }, h('h2', null, title), body,
     h('div', { class: 'dialog-actions' }, h('button', { type: 'button', class: 'btn primary', onclick: () => close() }, t('done'))));
   const close = modal(box);
-  let tries = 0;
+  const since = Date.now();
+  let missed = 0;
   const poll = async () => {
     if (!box.isConnected) return;
     let j;
     try {
       j = await ui.api('registry/jobs/' + enc(id));
     } catch (e) {
-      body.replaceChildren(h('p', { class: 'status-bad' }, e.message));
+      if (jobGone(e) || ++missed > JOB_MISSES) body.replaceChildren(h('p', { class: 'status-bad' }, e.message));
+      else setTimeout(poll, 3000);
       return;
     }
-    if (j.status === 'running' && ++tries < 3600) {
+    missed = 0;
+    if (j.status === 'running') {
       body.replaceChildren(h('p', { class: 'muted' }, progressText(ui, j.progress)));
-      setTimeout(poll, 1000);
+      // A copy of a large registry takes hours.
+      setTimeout(poll, Date.now() - since < 600000 ? 1000 : 5000);
       return;
     }
     const r = j.report || {};
@@ -1542,17 +1560,23 @@ async function migrateDialog(ui, src) {
       if (!box.isConnected) return;
       let running = 0;
       for (const r of rows) {
-        if (!r.m.job) continue;
+        if (!r.m.job || r.told) continue;
         try {
           const j = await api('registry/jobs/' + enc(r.m.job));
+          r.missed = 0;
           if (j.status === 'running') {
             running++;
             r.status.replaceChildren(progressText(ui, j.progress));
           } else {
+            r.told = true;
             r.status.replaceChildren(j.error ? h('span', { class: 'status-bad' }, j.error) : jobSummary(ui, j));
           }
         } catch (e) {
-          r.status.replaceChildren(h('span', { class: 'status-bad' }, e.message));
+          r.missed = (r.missed || 0) + 1;
+          if (jobGone(e) || r.missed > JOB_MISSES) {
+            r.told = true;
+            r.status.replaceChildren(h('span', { class: 'status-bad' }, e.message));
+          } else running++;
         }
       }
       if (running) setTimeout(poll, 1500);
@@ -1766,18 +1790,22 @@ function vulnPanel(ui, data) {
     if (on) list.push(id);
     await ui.api('registry/projects/' + enc(project.name), { method: 'PUT', body: { allowlist: list } });
   }, t(on ? 'reg.allowedNow' : 'reg.disallowedNow', id));
+  const of = data.repo + '@' + data.artifact.digest;
+  if (narrowed.vulns.of !== of) narrowed.vulns = { of, sev: '', fixable: false, q: '' };
+  const by = narrowed.vulns;
   const sev = h('select', { 'aria-label': t('reg.col.severity') }, h('option', { value: '' }, t('reg.sevAll')),
-    SEVERITIES.slice(0, 4).map(k => h('option', { value: k }, t('reg.sevAtLeast', t('reg.sev.' + k)))));
-  const fixable = h('input', { type: 'checkbox' });
-  const q = h('input', { type: 'text', placeholder: t('reg.vulnSearch') });
+    SEVERITIES.slice(0, 4).map(k => h('option', { value: k, selected: k === by.sev }, t('reg.sevAtLeast', t('reg.sev.' + k)))));
+  const fixable = h('input', { type: 'checkbox', checked: by.fixable });
+  const q = h('input', { type: 'text', 'data-keep': 'reg-vulns', value: by.q, placeholder: t('reg.vulnSearch') });
   const tbody = h('tbody');
   const count = h('span', { class: 'muted small-text' });
   const shown = 500;
   const draw = () => {
-    const min = sev.value ? sevRank(sev.value) : -1;
-    const words = q.value.toLowerCase().split(/\s+/).filter(Boolean);
-    const rows = vulns.filter(x => sevRank(x.severity) >= min && (!fixable.checked || x.fixed) &&
-      words.every(w => [x.id, x.package, x.installed, x.fixed, x.title, x.target].some(f => String(f || '').toLowerCase().includes(w))));
+    Object.assign(by, { sev: sev.value, fixable: fixable.checked, q: q.value });
+    const min = by.sev ? sevRank(by.sev) : -1;
+    const words = wordsOf(by.q);
+    const rows = vulns.filter(x => sevRank(x.severity) >= min && (!by.fixable || x.fixed) &&
+      ui.matches(words, [x.id, x.package, x.installed, x.fixed, x.title, x.target]));
     count.textContent = t('reg.vulnCount', rows.length, vulns.length);
     tbody.replaceChildren(...rows.slice(0, shown).map(x => {
       const s = String(x.severity || 'unknown').toLowerCase();
@@ -1874,12 +1902,13 @@ function scannerPanel(ui, data) {
 function runningPage(data, ui) {
   const { h, t, emptyState, routeHash } = ui;
   const all = (data.running && data.running.images) || [];
-  const onlyBad = h('input', { type: 'checkbox', checked: true });
+  const onlyBad = h('input', { type: 'checkbox', checked: narrowed.onlyBad });
   const words = ui.words();
   const bad = r => r.scan && ((r.scan.summary && (r.scan.summary.critical || r.scan.summary.high || r.critical)) || r.scan.secrets > 0);
   const tbody = h('tbody');
   const count = h('span', { class: 'muted small-text' });
   const draw = () => {
+    narrowed.onlyBad = onlyBad.checked;
     const rows = all.filter(r => (!onlyBad.checked || bad(r)) && ui.matches(words, [r.cluster, r.namespace, r.workload, r.repo, r.digest]));
     count.textContent = t('reg.vulnCount', rows.length, all.length);
     tbody.replaceChildren(...rows.map(r => h('tr', { class: r.critical ? 'problem' : null },
@@ -1911,14 +1940,21 @@ function trivyDialog(ui, data) {
   const projects = data.projects || [];
   const project = h('select', null, projects.map(p => h('option', { value: p.name, selected: p.name === 'trivy' }, p.name)));
   const note = formNote();
+  // The rules there are already, from before or from a try that made only
+  // the first, are not made twice.
+  const keyOf = (src, repo, to) => [src, repo, to].join('\n');
+  const made = new Set((data.rules || []).map(r => keyOf(r.source, r.repositories, r.project)));
   const form = h('form', {
     class: 'dialog wide',
     onsubmit: async e => {
       e.preventDefault();
       try {
         for (const [repo, tag, name] of [['aquasecurity/trivy-db', '2', 'Trivy vulnerability DB'], ['aquasecurity/trivy-java-db', '1', 'Trivy Java DB']]) {
+          const key = keyOf(source.value, repo, project.value);
+          if (made.has(key)) continue;
           await api('registry/rules', { method: 'POST', body: { name, source: source.value, repositories: repo, tags: tag, project: project.value,
             overwrite: true, concurrency: 1, cron: '0 4 * * *', enabled: true } });
+          made.add(key);
         }
         close();
         ui.toast(t('reg.trivyMade', project.value));
@@ -1996,7 +2032,9 @@ function storeDialog(ui, cur) {
   const ca = h('textarea', { rows: '3', class: 'mono', placeholder: '-----BEGIN CERTIFICATE-----' });
   ca.value = c.ca || '';
   const insecure = h('input', { type: 'checkbox', checked: !!c.insecure });
-  const quota = h('input', { type: 'number', min: '0', step: 'any', placeholder: '∞', value: c.quota ? String(Math.round(c.quota / GIB * 100) / 100) : '' });
+  // Shown rounded: one that is left as it is stays what it was.
+  const quotaWas = c.quota ? String(Math.round(c.quota / GIB * 100) / 100) : '';
+  const quota = h('input', { type: 'number', min: '0', step: 'any', placeholder: '∞', value: quotaWas });
   const fileFields = h('div', null, dialogField(t('reg.store.path'), path, t('reg.store.pathHelp')));
   const s3Fields = h('div', null,
     dialogField(t('reg.store.endpoint'), endpoint, t('reg.store.endpointHelp')),
@@ -2006,13 +2044,16 @@ function storeDialog(ui, cur) {
     h('label', { class: 'check-item' }, pathStyle, ' ', t('reg.store.pathStyle')),
     dialogField(t('reg.sourceCA'), ca, t('reg.sourceCAHelp')),
     h('label', { class: 'check-item' }, insecure, ' ', t('reg.sourceInsecure')));
-  const sync = () => { fileFields.hidden = kind.value !== 'file'; s3Fields.hidden = kind.value !== 's3'; };
+  const sync = () => {
+    fileFields.hidden = kind.value !== 'file';
+    s3Fields.hidden = endpoint.disabled = kind.value !== 's3'; // hidden, it is not checked
+  };
   kind.addEventListener('change', sync);
   sync();
   const note = formNote();
   // A secret left empty when editing stays as it was.
   const body = () => {
-    const b = { name: name.value.trim(), kind: kind.value, quota: quota.value ? Math.round(Number(quota.value) * GIB) : 0 };
+    const b = { name: name.value.trim(), kind: kind.value, quota: quota.value === quotaWas ? c.quota || 0 : Math.round(Number(quota.value) * GIB) };
     if (kind.value === 'file') b.path = path.value.trim();
     else {
       Object.assign(b, { endpoint: endpoint.value.trim(), region: region.value.trim(), bucket: bucket.value.trim(), prefix: prefix.value.trim(),

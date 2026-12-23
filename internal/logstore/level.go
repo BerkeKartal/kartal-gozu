@@ -57,6 +57,15 @@ func ParseLevel(s string) (Level, bool) {
 // ERROR [app] ..." or "level=warn": the first of the words near its start.
 var levelWord = regexp.MustCompile(`(?i)(?:^|[\s\[|(<:=,"])(FATAL|PANIC|CRIT(?:ICAL)?|SEVERE|ERROR|ERR|WARN(?:ING)?|INFO|NOTICE|DEBUG|TRACE)(?:$|[\s\]|)>:,"])`)
 
+// dotnet is how .NET's console logger starts a line: "fail: " for an error,
+// and no other word for it.
+var dotnet = regexp.MustCompile(`^(trce|dbug|info|warn|fail|crit): `)
+
+var dotnetLevels = map[string]Level{"trce": LevelDebug, "dbug": LevelDebug, "info": LevelInfo, "warn": LevelWarn, "fail": LevelError, "crit": LevelError}
+
+// colours are the escapes some loggers colour the level with.
+var colours = regexp.MustCompile("\x1b\\[[0-9;]*m")
+
 // klog is how Kubernetes' components start a line: I1129 10:00:00.000000.
 var klog = regexp.MustCompile(`^([IWEF])\d{4} \d{2}:\d{2}:\d{2}\.\d+ `)
 
@@ -85,6 +94,12 @@ func DetectLevel(text string) Level {
 	head := t
 	if len(head) > 200 {
 		head = head[:200]
+	}
+	if strings.IndexByte(head, 0x1b) >= 0 {
+		head = colours.ReplaceAllString(head, "")
+	}
+	if m := dotnet.FindStringSubmatch(head); m != nil {
+		return dotnetLevels[m[1]]
 	}
 	if m := levelWord.FindStringSubmatch(head); m != nil {
 		l, _ := ParseLevel(strings.ToLower(m[1]))

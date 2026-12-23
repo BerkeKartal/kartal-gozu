@@ -85,6 +85,7 @@ type Scanner struct {
 	seen     map[string]bool
 	looked   map[string]int
 	skipped  []string
+	missed   bool
 	// tokens are the service accounts whose tokens pods mount, by
 	// namespace/name, with the workloads that do; read by Roles.
 	tokens map[string][]workloadRef
@@ -112,6 +113,13 @@ func New(opt Options) *Scanner {
 
 // Skip notes a check that could not run, and why.
 func (s *Scanner) Skip(why string) { s.skipped = append(s.skipped, why) }
+
+// Miss notes a check that could not run this time, though it may the next:
+// the report says it does not tell all.
+func (s *Scanner) Miss(why string) {
+	s.missed = true
+	s.Skip(why)
+}
 
 // SecretNames gives the names of a namespace's Secrets, before its pods
 // and ConfigMaps: a variable or a setting set to one, or to
@@ -176,7 +184,7 @@ func (s *Scanner) Report() protocol.SecurityReport {
 		}
 		return a.Container < b.Container
 	})
-	rep := protocol.SecurityReport{Findings: fs, Looked: s.looked, Skipped: s.skipped}
+	rep := protocol.SecurityReport{Findings: fs, Looked: s.looked, Skipped: s.skipped, Incomplete: s.missed}
 	if len(fs) > s.opt.Max {
 		rep.Findings, rep.Truncated = fs[:s.opt.Max], true
 	}

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/BerkeKartal/kartal-gozu/internal/auth"
 )
@@ -59,15 +60,33 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	name := accountKey(body.Username)
-	now := s.now()
-	if wait := s.throttle.wait(name, now); wait > 0 {
+	end, wait := s.throttle.begin(r.Context(), name, s.now)
+	if wait > 0 {
 		writeError(w, http.StatusTooManyRequests, fmt.Sprintf("too many failed sign-ins; try again in %d minutes", int(wait.Minutes())+1))
 		return
 	}
+	defer end()
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
-	u, err := s.cfg.Login.Login(ctx, body.Username, body.Password)
-	signIn := AuditEntry{Time: now.UTC(), User: strings.TrimSpace(body.Username), Action: "sign-in", Object: "password", OK: err == nil}
+	in := s.sessions.SigningIn()
+	defer in.Done()
+	var u auth.User
+	var err error
+	var token string
+	var expires time.Time
+	for try, ok := 0, false; !ok; try++ {
+		if try == 3 {
+			err = errChanging
+			break
+		}
+		if u, err = s.cfg.Login.Login(ctx, body.Username, body.Password); err != nil {
+			break
+		}
+		// Not one that an admin's change to them just now has ended.
+		token, expires, ok = in.Create(u)
+	}
+	now := s.now()
+	signIn := AuditEntry{Time: now.UTC(), User: cut(strings.TrimSpace(body.Username), 100), Action: "sign-in", Object: "password", OK: err == nil}
 	if err != nil {
 		signIn.Error = err.Error()
 	} else {
@@ -83,15 +102,20 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, auth.ErrNoAccess), errors.Is(err, auth.ErrDisabled):
 		writeError(w, http.StatusForbidden, err.Error())
 		return
+	case errors.Is(err, errChanging):
+		writeError(w, http.StatusServiceUnavailable, err.Error())
+		return
 	case err != nil:
 		s.log.Warn("sign-in: the directory did not answer", "err", err)
 		writeError(w, http.StatusBadGateway, "the directory could not check the password; try again later")
 		return
 	}
 	s.throttle.succeeded(name)
-	token, expires := s.sessions.Create(u)
 	writeJSON(w, http.StatusOK, map[string]any{"token": token, "name": u.Name, "role": u.Role.String(), "expires": expires.UTC()})
 }
+
+// errChanging is an account changed again each time its password was checked.
+var errChanging = errors.New("your account is being changed; try again")
 
 func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
 	if s.sessions != nil {
@@ -108,6 +132,74 @@ type throttle struct {
 	mu     sync.Mutex
 	byName map[string][]time.Time
 	all    []time.Time
+	// trying counts the passwords being checked now, by name, and tryingAll
+	// all of them; freed is closed when one of them is done.
+	trying    map[string]int
+	tryingAll int
+	freed     chan struct{}
+}
+
+// turnWait is how long a sign-in waits for the ones before it.
+const turnWait = 10 * time.Second
+
+// begin has a password of name checked, unless the name must wait; end is
+// called once it is known whether the password was wrong. Until then it
+// counts as if it were: any number of guesses sent at once would otherwise
+// all be let through before the first of them had failed. The ones that the
+// limits have no room for wait their turn, so that a CI's many sign-ins at
+// once, with the right password, all get in.
+func (t *throttle) begin(ctx context.Context, name string, now func() time.Time) (end func(), wait time.Duration) {
+	ctx, cancel := context.WithTimeout(ctx, turnWait)
+	defer cancel()
+	for {
+		wait, freed := t.enter(name, now())
+		if wait > 0 {
+			return nil, wait
+		}
+		if freed == nil {
+			return func() { t.leave(name) }, 0
+		}
+		select {
+		case <-freed:
+		case <-ctx.Done():
+			return nil, time.Second
+		}
+	}
+}
+
+// enter counts a password as being checked; or it gives how long the name
+// must wait, or what is closed when one being checked is done.
+func (t *throttle) enter(name string, now time.Time) (wait time.Duration, freed <-chan struct{}) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if wait := t.left(name, now); wait > 0 {
+		return wait, nil
+	}
+	if len(t.byName[name])+t.trying[name] >= nameFailures || len(t.all)+t.tryingAll >= allFailures {
+		if t.freed == nil {
+			t.freed = make(chan struct{})
+		}
+		return 0, t.freed
+	}
+	if t.trying == nil {
+		t.trying = map[string]int{}
+	}
+	t.trying[name]++
+	t.tryingAll++
+	return 0, nil
+}
+
+func (t *throttle) leave(name string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.trying[name]--; t.trying[name] <= 0 {
+		delete(t.trying, name)
+	}
+	t.tryingAll--
+	if t.freed != nil {
+		close(t.freed)
+		t.freed = nil
+	}
 }
 
 const (
@@ -129,6 +221,10 @@ func recent(ts []time.Time, now time.Time, window time.Duration) []time.Time {
 func (t *throttle) wait(name string, now time.Time) time.Duration {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	return t.left(name, now)
+}
+
+func (t *throttle) left(name string, now time.Time) time.Duration {
 	t.all = recent(t.all, now, allWindow)
 	if len(t.all) >= allFailures {
 		return allWindow - now.Sub(t.all[0])
@@ -178,7 +274,9 @@ func (t *throttle) succeeded(name string) {
 // so that the limits count every spelling together: "EXAMPLE\Ayse" and
 // "ayse@example.org" are both "ayse".
 func accountKey(name string) string {
-	name = strings.ToLower(strings.TrimSpace(name))
+	// By upper case first: accounts are found by strings.EqualFold, for
+	// which the long s of "adminſ" is an s too.
+	name = strings.Map(func(r rune) rune { return unicode.ToLower(unicode.ToUpper(r)) }, strings.TrimSpace(name))
 	if i := strings.LastIndex(name, `\`); i >= 0 {
 		name = name[i+1:]
 	}

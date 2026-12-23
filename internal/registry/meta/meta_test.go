@@ -1,6 +1,7 @@
 package meta
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"os"
@@ -350,14 +351,44 @@ func TestReplayedTwiceChangesNothing(t *testing.T) {
 	d.wal.Close()
 	os.WriteFile(wal, before, 0o640)
 	d2 := open(t, dir)
-	defer d2.Close()
 	if a, _ := d2.Artifact("shop/web", dM); a.Pulls != 3 {
 		t.Errorf("pulls after a double replay: %d", a.Pulls)
 	}
-	if n := len(d2.Events(nil, 0)); n != len(d.Events(nil, 0))*2 {
-		// Events are a log of their own: replayed twice they show twice,
-		// which is harmless, and only after such a crash.
-		t.Logf("events: %d", n)
+	if n, want := len(d2.Events(nil, 0)), len(d.Events(nil, 0)); n != want {
+		t.Errorf("%d events after a double replay, not %d", n, want)
+	}
+	// What is written after such a start stays, through another of them.
+	if err := d2.Tag("shop/web", "after", dM, "dev"); err != nil {
+		t.Fatal(err)
+	}
+	d2.wal.Close()
+	d3 := open(t, dir)
+	defer d3.Close()
+	if _, ok := d3.Resolve("shop/web", "after"); !ok || len(d3.Events(nil, 0)) != len(d2.Events(nil, 0)) {
+		t.Errorf("a change after the double replay: %v, %d events, not %d", ok, len(d3.Events(nil, 0)), len(d2.Events(nil, 0)))
+	}
+}
+
+// A log that started over is applied whole, also once it is longer than the
+// one the snapshot was made from.
+func TestALogStartedOverIsApplied(t *testing.T) {
+	dir := t.TempDir()
+	d := open(t, dir)
+	d.CreateProject(Project{Name: "shop"}, "admin")
+	if err := d.Snapshot(); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 20; i++ {
+		if err := d.Record("ci", "push-failed", "shop", "shop/web", "", fmt.Sprint(i), ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := len(d.Events(nil, 0))
+	d.wal.Close()
+	d2 := open(t, dir)
+	defer d2.Close()
+	if n := len(d2.Events(nil, 0)); n != want {
+		t.Errorf("%d events, not %d", n, want)
 	}
 }
 
@@ -617,4 +648,92 @@ func hasEvent(events []Event, action, detail string) bool {
 		}
 	}
 	return false
+}
+
+// A log that was not started over after the snapshot, and grew since: what
+// it has more is applied, and is still there the time after.
+func TestALogThatGrewAfterTheSnapshot(t *testing.T) {
+	dir := t.TempDir()
+	d := open(t, dir)
+	d.CreateProject(Project{Name: "shop"}, "admin")
+	record := func(d *DB, what string) {
+		t.Helper()
+		if err := d.Record("ci", "push-failed", "shop", "shop/web", "", what, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	record(d, "before")
+	wal := filepath.Join(dir, "wal.jsonl")
+	first, err := os.ReadFile(wal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Snapshot(); err != nil {
+		t.Fatal(err)
+	}
+	record(d, "after")
+	want := len(d.Events(nil, 0))
+	d.wal.Close()
+	then, err := os.ReadFile(wal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(wal, append(first, then...), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 3; i++ {
+		d := open(t, dir)
+		if n := len(d.Events(nil, 0)); n != want+i {
+			t.Errorf("opened %d times: %d events, not %d", i+1, n, want+i)
+		}
+		record(d, "more")
+		d.wal.Close()
+	}
+}
+
+// What a power cut left of the last change, zeros where its first lines
+// were, does not keep the registry from starting: nobody was told of that
+// change. It is kept aside, and the changes after it are kept.
+func TestZerosInTheLog(t *testing.T) {
+	dir := t.TempDir()
+	d, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.CreateProject(Project{Name: "a"}, "admin"); err != nil {
+		t.Fatal(err)
+	}
+	d.wal.Close()
+	path := filepath.Join(dir, "wal.jsonl")
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tail := append(append([]byte(`{"op":"pro`), make([]byte, 700)...), []byte("\"}\n{\"op\":\"project\",\"project\":{\"name\":\"lost\"}}\n")...)
+	if err := os.WriteFile(path, append(b, tail...), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"b", "c"} {
+		if d, err = Open(dir); err != nil {
+			t.Fatal(err)
+		}
+		if err := d.CreateProject(Project{Name: name}, "admin"); err != nil {
+			t.Fatal(err)
+		}
+		d.wal.Close()
+	}
+	if d, err = Open(dir); err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	var got []string
+	for _, p := range d.Projects() {
+		got = append(got, p.Name)
+	}
+	if strings.Join(got, " ") != "a b c" {
+		t.Errorf("projects %v", got)
+	}
+	if kept, _ := os.ReadFile(filepath.Join(dir, "wal.jsonl.damaged")); !bytes.Equal(kept, tail) {
+		t.Errorf("kept aside: %q", kept)
+	}
 }

@@ -18,6 +18,7 @@ import (
 	"github.com/BerkeKartal/kartal-gozu/internal/api"
 	"github.com/BerkeKartal/kartal-gozu/internal/buckets"
 	"github.com/BerkeKartal/kartal-gozu/internal/dbtarget"
+	"github.com/BerkeKartal/kartal-gozu/internal/logging"
 	"github.com/BerkeKartal/kartal-gozu/internal/protocol"
 	"github.com/BerkeKartal/kartal-gozu/internal/registry/blobstore/s3test"
 	"github.com/BerkeKartal/kartal-gozu/internal/settings"
@@ -88,7 +89,8 @@ func TestBucketDownload(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv := httptest.NewUnstartedServer(h)
+	// Behind the request log, as kartal-server runs it.
+	srv := httptest.NewUnstartedServer(logging.Requests(quiet, h))
 	srv.Config.ReadTimeout, srv.Config.WriteTimeout = 1300*time.Millisecond, 1500*time.Millisecond
 	srv.Start()
 	defer srv.Close()

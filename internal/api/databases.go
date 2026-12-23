@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"strconv"
@@ -15,6 +16,7 @@ import (
 	"github.com/BerkeKartal/kartal-gozu/internal/alert"
 	"github.com/BerkeKartal/kartal-gozu/internal/auth"
 	"github.com/BerkeKartal/kartal-gozu/internal/dbtarget"
+	"github.com/BerkeKartal/kartal-gozu/internal/guard"
 	"github.com/BerkeKartal/kartal-gozu/internal/pg"
 	"github.com/BerkeKartal/kartal-gozu/internal/protocol"
 	"github.com/BerkeKartal/kartal-gozu/internal/settings"
@@ -53,6 +55,9 @@ const (
 	backupLate = 26 * time.Hour
 	// drillAgain is how long after a restore that failed another is tried.
 	drillAgain = 24 * time.Hour
+	// backupBlind is how long the backups may not be looked at before that
+	// is an alert itself: one that fails then is told by no one.
+	backupBlind = time.Hour
 	// backupWithin is how long an agent may take over all of a cluster's.
 	backupWithin = 3 * time.Minute
 	// databaseWithin is how long the server waits for one look or action.
@@ -93,6 +98,10 @@ type backupLook struct {
 	// worked ended.
 	asked, at time.Time
 	err       string
+	// blind is since when no look worked, though the agent is there, and
+	// why the last one did not.
+	blind time.Time
+	why   string
 	// soon asks for another look at the next turn.
 	soon bool
 	// paused says the agent was told that the module is off.
@@ -102,6 +111,14 @@ type backupLook struct {
 	// last is when each database's last backup known of ended: the history
 	// goes with a CronJob that is made anew.
 	last map[string]time.Time
+	// untried is of which databases a restore that is due cannot be tried.
+	untried map[string]untried
+}
+
+// untried is since when a restore cannot be tried, and why not.
+type untried struct {
+	since time.Time
+	why   string
 }
 
 func (b *backupLooks) get(cluster string) *backupLook {
@@ -133,10 +150,10 @@ func (s *Server) databasesSwitched(on bool) {
 	for _, ci := range s.st.Clusters() {
 		s.backups.mu.Lock()
 		l := s.backups.get(ci.Name)
-		l.soon, l.paused = true, false
+		l.soon, l.paused, l.blind = true, false, time.Time{}
 		s.backups.mu.Unlock()
 		if !on && s.cfg.Alerts != nil {
-			s.cfg.Alerts.ObserveDatabases(ci.Name, nil, now)
+			s.cfg.Alerts.ObserveDatabases(ci.Name, nil, nil, now)
 			s.cfg.Alerts.ObserveReplicas(ci.Name, nil, nil, now)
 		}
 	}
@@ -153,7 +170,13 @@ func (s *Server) scheduleBackups(now time.Time) {
 	}
 	on := s.moduleOn(ModuleDatabases)
 	for _, ci := range s.st.Clusters() {
-		if !capable(ci, protocol.CapabilityBackups) || s.status(ci) != statusOnline {
+		if ci.Snapshot == nil || s.status(ci) != statusOnline {
+			continue
+		}
+		if !capable(ci, protocol.CapabilityBackups) {
+			if on {
+				s.notLooked(ci.Name, errNoBackups, now)
+			}
 			continue
 		}
 		plans := backupPlans(m.List(ci.Name), on)
@@ -179,9 +202,40 @@ func (s *Server) scheduleBackups(now time.Time) {
 		}
 		s.backups.mu.Unlock()
 		if due {
-			go s.lookAtBackups(ci.Name, plans, on)
+			go func() {
+				if err := guard.Do(s.log, "looking at the databases' backups", func() { s.lookAtBackups(ci.Name, plans, on) }); err != nil {
+					s.backups.mu.Lock()
+					defer s.backups.mu.Unlock()
+					l := s.backups.get(ci.Name)
+					l.running, l.err = false, err.Error()
+				}
+			}()
 		}
 	}
+}
+
+// notLooked takes note that a cluster's backups could not be looked at,
+// which is an alert once it lasts: the agent is there, and yet no one would
+// hear of a backup that fails.
+func (s *Server) notLooked(cluster string, why error, now time.Time) {
+	wanted := slices.ContainsFunc(s.cfg.Databases.List(cluster), func(d settings.Database) bool { return d.Backup.Enabled })
+	s.backups.mu.Lock()
+	l := s.backups.get(cluster)
+	if !wanted {
+		l.blind = time.Time{}
+	} else if l.blind.IsZero() {
+		l.blind = now
+	}
+	l.why = why.Error()
+	lasts := l.isBlind(now)
+	s.backups.mu.Unlock()
+	if lasts {
+		s.databaseAlerts(cluster)
+	}
+}
+
+func (l *backupLook) isBlind(now time.Time) bool {
+	return !l.blind.IsZero() && now.Sub(l.blind) >= backupBlind
 }
 
 // busy tells whether a backup or a restore runs.
@@ -225,9 +279,16 @@ func (s *Server) lookAtBackups(cluster string, plans []protocol.BackupPlan, on b
 		}
 	}
 	now := s.now()
+	tried := map[string]bool{}
+	for _, d := range s.cfg.Databases.List(cluster) {
+		tried[d.ID] = on && d.Backup.Enabled && d.Backup.DrillDays > 0
+	}
 	s.backups.mu.Lock()
 	l := s.backups.get(cluster)
 	l.running = false
+	// Of one that is not to be tried now there is nothing to say, nor should
+	// it be tried again some day.
+	maps.DeleteFunc(l.untried, func(id string, _ untried) bool { return !tried[id] })
 	if l.soon {
 		// Something changed while the agent answered.
 		s.backups.now()
@@ -236,14 +297,21 @@ func (s *Server) lookAtBackups(cluster string, plans []protocol.BackupPlan, on b
 		l.err = err.Error()
 		s.backups.mu.Unlock()
 		s.log.Warn("looking at the databases' backups", "cluster", cluster, "error", err)
+		if on && s.moduleOn(ModuleDatabases) {
+			s.notLooked(cluster, err, now)
+		}
 		return
 	}
-	l.err, l.at, l.paused, l.orphans = "", now, !on, st.Orphans
+	l.err, l.at, l.paused, l.orphans, l.blind = "", now, !on, st.Orphans, time.Time{}
 	l.states = map[string]protocol.BackupState{}
 	for _, x := range st.Plans {
 		l.states[x.ID] = x
 		if r := newest(x.Runs, "done"); r != nil && r.Finished != nil && r.Finished.After(l.last[x.ID]) {
 			l.last[x.ID] = *r.Finished
+		}
+		// Tried after all, by hand.
+		if len(x.Drills) > 0 && x.Drills[0].Started.After(l.untried[x.ID].since) {
+			delete(l.untried, x.ID)
 		}
 	}
 	s.backups.mu.Unlock()
@@ -271,8 +339,9 @@ type backupHealth struct {
 	last time.Time
 	late bool
 	// problem is why the CronJob is not as it should be, failed why the
-	// last backup failed, and undone why the last restore did.
-	problem, failed, undone string
+	// last backup failed, undone why the last restore did, and untried why
+	// the next one does not even start.
+	problem, failed, undone, untried string
 }
 
 func (s *Server) backupHealth(d settings.Database, now time.Time) (h backupHealth, st protocol.BackupState, known bool) {
@@ -291,6 +360,9 @@ func (s *Server) backupHealth(d settings.Database, now time.Time) (h backupHealt
 		return r.Detail
 	}
 	h.failed, h.undone = why(newest(st.Runs, "done", "failed")), why(newest(st.Drills, "done", "failed"))
+	if u, ok := l.untried[d.ID]; ok && d.Backup.Enabled && d.Backup.DrillDays > 0 && now.Sub(u.since) >= backupBlind {
+		h.untried = "a restore cannot be tried since " + u.since.UTC().Format("2006-01-02 15:04") + " UTC: " + u.why
+	}
 	if d.Backup.Enabled && known {
 		since := d.Backup.Since
 		if h.last.After(since) {
@@ -302,26 +374,39 @@ func (s *Server) backupHealth(d settings.Database, now time.Time) (h backupHealt
 }
 
 // databaseAlerts raises alerts for a cluster's backups: one that failed,
-// one that is late, a restore that did not work.
+// one that is late, a restore that did not work, and that they can no
+// longer be looked at. Of a database whose backups the agent has not told
+// of yet, the alerts stay as they are.
 func (s *Server) databaseAlerts(cluster string) {
 	if s.cfg.Alerts == nil {
 		return
 	}
 	now := s.now()
+	s.backups.mu.Lock()
+	unseen := ""
+	if l := s.backups.get(cluster); l.isBlind(now) {
+		unseen = "the backups cannot be looked at since " + l.blind.UTC().Format("2006-01-02 15:04") + " UTC: " + l.why
+	}
+	s.backups.mu.Unlock()
 	var alerts []alert.Alert
+	var unknown []string
 	for _, d := range s.cfg.Databases.List(cluster) {
 		if !d.Backup.Enabled {
 			continue
 		}
 		h, _, known := s.backupHealth(d, now)
-		if !known {
-			continue
-		}
 		add := func(kind, severity, detail string) {
 			if len(detail) > 500 {
 				detail = strings.ToValidUTF8(detail[:500], "") + " …"
 			}
 			alerts = append(alerts, alert.Alert{Kind: kind, Severity: severity, Namespace: d.Namespace, Object: dbtarget.Object(d), Detail: detail})
+		}
+		if !known {
+			unknown = append(unknown, dbtarget.Object(d))
+			if unseen != "" {
+				add(alert.BackupLate, "warning", unseen)
+			}
+			continue
 		}
 		switch {
 		case h.problem != "":
@@ -336,13 +421,21 @@ func (s *Server) databaseAlerts(cluster string) {
 				// from one look to the next.
 				detail = "the last backup is of " + h.last.UTC().Format("2006-01-02 15:04") + " UTC"
 			}
+			if unseen != "" {
+				detail += " as far as is known; " + unseen
+			}
 			add(alert.BackupLate, "critical", detail)
+		} else if unseen != "" {
+			add(alert.BackupLate, "warning", unseen)
 		}
-		if h.undone != "" {
+		switch {
+		case h.undone != "":
 			add(alert.RestoreFailed, "critical", h.undone)
+		case h.untried != "":
+			add(alert.RestoreFailed, "warning", h.untried)
 		}
 	}
-	s.cfg.Alerts.ObserveDatabases(cluster, alerts, now)
+	s.cfg.Alerts.ObserveDatabases(cluster, alerts, unknown, now)
 }
 
 // startDrill has the latest backup of one database restored to try it,
@@ -356,6 +449,7 @@ func (s *Server) startDrill(cluster string, now time.Time) {
 		ctx, cancel := context.WithTimeout(context.Background(), databaseWithin)
 		_, err := s.askBackup(ctx, d, protocol.BackupDrill)
 		cancel()
+		s.noteUntried(d, err, now)
 		if err != nil {
 			s.log.Warn("trying a restore", "cluster", cluster, "database", d.Name, "error", err)
 			continue
@@ -364,6 +458,28 @@ func (s *Server) startDrill(cluster string, now time.Time) {
 		s.lookSoon(cluster)
 		return
 	}
+}
+
+// noteUntried takes note of whether a restore that is due could be
+// started: when that lasts, it is an alert, as no one would hear otherwise
+// that the backups are not tried any more.
+func (s *Server) noteUntried(d settings.Database, err error, now time.Time) {
+	s.backups.mu.Lock()
+	defer s.backups.mu.Unlock()
+	l := s.backups.get(d.Cluster)
+	if err == nil {
+		delete(l.untried, d.ID)
+		return
+	}
+	u, ok := l.untried[d.ID]
+	if !ok {
+		u.since = now
+	}
+	u.why = err.Error()
+	if l.untried == nil {
+		l.untried = map[string]untried{}
+	}
+	l.untried[d.ID] = u
 }
 
 func (s *Server) drillDue(d settings.Database, now time.Time) bool {
@@ -400,10 +516,12 @@ type databaseView struct {
 	LastBackup *protocol.BackupResult `json:"lastBackup,omitempty"`
 	LastRun    *protocol.BackupResult `json:"lastRun,omitempty"`
 	LastDrill  *protocol.BackupResult `json:"lastDrill,omitempty"`
-	// Late says the last good backup is too old, and Problem why the
-	// CronJob could not be made.
+	// Late says the last good backup is too old, Problem why the CronJob
+	// could not be made, and Untried why a restore that is due does not
+	// start.
 	Late    bool   `json:"late,omitempty"`
 	Problem string `json:"problem,omitempty"`
+	Untried string `json:"untried,omitempty"`
 	// Known says the agent told of its backups since the server started.
 	Known  bool                    `json:"known"`
 	Runs   []protocol.BackupResult `json:"runs,omitempty"`
@@ -415,7 +533,7 @@ type databaseView struct {
 
 func (s *Server) databaseView(d settings.Database, history bool) databaseView {
 	h, st, known := s.backupHealth(d, s.now())
-	v := databaseView{Database: d, Address: dbtarget.Address(d), Late: h.late, Problem: h.problem, Known: known,
+	v := databaseView{Database: d, Address: dbtarget.Address(d), Late: h.late, Problem: h.problem, Untried: h.untried, Known: known,
 		LastBackup: newest(st.Runs, "done"), LastDrill: newest(st.Drills, "done", "failed", "running"), Replication: s.replicaView(d)}
 	if len(st.Runs) > 0 {
 		v.LastRun = &st.Runs[0]

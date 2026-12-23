@@ -8,7 +8,10 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -19,6 +22,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/BerkeKartal/kartal-gozu/internal/guard"
 	"github.com/BerkeKartal/kartal-gozu/internal/protocol"
 )
 
@@ -35,15 +39,31 @@ type Agent struct {
 	Concurrency int
 	Log         *slog.Logger
 
+	// retryAfter is how long it waits before it sends a result again.
+	retryAfter time.Duration
+	// finishIn is how long what it is doing may go on once it is told to
+	// stop, and tellIn how much longer the results have to be sent.
+	finishIn, tellIn time.Duration
+	// name is what it calls itself since it started.
+	name      string
 	startedAt atomic.Int64
 	// lastRound is when the report loop last finished a round, whether the
 	// report got through or not.
 	lastRound atomic.Int64
 }
 
-// Run blocks until ctx is cancelled.
+// Run blocks until ctx is cancelled, and what it was doing then has ended.
 func (a *Agent) Run(ctx context.Context) {
 	a.startedAt.Store(time.Now().UnixNano())
+	if a.retryAfter == 0 {
+		a.retryAfter = time.Second
+	}
+	if a.finishIn == 0 {
+		a.finishIn, a.tellIn = 5*time.Second, 5*time.Second
+	}
+	id := make([]byte, 8)
+	rand.Read(id)
+	a.name = hex.EncodeToString(id)
 	var wg sync.WaitGroup
 	wg.Add(2)
 	go func() { defer wg.Done(); a.reportLoop(ctx) }()
@@ -83,7 +103,11 @@ func (a *Agent) newRequest(ctx context.Context, method, path string, body io.Rea
 func (a *Agent) reportLoop(ctx context.Context) {
 	for {
 		start := time.Now()
-		if err := a.reportOnce(ctx); err != nil {
+		var err error
+		if caught := guard.Do(a.Log, "a report", func() { err = a.reportOnce(ctx) }); caught != nil {
+			err = caught
+		}
+		if err != nil {
 			if ctx.Err() != nil {
 				return
 			}
@@ -129,9 +153,30 @@ func (a *Agent) reportOnce(ctx context.Context) error {
 	return nil
 }
 
+// commandLoop runs what the server asks for. Told to stop, as when its pod
+// is replaced, it lets quick commands end, and tells the server of the
+// others that they will not: somebody waits for them.
 func (a *Agent) commandLoop(ctx context.Context) {
 	sem := make(chan struct{}, max(a.Concurrency, 1))
 	failures := 0
+	work, endWork := guard.After(ctx, a.finishIn)
+	tell, endTell := guard.After(ctx, a.finishIn+a.tellIn)
+	var running sync.WaitGroup
+	defer func() {
+		done := make(chan struct{})
+		go func() { running.Wait(); close(done) }()
+		select {
+		case <-done:
+		case <-tell.Done():
+		}
+		endWork()
+		endTell()
+	}()
+	send := func(res protocol.Result) {
+		if err := a.deliver(tell, res); err != nil {
+			a.Log.Warn("sending result failed", "id", res.CommandID, "err", err)
+		}
+	}
 	for ctx.Err() == nil {
 		start := time.Now()
 		cmds, err := a.poll(ctx)
@@ -156,13 +201,18 @@ func (a *Agent) commandLoop(ctx context.Context) {
 			}
 			continue
 		}
-		for _, cmd := range cmds {
+		for i, cmd := range cmds {
 			select {
 			case sem <- struct{}{}:
 			case <-ctx.Done():
+				for _, cmd := range cmds[i:] {
+					send(protocol.Result{CommandID: cmd.ID, Error: "the agent was stopped before it began; try again"})
+				}
 				return
 			}
+			running.Add(1)
 			go func(cmd protocol.Command) {
+				defer running.Done()
 				defer func() { <-sem }()
 				// Changes are worth a line each; reads (logs, lists, a "follow"
 				// every few seconds) would drown them.
@@ -171,13 +221,24 @@ func (a *Agent) commandLoop(ctx context.Context) {
 					level = slog.LevelInfo
 				}
 				a.Log.Log(ctx, level, "running command", "id", cmd.ID, "type", cmd.Type, "namespace", cmd.Namespace, "kind", cmd.Kind, "name", cmd.Name)
-				res := a.Executor.Run(ctx, cmd)
-				if err := a.sendResult(ctx, res); err != nil {
-					a.Log.Warn("sending result failed", "id", cmd.ID, "err", err)
+				res := a.Executor.Run(work, cmd)
+				if work.Err() != nil {
+					res = cutShort(cmd, res)
 				}
+				send(res)
 			}(cmd)
 		}
 	}
+}
+
+// cutShort is what a command gave that was under way when the agent had to
+// end: a change that was made stays made, but what a scan had found so far
+// is not what there is.
+func cutShort(cmd protocol.Command, res protocol.Result) protocol.Result {
+	if res.OK && altering(cmd) {
+		return res
+	}
+	return protocol.Result{CommandID: cmd.ID, Error: "the agent was stopped before it was done; try again"}
 }
 
 // changes are the commands that alter the cluster or run something in it.
@@ -194,7 +255,7 @@ var changes = map[string]bool{
 func altering(cmd protocol.Command) bool {
 	switch {
 	case cmd.Type == protocol.CommandDatabase && cmd.Database != nil:
-		return cmd.Database.Op != protocol.DatabaseOverviewOp
+		return cmd.Database.Op != protocol.DatabaseOverviewOp && cmd.Database.Op != protocol.DatabaseReplicationOp
 	case cmd.Type == protocol.CommandBackup && cmd.Backup != nil:
 		return cmd.Backup.Op != protocol.BackupSync
 	case cmd.Type == protocol.CommandBucket && cmd.Bucket != nil:
@@ -211,6 +272,7 @@ func (a *Agent) poll(ctx context.Context) ([]protocol.Command, error) {
 	if err != nil {
 		return nil, err
 	}
+	req.Header.Set(protocol.AgentHeader, a.name)
 	resp, err := a.HTTP.Do(req)
 	if err != nil {
 		return nil, err
@@ -228,6 +290,31 @@ func (a *Agent) poll(ctx context.Context) ([]protocol.Command, error) {
 		return nil, fmt.Errorf("decode commands: %w", err)
 	}
 	return cmds, nil
+}
+
+// deliver sends a command's result: once more when the server could not be
+// reached, as an answer may be of minutes of work; and when the server, or
+// a proxy before it, would not take it, as too large, it says so in its
+// place, so that whoever waits for it hears why at once.
+func (a *Agent) deliver(ctx context.Context, res protocol.Result) error {
+	for try := 0; ; try++ {
+		err := a.sendResult(ctx, res)
+		var refused *refusal
+		switch {
+		case err == nil || ctx.Err() != nil || try == 3:
+			return err
+		case !errors.As(err, &refused) || refused.code >= 500 || refused.code == http.StatusTooManyRequests:
+			if !sleep(ctx, a.retryAfter<<try) {
+				return err
+			}
+		case refused.code == http.StatusNotFound || !res.OK:
+			// Nobody waits for it any more, or it will not take this either.
+			return err
+		default:
+			a.Log.Warn("the server did not take a result", "id", res.CommandID, "bytes", len(res.Output), "err", err)
+			res = protocol.Result{CommandID: res.CommandID, Error: fmt.Sprintf("the agent's answer, of %d KiB, was not taken: %s", len(res.Output)>>10, refused.status)}
+		}
+	}
 }
 
 func (a *Agent) sendResult(ctx context.Context, res protocol.Result) error {
@@ -251,9 +338,18 @@ func (a *Agent) sendResult(ctx context.Context, res protocol.Result) error {
 	return nil
 }
 
+// refusal is an answer of the server that is not a success.
+type refusal struct {
+	code   int
+	status string
+	text   string
+}
+
+func (r *refusal) Error() string { return "server returned " + r.status + ": " + r.text }
+
 func statusError(resp *http.Response) error {
 	b, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
-	return fmt.Errorf("server returned %s: %s", resp.Status, strings.TrimSpace(string(b)))
+	return &refusal{code: resp.StatusCode, status: resp.Status, text: strings.TrimSpace(string(b))}
 }
 
 // drain lets the connection be reused for the next request.

@@ -3,6 +3,7 @@ package query
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"math"
 	"sort"
 	"strings"
@@ -323,5 +324,87 @@ func TestStringEscapes(t *testing.T) {
 		if err != nil || again.Matchers[0].Value != want {
 			t.Errorf("%s prints as %s, which reads back as %v %v", q, vs.String(), again, err)
 		}
+	}
+}
+
+// What a real Prometheus answers to these, where rounding, an infinite
+// neighbour or an offset once gave something else here.
+func TestAsPrometheus(t *testing.T) {
+	flat := func(a float64) func(int64) float64 { return func(int64) float64 { return a } }
+	inf := math.Inf(1)
+	db := fakeDB{
+		series("tenth", map[string]string{"pod": "a"}, 600, flat(0.1)),
+		series("tenth", map[string]string{"pod": "b"}, 600, flat(0.1)),
+		series("tenth", map[string]string{"pod": "c"}, 600, flat(0.1)),
+		series("odd", map[string]string{"pod": "a"}, 600, flat(1)),
+		series("odd", map[string]string{"pod": "b"}, 600, flat(2)),
+		series("odd", map[string]string{"pod": "c"}, 600, flat(inf)),
+		series("grows", map[string]string{"pod": "a"}, 600, func(k int64) float64 { return float64(k * 15) }),
+		series("before", map[string]string{"pod": "a"}, 600, flat(-0.5)),
+		series("third", map[string]string{"pod": "a"}, 600, flat(0.3)),
+	}
+	for q, want := range map[string]float64{
+		`deriv(tenth{pod="a"}[5m])`:                         0,
+		`stddev_over_time(tenth{pod="a"}[5m])`:              0,
+		`stdvar(tenth)`:                                     0,
+		`sum_over_time(tenth{pod="a"}[150s])`:               1, // ten samples
+		`avg_over_time(tenth{pod="a"}[5m])`:                 0.1,
+		`quantile(0.5, odd)`:                                2,
+		`quantile(0, odd{pod!="a"})`:                        2,
+		`predict_linear(grows[2m], 60)`:                     660,
+		`predict_linear(grows[2m] offset 5m, 60)`:           660, // as seen from now, not from then
+		`day_of_week(before)`:                               3,   // a moment before 1970 began
+		`round(third, 0.1)`:                                 0.3,
+		`predict_linear(tenth{pod="a"}[5m] offset 1m, 600)`: 0.1,
+	} {
+		res, err := NewEngine(db).Range(context.Background(), q, 600*sec, 600*sec, 1, nil)
+		if err != nil || len(res.Series) != 1 {
+			t.Errorf("%s: %v, %v", q, res, err)
+			continue
+		}
+		if got := res.Series[0].Values.V[0]; got != want {
+			t.Errorf("%s = %v, want exactly %v", q, got, want)
+		}
+	}
+}
+
+// Prometheus refuses to pair series that fit several of the other side;
+// here they are paired, and it is said.
+func TestAmbiguousMatches(t *testing.T) {
+	for q, warns := range map[string]bool{
+		`mem * on (pod) group_left http_requests_total{pod="b"}`:              false,
+		`mem * on (pod) http_requests_total{code="200"}`:                      false,
+		`http_requests_total / on (pod) group_left mem`:                       false,
+		`mem * on (pod) group_left (code) http_requests_total`:                true, // two codes of pod a
+		`http_requests_total * on (pod) mem`:                                  true, // two of them, and one to one
+		`http_requests_total > on (pod) group_right (code) mem`:               true,
+		`mem and on (pod) http_requests_total`:                                false,
+		`mem * on (pod) group_left http_requests_total{code="500"}`:           false,
+		`mem + on (pod) group_left (code) (http_requests_total > 1000000000)`: false, // none there at the moment
+	} {
+		res, err := NewEngine(testDB()).Range(context.Background(), q, 600*sec, 600*sec, 1, nil)
+		if err != nil {
+			t.Errorf("%s: %v", q, err)
+			continue
+		}
+		if got := len(res.Warnings) > 0; got != warns {
+			t.Errorf("%s: warnings %q, wanted some: %t", q, res.Warnings, warns)
+		}
+	}
+}
+
+func TestWarningsAreBounded(t *testing.T) {
+	var db fakeDB
+	for i := 0; i < 100; i++ {
+		ls := map[string]string{"pod": fmt.Sprint(i)}
+		one := func(int64) float64 { return 1 }
+		db = append(db, series("a", ls, 600, one), series("b", ls, 600, one))
+	}
+	res, err := NewEngine(db).Range(context.Background(), `abs({__name__=~"a|b"})`, 600*sec, 600*sec, 1, nil)
+	if err != nil || len(res.Series) != 100 {
+		t.Fatal(res, err)
+	}
+	if n := len(res.Warnings); n != maxWarnings+1 || res.Warnings[n-1] != "and 80 more warnings" {
+		t.Fatalf("%d warnings, the last %q", n, res.Warnings[n-1])
 	}
 }

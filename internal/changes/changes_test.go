@@ -51,6 +51,8 @@ func TestObserve(t *testing.T) {
 		[]protocol.Node{node2}, []protocol.CronJob{cron2})
 	failed.Errors = []string{"deployments: forbidden"}
 	l.Observe("prod", failed, now.Add(2*time.Minute))
+	// Nor when a part of the report broke down, whichever lists it was of.
+	l.Observe("prod", &protocol.Snapshot{Errors: []string{protocol.PartPanicked + ": it failed unexpectedly"}}, now.Add(2*time.Minute))
 	if got := summary(l.Recent(func(c Change) bool { return c.Time.After(now.Add(time.Minute)) }, 10)); got != "StatefulSet/db created >; StatefulSet/db2 created >" {
 		t.Errorf("after a failed list: %s", got)
 	}
@@ -66,5 +68,67 @@ func TestObserve(t *testing.T) {
 	l.Observe("dev", snap(web, api, nil, nil), now)
 	if got := l.Recent(nil, 1); len(got) != 1 || !got[0].Time.Equal(now.Add(3*time.Minute).UTC()) {
 		t.Errorf("newest first: %+v", got)
+	}
+}
+
+// What an agent could not list when the server started was not created
+// once it can.
+func TestAFirstListThatFailed(t *testing.T) {
+	now := time.Now()
+	web := protocol.Workload{Kind: "Deployment", Namespace: "a", Name: "web", Desired: 2, Images: []string{"web:1"}}
+	api := protocol.Workload{Kind: "Deployment", Namespace: "b", Name: "api", Desired: 1, Images: []string{"api:1"}}
+	full := func() *protocol.Snapshot {
+		return snap(web, api, []protocol.Node{{Name: "n1", Ready: true}}, []protocol.CronJob{{Namespace: "a", Name: "backup", Schedule: "0 3 * * *"}})
+	}
+	for _, errs := range [][]string{
+		{"deployments: not now", "nodes: not now", "cronjobs: not now"},
+		{protocol.PartPanicked + ": it failed unexpectedly"},
+	} {
+		l := New()
+		l.Observe("prod", &protocol.Snapshot{Errors: errs}, now)
+		l.Observe("prod", &protocol.Snapshot{Errors: []string{"deployments: not now either"}, Nodes: full().Nodes, CronJobs: full().CronJobs}, now)
+		l.Observe("prod", full(), now)
+		if got := l.Recent(nil, 10); len(got) != 0 {
+			t.Errorf("after %q: %s", errs, summary(got))
+		}
+		more := full()
+		more.Workloads = append(more.Workloads, protocol.Workload{Kind: "Deployment", Namespace: "a", Name: "new"})
+		l.Observe("prod", more, now)
+		if got := summary(l.Recent(nil, 10)); got != "Deployment/new created >" {
+			t.Errorf("one created later: %s", got)
+		}
+	}
+	// A list that was read before is known, also when it fails once.
+	l := New()
+	l.Observe("prod", full(), now)
+	l.Observe("prod", &protocol.Snapshot{Errors: []string{"deployments: not now", "nodes: not now", "cronjobs: not now"}}, now)
+	more := full()
+	more.Workloads = append(more.Workloads, protocol.Workload{Kind: "Deployment", Namespace: "a", Name: "new"})
+	l.Observe("prod", more, now)
+	if got := summary(l.Recent(nil, 10)); got != "Deployment/new created >" {
+		t.Errorf("one created while the list failed: %s", got)
+	}
+}
+
+// Of an agent that sees some namespaces, one that cannot be read does not
+// keep the others' changes from being told.
+func TestANamespaceThatCannotBeListed(t *testing.T) {
+	now := time.Now()
+	l := New()
+	web := protocol.Workload{Kind: "Deployment", Namespace: "a", Name: "web", Desired: 2, Images: []string{"web:1"}}
+	api := protocol.Workload{Kind: "Deployment", Namespace: "b", Name: "api", Desired: 1, Images: []string{"api:1"}}
+	clean := protocol.CronJob{Namespace: "a", Name: "clean", Schedule: "0 3 * * *"}
+	report := protocol.CronJob{Namespace: "b", Name: "report", Schedule: "0 4 * * *"}
+	l.Observe("prod", snap(web, api, nil, []protocol.CronJob{clean, report}), now)
+	web.Images, clean.Schedule = []string{"web:2"}, "0 5 * * *"
+	l.Observe("prod", &protocol.Snapshot{Workloads: []protocol.Workload{web}, CronJobs: []protocol.CronJob{clean},
+		Errors: []string{"deployments in b: forbidden", "cronjobs in b: forbidden"}}, now)
+	const want = "CronJob/clean schedule 0 3 * * *>0 5 * * *; Deployment/web image web:1>web:2"
+	if got := summary(l.Recent(nil, 10)); got != want {
+		t.Errorf("while b cannot be listed: %s", got)
+	}
+	l.Observe("prod", snap(web, api, nil, []protocol.CronJob{clean, report}), now)
+	if got := l.Recent(nil, 10); len(got) != 2 {
+		t.Errorf("listed again: %s", summary(got))
 	}
 }

@@ -18,8 +18,12 @@ import (
 	"github.com/BerkeKartal/kartal-gozu/internal/tsdb"
 )
 
-// MaxSteps bounds the moments of one query, as the metric store's do.
-const MaxSteps = 11000
+// MaxSteps bounds the moments of one query, and maxPoints the values of
+// all its series, as the metric store's do.
+const (
+	MaxSteps  = 11000
+	maxPoints = 10_000_000
+)
 
 // promAnswer is the envelope of Prometheus's API.
 type promAnswer struct {
@@ -75,6 +79,10 @@ func (c *Client) PromRange(ctx context.Context, src settings.DataSource, q strin
 	}
 	if err := json.Unmarshal(data, &m); err != nil {
 		return nil, fmt.Errorf("the source's answer: %w", err)
+	}
+	// Each series takes room for every step, however few values it has.
+	if int64(len(m.Result))*n > maxPoints {
+		return nil, &QueryError{query.ErrTooMuch}
 	}
 	res := &query.Result{Start: start, End: start + (n-1)*step, Step: step, Series: []query.Series{}, Warnings: warnings}
 	for _, r := range m.Result {

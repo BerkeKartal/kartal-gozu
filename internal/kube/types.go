@@ -158,7 +158,8 @@ type PersistentVolumeClaim struct {
 type Job struct {
 	Metadata Meta `json:"metadata"`
 	Spec     struct {
-		Completions *int32 `json:"completions"`
+		Completions *int32      `json:"completions"`
+		Template    PodTemplate `json:"template"`
 	} `json:"spec"`
 	Status struct {
 		Succeeded      int32      `json:"succeeded"`
@@ -295,10 +296,11 @@ type PodTemplate struct {
 	Spec struct {
 		// HostNetwork puts the pods on their node's network: their ports
 		// are the node's.
-		HostNetwork  bool              `json:"hostNetwork"`
-		Containers   []Container       `json:"containers"`
-		NodeSelector map[string]string `json:"nodeSelector"`
-		Affinity     *Affinity         `json:"affinity"`
+		HostNetwork    bool              `json:"hostNetwork"`
+		InitContainers []Container       `json:"initContainers"`
+		Containers     []Container       `json:"containers"`
+		NodeSelector   map[string]string `json:"nodeSelector"`
+		Affinity       *Affinity         `json:"affinity"`
 	} `json:"spec"`
 }
 
@@ -431,6 +433,7 @@ type Pod struct {
 	Metadata Meta `json:"metadata"`
 	Spec     struct {
 		NodeName         string      `json:"nodeName"`
+		HostNetwork      bool        `json:"hostNetwork"`
 		Containers       []Container `json:"containers"`
 		InitContainers   []Container `json:"initContainers"`
 		ImagePullSecrets []struct {

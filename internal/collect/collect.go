@@ -18,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/BerkeKartal/kartal-gozu/internal/guard"
 	"github.com/BerkeKartal/kartal-gozu/internal/promtext"
 	"github.com/BerkeKartal/kartal-gozu/internal/protocol"
 	"github.com/BerkeKartal/kartal-gozu/internal/settings"
@@ -184,7 +185,7 @@ func (c *Collector) Round(ctx context.Context) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			c.readCluster(ctx, cluster, list)
+			_ = guard.Do(c.log, "collecting metrics", func() { c.readCluster(ctx, cluster, list) })
 		}()
 	}
 	wg.Wait()
@@ -230,7 +231,9 @@ func (c *Collector) readCluster(ctx context.Context, cluster string, list []sett
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			c.set(t, c.readTarget(ctx, cluster, t, ps, sem))
+			if err := guard.Do(c.log, "collecting metrics", func() { c.set(t, c.readTarget(ctx, cluster, t, ps, sem)) }); err != nil {
+				c.set(t, Status{Last: c.Now().UnixMilli(), Error: err.Error()})
+			}
 		}()
 	}
 	wg.Wait()

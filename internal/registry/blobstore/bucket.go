@@ -207,6 +207,9 @@ func (b *Bucket) Stat(ctx context.Context, name string) (*protocol.BucketFile, e
 	default:
 		return nil, s3Error(resp)
 	}
+	if resp.ContentLength < 0 {
+		return nil, errors.New("the storage does not say how large the file is")
+	}
 	mod, _ := http.ParseTime(resp.Header.Get("Last-Modified"))
 	return &protocol.BucketFile{Name: name, Bytes: resp.ContentLength, Modified: mod.UTC(), ETag: resp.Header.Get("ETag"), Class: class(resp.Header.Get("X-Amz-Storage-Class"))}, nil
 }

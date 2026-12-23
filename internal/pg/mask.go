@@ -16,9 +16,9 @@ func MaskSQL(sql string) string {
 		c := sql[i]
 		switch {
 		case c == '\'':
-			// Whether \ escapes in it depends on the server; taken as if
-			// it did, at worst more is left out.
-			escaped := i > 0 && (sql[i-1] == 'E' || sql[i-1] == 'e')
+			// \ escapes in E'...' alone, where the E is a word of its own:
+			// like'a\' ends at its second quote.
+			escaped := i > 0 && (sql[i-1] == 'E' || sql[i-1] == 'e') && (i == 1 || !word(sql[i-2]))
 			for i++; i < len(sql); i++ {
 				if escaped && sql[i] == '\\' {
 					i++
@@ -57,11 +57,7 @@ func MaskSQL(sql string) string {
 				i = len(sql)
 			}
 		case strings.HasPrefix(sql[i:], "/*"):
-			if k := strings.Index(sql[i+2:], "*/"); k >= 0 {
-				i += k + 4
-			} else {
-				i = len(sql)
-			}
+			i += CommentLength(sql[i:])
 		case c == '"':
 			j := strings.IndexByte(sql[i+1:], '"')
 			if j < 0 {
@@ -87,6 +83,23 @@ func MaskSQL(sql string) string {
 		}
 	}
 	return b.String()
+}
+
+// CommentLength is how long the /* comment */ is that a statement starts
+// with: comments nest in PostgreSQL. One that does not end is all of it.
+func CommentLength(sql string) int {
+	depth, i := 1, 2
+	for depth > 0 && i < len(sql) {
+		switch {
+		case strings.HasPrefix(sql[i:], "/*"):
+			depth, i = depth+1, i+2
+		case strings.HasPrefix(sql[i:], "*/"):
+			depth, i = depth-1, i+2
+		default:
+			i++
+		}
+	}
+	return i
 }
 
 // secretive are the words of statements that may hold a password or a key.

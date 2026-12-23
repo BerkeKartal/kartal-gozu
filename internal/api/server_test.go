@@ -7,9 +7,11 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/BerkeKartal/kartal-gozu/internal/protocol"
 	"github.com/BerkeKartal/kartal-gozu/internal/store"
 )
 
@@ -66,6 +68,34 @@ func TestReportTrustsTheTokenNotThePayload(t *testing.T) {
 	}
 }
 
+// The server knows the agents of a cluster apart by what they call
+// themselves: a command taken by one that is gone is answered.
+func TestAnAgentThatRestarted(t *testing.T) {
+	st, h := newTestServer()
+	now := time.Now()
+	st.Now = func() time.Time { return now }
+	ch, cancel, err := st.Enqueue("demo", protocol.Command{ID: "scan"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cancel()
+	for _, name := range []string{"one", "two"} {
+		req := httptest.NewRequest(http.MethodGet, "/agent/v1/commands", nil)
+		req.Header.Set("Authorization", "Bearer "+agentTok)
+		req.Header.Set(protocol.AgentHeader, name)
+		h.ServeHTTP(httptest.NewRecorder(), req)
+		now = now.Add(2 * time.Minute)
+	}
+	select {
+	case res := <-ch:
+		if !strings.Contains(res.Error, "restarted") {
+			t.Errorf("%+v", res)
+		}
+	default:
+		t.Error("who waits for the command is told nothing")
+	}
+}
+
 func TestEscapedNamesSurviveThePrefix(t *testing.T) {
 	_, h := newTestServer()
 	// %2F must stay part of the name instead of becoming a path separator.
@@ -103,5 +133,18 @@ func TestPollWaitIsCapped(t *testing.T) {
 	}
 	if took := time.Since(start); took > 3*time.Second {
 		t.Errorf("poll held for %v despite MaxPollWait=1s", took)
+	}
+}
+
+// A part of the periodic work that fails does not keep the others from
+// their turn, nor ends the server.
+func TestPeriodicWorkGoesOn(t *testing.T) {
+	_, h := newTestServer()
+	var did []string
+	h.(*Server).lookAt(
+		func(time.Time) { did = append(did, "first"); panic("a bug") },
+		func(now time.Time) { did = append(did, now.Format("2006")) })
+	if len(did) != 2 || did[1] != time.Now().Format("2006") {
+		t.Errorf("what was done: %v", did)
 	}
 }

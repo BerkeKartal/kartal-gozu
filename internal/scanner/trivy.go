@@ -19,6 +19,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 // Config sets a Service up.
@@ -70,7 +71,9 @@ type Service struct {
 	updated     chan struct{} // closed when the update under way ends
 	lastUpdate  *time.Time
 	updateError string
-	version     string
+	// last is what the scanner last said of itself, for who asks while its
+	// databases are being replaced.
+	last Status
 }
 
 // New makes a Service.
@@ -251,10 +254,18 @@ func trimLog(l string) string {
 			l = strings.TrimSpace(l[i+len(level):])
 		}
 	}
-	if len(l) > 600 {
-		l = l[:600] + "…"
+	return cut(l, 600)
+}
+
+// cut shortens a text to about n bytes, between its characters.
+func cut(s string, n int) string {
+	if len(s) <= n {
+		return s
 	}
-	return l
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n] + "…"
 }
 
 // ---------------------------------------------------------------- status
@@ -279,7 +290,33 @@ func (m *trivyMeta) status() *DBStatus {
 	return &DBStatus{UpdatedAt: m.UpdatedAt, NextUpdate: m.NextUpdate, DownloadedAt: m.DownloadedAt}
 }
 
-// Status is the scanner's state: Trivy's version and its databases.
+// Now is the scanner's state at once: while its databases are being
+// replaced, which takes minutes and which nothing may read meanwhile, what
+// it last said of them.
+func (s *Service) Now(ctx context.Context) (Status, error) {
+	if s.db.TryRLock() {
+		s.db.RUnlock()
+		return s.Status(ctx)
+	}
+	s.mu.Lock()
+	st := s.running(s.last)
+	s.mu.Unlock()
+	if st.Scanner == "" {
+		st.Scanner = "Trivy"
+	}
+	return st, nil
+}
+
+// running fills in what the scanner does now; the lock is held.
+func (s *Service) running(st Status) Status {
+	st.DBRepository, st.JavaDBRepository = s.cfg.DBRepository, s.cfg.JavaDBRepository
+	st.Scanning, st.Waiting, st.Workers = s.scanning, s.waiting, s.cfg.Workers
+	st.Updating, st.LastUpdate, st.UpdateError = s.updating, s.lastUpdate, s.updateError
+	return st
+}
+
+// Status is the scanner's state: Trivy's version and its databases. It
+// waits for an update of them to end.
 func (s *Service) Status(ctx context.Context) (Status, error) {
 	s.db.RLock()
 	out, err := s.run(ctx, []string{"version", "--format", "json", "--cache-dir", s.cfg.CacheDir})
@@ -293,10 +330,8 @@ func (s *Service) Status(ctx context.Context) (Status, error) {
 	}
 	v.Version = strings.TrimPrefix(v.Version, "v")
 	s.mu.Lock()
-	s.version = v.Version
-	st := Status{Scanner: "Trivy " + v.Version, DB: v.VulnerabilityDB.status(), JavaDB: v.JavaDB.status(),
-		DBRepository: s.cfg.DBRepository, JavaDBRepository: s.cfg.JavaDBRepository,
-		Scanning: s.scanning, Waiting: s.waiting, Workers: s.cfg.Workers, Updating: s.updating, LastUpdate: s.lastUpdate, UpdateError: s.updateError}
+	s.last = Status{Scanner: "Trivy " + v.Version, DB: v.VulnerabilityDB.status(), JavaDB: v.JavaDB.status()}
+	st := s.running(s.last)
 	s.mu.Unlock()
 	if compromised[v.Version] {
 		return st, ErrCompromised
@@ -366,14 +401,22 @@ func (s *Service) lastUpdateError() string {
 func (s *Service) updateDB(ctx context.Context) error {
 	// An update outlives the call that asked for it, which may give up
 	// waiting; half a database would be worse.
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Minute)
-	defer cancel()
+	// Its time runs once the scans under way are done with the databases.
 	s.db.Lock()
 	defer s.db.Unlock()
-	if _, err := s.run(ctx, []string{"image", "--download-db-only", "--cache-dir", s.cfg.CacheDir}); err != nil {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Minute)
+	defer cancel()
+	// What is downloaded lies here first, near a gigabyte of it: as a scan's
+	// layers, it is removed also when the time was up.
+	dir, err := os.MkdirTemp("", scanDir)
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(dir)
+	if _, err := s.run(ctx, []string{"image", "--download-db-only", "--cache-dir", s.cfg.CacheDir}, "TMPDIR="+dir); err != nil {
 		return fmt.Errorf("downloading the vulnerability DB: %w", err)
 	}
-	if _, err := s.run(ctx, []string{"image", "--download-java-db-only", "--cache-dir", s.cfg.CacheDir}); err != nil {
+	if _, err := s.run(ctx, []string{"image", "--download-java-db-only", "--cache-dir", s.cfg.CacheDir}, "TMPDIR="+dir); err != nil {
 		return fmt.Errorf("downloading the Java DB: %w", err)
 	}
 	s.cfg.Log.Info("the vulnerability databases are updated")
@@ -381,6 +424,24 @@ func (s *Service) updateDB(ctx context.Context) error {
 }
 
 // ---------------------------------------------------------------- scans
+
+// scanDir starts the names of the directories the scans, and the updates of
+// the databases, work in.
+const scanDir = "kartal-scan-"
+
+// Sweep removes what scans left behind that a crash cut short: only to be
+// called as the scanner starts, before any scan.
+func Sweep(log *slog.Logger) {
+	left, _ := filepath.Glob(filepath.Join(os.TempDir(), scanDir+"*"))
+	for _, dir := range left {
+		if err := os.RemoveAll(dir); err != nil {
+			log.Warn("removing what a scan left behind", "dir", dir, "err", err)
+		}
+	}
+	if len(left) > 0 {
+		log.Info("removed what scans left behind", "scans", len(left))
+	}
+}
 
 // imageRE is an image by digest: host[:port]/path@sha256:hex.
 var imageRE = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?(?::[0-9]{1,5})?(?:/[a-z0-9]+(?:(?:\.|_|__|-+)[a-z0-9]+)*)+@sha256:[a-f0-9]{64}$`)
@@ -438,11 +499,14 @@ func (s *Service) Scan(ctx context.Context, req Request) (Result, error) {
 		return Result{}, fmt.Errorf("the scanner has no vulnerability DB yet: %s", s.lastUpdateError())
 	}
 
-	ctx, cancel := context.WithTimeout(ctx, s.cfg.Timeout)
-	defer cancel()
+	// The scan's time runs once the databases are there, whose update takes
+	// minutes.
 	s.db.RLock()
 	defer s.db.RUnlock()
-	dir, err := os.MkdirTemp("", "kartal-scan-")
+	tooLong := fmt.Errorf("the scan was not done in %s; a big image may need a longer KARTAL_SCANNER_TIMEOUT (20m at most, when the registry gives up)", s.cfg.Timeout)
+	ctx, cancel := context.WithTimeoutCause(ctx, s.cfg.Timeout, tooLong)
+	defer cancel()
+	dir, err := os.MkdirTemp("", scanDir)
 	if err != nil {
 		return Result{}, err
 	}
@@ -454,7 +518,9 @@ func (s *Service) Scan(ctx context.Context, req Request) (Result, error) {
 	}
 	args := []string{"image", "--format", "json", "--list-all-pkgs", "--scanners", scanners,
 		"--skip-db-update", "--skip-java-db-update", "--cache-dir", s.scanCache(slot),
-		"--timeout", s.cfg.Timeout.String(), "--output", report}
+		// Trivy is ended at the timeout; its own comes later, so that who
+		// asked is told in words.
+		"--timeout", (s.cfg.Timeout + time.Minute).String(), "--output", report}
 	if !s.cfg.NoSecrets {
 		// Trivy's own rules for secrets, and those for configuration files
 		// (secretrules.go).
@@ -474,8 +540,14 @@ func (s *Service) Scan(ctx context.Context, req Request) (Result, error) {
 	if req.Username != "" {
 		env = append(env, "TRIVY_USERNAME="+req.Username, "TRIVY_PASSWORD="+req.Password)
 	}
+	// The layers Trivy unpacks go here too, to be removed with the rest: one
+	// ended at its timeout leaves them behind, gigabytes of them.
+	env = append(env, "TMPDIR="+dir)
 	started := time.Now()
 	if _, err := s.run(ctx, args, env...); err != nil {
+		if context.Cause(ctx) == tooLong {
+			err = tooLong
+		}
 		return Result{}, err
 	}
 	raw, err := os.ReadFile(report)
@@ -574,9 +646,7 @@ func Trim(raw []byte) (Report, error) {
 					out.Score = max(out.Score, c.V3Score, c.V40Score)
 				}
 			}
-			if len(out.Title) > 200 {
-				out.Title = out.Title[:200] + "…"
-			}
+			out.Title = cut(out.Title, 200)
 			rep.Vulnerabilities = append(rep.Vulnerabilities, out)
 		}
 		for _, x := range r.Secrets {
@@ -597,7 +667,7 @@ func Trim(raw []byte) (Report, error) {
 	}
 	for i := range rep.Secrets {
 		x := &rep.Secrets[i]
-		x.Match, x.Layer = shownMatch(x.Match), layerStep(x.Layer)
+		x.Match, x.Layer = shownMatch(x.Rule, x.Match), layerStep(x.Layer)
 	}
 	return rep, nil
 }
@@ -639,7 +709,7 @@ func (s *Service) Handler() http.Handler {
 		apiJSON(w, http.StatusOK, st)
 	})
 	mux.HandleFunc("GET /status", func(w http.ResponseWriter, r *http.Request) {
-		st, err := s.Status(r.Context())
+		st, err := s.Now(r.Context())
 		if err != nil {
 			apiError(w, http.StatusServiceUnavailable, err.Error())
 			return

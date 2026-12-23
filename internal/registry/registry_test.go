@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/BerkeKartal/kartal-gozu/internal/auth"
 	"github.com/BerkeKartal/kartal-gozu/internal/registry/blobstore"
@@ -318,6 +320,30 @@ func TestPushRefusals(t *testing.T) {
 	}
 }
 
+// forgetful is a store that cannot be asked about a blob it just took.
+type forgetful struct{ blobstore.Store }
+
+func (forgetful) Stat(string) (int64, error) { return 0, errors.New("the bucket does not answer") }
+
+// A blob's size is what was uploaded, whether or not the store can be asked
+// for it again.
+func TestAnUploadsSize(t *testing.T) {
+	e := newEnv(t)
+	files, err := blobstore.NewFile(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.reg.cfg.Store = forgetful{files}
+	ci := e.token("ci", "repository:shop/web:pull,push")
+	content := []byte("a whole blob")
+	if a := e.do("POST", "/v2/shop/web/blobs/uploads/?digest="+url.QueryEscape(blobstore.Digest(content)), ci, content); a.code != 201 {
+		t.Fatalf("%d %s", a.code, a.body)
+	}
+	if size, n := e.db.StoreUsage(""); size != int64(len(content)) || n != 1 {
+		t.Errorf("recorded: %d bytes of %d blobs", size, n)
+	}
+}
+
 func TestMonolithicAndMount(t *testing.T) {
 	e := newEnv(t)
 	ci := e.token("ci", "repository:shop/web:pull,push", "repository:shop/api:pull,push", "repository:infra/proxy:pull,push")
@@ -571,5 +597,34 @@ func TestProjectRules(t *testing.T) {
 	}
 	if a := e.do("PUT", "/admin/v1/projects/shop", "admin-secret", []byte(`{"quota":-1}`)); a.code != 400 {
 		t.Errorf("a quota below zero: %d %s", a.code, a.body)
+	}
+}
+
+// Expired tokens go now and then, not at each new token: looking through
+// all of them for every one would hold up every request.
+func TestExpiredTokensAreSweptNowAndThen(t *testing.T) {
+	now := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	s := &Server{tokens: map[string]*grant{}, now: func() time.Time { return now }}
+	expired := func() {
+		for i := range 1100 {
+			s.tokens["old-"+strconv.Itoa(i)] = &grant{expires: now.Add(-time.Second)}
+		}
+	}
+	issue := func() int {
+		s.issue(httptest.NewRecorder(), &grant{expires: now.Add(time.Hour)})
+		return len(s.tokens)
+	}
+	expired()
+	if n := issue(); n != 1 {
+		t.Errorf("%d tokens after the first look", n)
+	}
+	expired()
+	now = now.Add(30 * time.Second)
+	if n := issue(); n != 1102 {
+		t.Errorf("%d tokens: looked through again too soon", n)
+	}
+	now = now.Add(time.Minute)
+	if n := issue(); n != 3 {
+		t.Errorf("%d tokens a minute later", n)
 	}
 }

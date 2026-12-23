@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,6 +18,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/BerkeKartal/kartal-gozu/internal/guard"
 	"github.com/BerkeKartal/kartal-gozu/internal/logstore"
 )
 
@@ -60,6 +63,9 @@ func (s *Sender) Send(ctx context.Context, b *Batch) error {
 	req.Header.Set("Authorization", "Bearer "+s.Token)
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Content-Encoding", "gzip")
+	if b.name != "" {
+		req.Header.Set(logstore.BatchHeader, b.name)
+	}
 	if s.UserAgent != "" {
 		req.Header.Set("User-Agent", s.UserAgent)
 	}
@@ -114,6 +120,9 @@ type Shipper struct {
 	MaxBatch int
 	// Idle is how long it waits when there was nothing new: a second.
 	Idle time.Duration
+	// Finish is how long a batch on its way may still take when it is told
+	// to stop: ten seconds.
+	Finish time.Duration
 	// Sent is called after each batch kartal-logs took.
 	Sent func(lines int)
 }
@@ -125,6 +134,9 @@ func (s *Shipper) Run(ctx context.Context) error {
 	}
 	if s.Idle <= 0 {
 		s.Idle = time.Second
+	}
+	if s.Finish <= 0 {
+		s.Finish = 10 * time.Second
 	}
 	pos, err := LoadPositions(s.State)
 	if err != nil {
@@ -139,9 +151,13 @@ func (s *Shipper) Run(ctx context.Context) error {
 	}
 	defer save()
 	saved := time.Now()
+	// Told to stop while kartal-logs takes a batch, it hears whether it did:
+	// otherwise the same lines would be sent again by the next one.
+	sending, end := guard.After(ctx, s.Finish)
+	defer end()
 	for ctx.Err() == nil {
 		b := s.Tailer.Read(s.MaxBatch)
-		if b.Lines > 0 && !s.send(ctx, b) {
+		if b.Lines > 0 && !s.send(ctx, sending, b) {
 			return nil
 		}
 		s.Tailer.Commit(b)
@@ -157,12 +173,17 @@ func (s *Shipper) Run(ctx context.Context) error {
 }
 
 // send sends a batch until kartal-logs takes or refuses it; false when ctx
-// ended first.
-func (s *Shipper) send(ctx context.Context, b *Batch) bool {
+// ended first. sending ends a little after ctx.
+func (s *Shipper) send(ctx, sending context.Context, b *Batch) bool {
+	// Named, a batch that was taken, but whose answer was lost, is not kept
+	// again.
+	name := make([]byte, 16)
+	rand.Read(name)
+	b.name = hex.EncodeToString(name)
 	backoff := time.Second
 	failures := 0
 	for {
-		err := s.Sender.Send(ctx, b)
+		err := s.Sender.Send(sending, b)
 		switch {
 		case err == nil:
 			if failures > 0 {

@@ -58,8 +58,23 @@ const SecretCategory = "Kartal"
 
 // standIn is how a value that is filled in later starts: ${X}, $(X), $X,
 // #{X}# (Octopus), {{ x }} (templates), __X__ (token replacement), %X%,
-// <your-password>, [X], or what is masked already.
-const standIn = `(?:\$\{|\$\(|\$[A-Za-z_]|#\{|\{\{|__[A-Za-z]|%[A-Za-z_(]|<[A-Za-z]|\[[A-Za-z_]|\*{3,})`
+// <your-password>, [X], or what is masked already; or that is kept
+// elsewhere: !vault (Ansible), !secret, !Ref, a command in backticks, and
+// the names of secrets in AWS, 1Password and Azure Key Vault.
+const standIn = `(?:\$\{|\$\(|\$[A-Za-z_]|#\{|\{\{|__[A-Za-z]|%[A-Za-z_(]|<[A-Za-z]|\[[A-Za-z_]|\*{3,}|` +
+	`!(?:vault|secret|include|env|ENV|Ref|GetAtt|Sub)\b|\x60|arn:aws|op://|@Microsoft\.KeyVault\()`
+
+// What follows is a value whole, however it is written: a part of a secret
+// that a rule leaves out of its group is a part Trivy does not mask.
+const (
+	// jsonValue is in double quotes, what it holds escaped by backslashes.
+	jsonValue = `(?:[^"\\\s]|\\\S)`
+	// lineValue is the value of a line of an environment, properties or
+	// YAML file: in quotes, or up to the end of the line (a space and what
+	// follows may be more of it, or a comment: that is masked as well).
+	lineValue = `(?:"(?:[^"\\\s]|\\\S|""){4,}(?:[^"\\\r\n]|\\[^\r\n]|"")*"\S*|'(?:[^'\s]|''){4,}(?:[^'\r\n]|'')*'\S*|` +
+		`[^\s"'#]\S{3,}(?:[^\r\n]*\S)?|["'][^\s"'][^\r\n]{2,}\S)`
+)
 
 // secretName is what names a secret in a key: DB_PASSWORD, SmtpPwd,
 // ClientSecret, ApiKey, access_key, PrivateKey, SigningKey, AuthToken.
@@ -85,7 +100,7 @@ var secretRules = []secretRule{
 		Title: "Password in a connection string",
 		Path:  configFiles, Keywords: []string{"password", "pwd"},
 		// Password=…; or Pwd=…, as ADO.NET, ODBC and JDBC write them.
-		Regex:           `(?i)(?:^|[;"'\s{])(?:password|pwd)\s*=\s*(?P<secret>[^;"'\s<>{}]{3,})`,
+		Regex:           `(?i)(?:^|[;"'\s{])(?:password|pwd)\s*=\s*(?P<secret>[^;"'\s<>{}][^;"\s<]+(?:[^;"\r\n<]*[^;"'\s<])?)`,
 		SecretGroupName: "secret",
 		AllowRules: []allowRule{thirdParty, systemFiles,
 			{ID: "kartal-stand-in", Description: "a value filled in later", Regex: `(?i)(?:password|pwd)\s*=\s*` + standIn}},
@@ -96,7 +111,7 @@ var secretRules = []secretRule{
 		Path:  `(?i)\.json$`, Keywords: []string{"password", "passwd", "pwd", "secret", "key", "token"},
 		// "SmtpPassword": "…", "ClientSecret": "…", "ApiKey": "…", as an
 		// appsettings.json has them.
-		Regex:           `(?i)"(?P<key>[A-Za-z0-9_.:\-]*` + secretName + `[A-Za-z0-9_.:\-]*)"\s*:\s*"(?P<secret>[^"\s]{6,})"`,
+		Regex:           `(?i)"(?P<key>[A-Za-z0-9_.:\-]*` + secretName + `[A-Za-z0-9_.:\-]*)"\s*:\s*"(?P<secret>` + jsonValue + `{6,})"`,
 		SecretGroupName: "secret",
 		AllowRules: []allowRule{thirdParty,
 			{ID: "kartal-stand-in", Description: "a value filled in later", Regex: `:\s*"` + standIn},
@@ -147,7 +162,7 @@ var secretRules = []secretRule{
 		// key always: secretName's words all hold one of these.
 		Keywords: []string{"password", "passwd", "pwd", "secret", "key", "token"},
 		// DB_PASSWORD=…, spring.datasource.password=…, smtp_password: …
-		Regex:           `(?im)^[ \t]*(?:export[ \t]+)?(?P<key>[A-Za-z0-9_.\-]*` + secretName + `[A-Za-z0-9_.\-]*)[ \t]*[=:][ \t]*["']?(?P<secret>[^\s"'#]{4,})`,
+		Regex:           `(?im)^[ \t]*(?:export[ \t]+)?(?P<key>[A-Za-z0-9_.\-]*` + secretName + `[A-Za-z0-9_.\-]*)[ \t]*[=:][ \t]*(?P<secret>` + lineValue + `)`,
 		SecretGroupName: "secret",
 		// Each starts where the line does, so that what follows the name is
 		// the value whole: Kartal:2024 is a password, though :2024 alone
@@ -158,7 +173,9 @@ var secretRules = []secretRule{
 			// names of settings about secrets, not secrets.
 			{ID: "kartal-about-a-secret", Description: "a setting about secrets", Regex: envName + `(?:` + aboutSecret + `)[ \t]*[=:]`},
 			{ID: "kartal-not-a-secret", Description: "a value no secret looks like",
-				Regex: envName + `[ \t]*[=:][ \t]*["']?(?:[0-9:.]+|` + semver + `|true|false|null|none|yes|no)["']?$`}},
+				Regex: envName + `[ \t]*[=:][ \t]*["']?(?:[0-9:.]+|` + semver + `|true|false|null|none|yes|no)["']?[,;]*[ \t]*(?:[#;].*)?$`},
+			// password: *name of YAML, a value written elsewhere in the file.
+			{ID: "kartal-yaml-alias", Description: "a value written elsewhere", Regex: envName + `[ \t]*:[ \t]*\*[A-Za-z0-9_.\-]+[ \t]*(?:#.*)?$`}},
 	},
 	{
 		ID: "kartal-keycloak-password", Category: SecretCategory, Severity: High,
@@ -258,11 +275,58 @@ func excerpt(line string, limit int) string {
 	return out
 }
 
+// HideRests masks what a rule left of a secret after the part it found:
+// DB_PASSWORD=******#2024 shows how the password ends. Rules that did so
+// left reports that are still kept; it is for them, and for Trivy's own.
+func HideRests(secrets []Secret) {
+	for i := range secrets {
+		secrets[i].Match = hideRest(secrets[i].Rule, secrets[i].Match)
+	}
+}
+
+var masked = regexp.MustCompile(`\*{3,}`)
+
+func hideRest(rule, line string) string {
+	const more = "***…"
+	for at := 0; ; {
+		loc := masked.FindStringIndex(line[at:])
+		if loc == nil {
+			return line
+		}
+		end := at + loc[1]
+		rest := line[end:]
+		if rule == "kartal-env-secret" {
+			// The value goes to the end of its line.
+			if strings.Trim(rest, "\"'…,; \t") == "" {
+				return line
+			}
+			return line[:end] + more
+		}
+		switch r, size := utf8.DecodeRuneInString(rest); {
+		case rest == "" || unicode.IsSpace(r) || strings.ContainsRune(";,&@|<>)}]\\…", r):
+			at = end
+		case r == '"' || r == '\'' || r == '`':
+			// What closes a value has nothing of it after it.
+			if n, _ := utf8.DecodeRuneInString(rest[size:]); unicode.IsLetter(n) || unicode.IsDigit(n) || n == '_' {
+				return line[:end] + more
+			}
+			at = end
+		default:
+			n := strings.IndexFunc(rest, func(r rune) bool { return unicode.IsSpace(r) || strings.ContainsRune(";\"'`<", r) })
+			if n < 0 {
+				return line[:end] + more
+			}
+			line, at = line[:end]+more+rest[n:], end+len(more)
+		}
+	}
+}
+
 // shownMatch is the line a secret was found on as a report shows it: cut
 // around the secret, and not at all where anything on it still looks like
 // a secret. Trivy masks every secret its rules find on a line; another one
 // that none of them knows would stay as it is.
-func shownMatch(line string) string {
+func shownMatch(rule, line string) string {
+	line = hideRest(rule, line)
 	if holdsSecret(line) {
 		return ""
 	}

@@ -34,6 +34,10 @@ func (r *recorder) WriteHeader(code int) {
 	r.ResponseWriter.WriteHeader(code)
 }
 
+// Unwrap lets http.ResponseController reach the connection: a download
+// that lasts longer than the server's timeouts asks for more time there.
+func (r *recorder) Unwrap() http.ResponseWriter { return r.ResponseWriter }
+
 // Requests logs every request. Successful reads (the UI refreshes every few
 // seconds) and routine agent traffic are logged at debug level so they do not
 // flood the log; changes such as restart and scale, and all errors, are

@@ -26,6 +26,7 @@ import (
 
 	"github.com/BerkeKartal/kartal-gozu/internal/auth"
 	"github.com/BerkeKartal/kartal-gozu/internal/config"
+	"github.com/BerkeKartal/kartal-gozu/internal/guard"
 	"github.com/BerkeKartal/kartal-gozu/internal/logging"
 	"github.com/BerkeKartal/kartal-gozu/internal/logstore"
 )
@@ -90,9 +91,11 @@ func run(log *slog.Logger) error {
 			case <-ctx.Done():
 				return
 			case <-flush.C:
-				if err := store.Flush(false); err != nil {
-					log.Error("writing lines", "err", err)
-				}
+				_ = guard.Do(log, "writing lines", func() {
+					if err := store.Flush(false); err != nil {
+						log.Error("writing lines", "err", err)
+					}
+				})
 			}
 		}
 	}()
@@ -105,14 +108,16 @@ func run(log *slog.Logger) error {
 			case <-ctx.Done():
 				return
 			case <-every.C:
-				if n := store.Expire(); n > 0 {
-					log.Info("removed old segments", "segments", n)
-				}
-				if n, err := store.Compact(); err != nil {
-					log.Warn("compacting segments", "done", n, "err", err)
-				} else if n > 0 {
-					log.Info("compacted segments", "segments", n)
-				}
+				_ = guard.Do(log, "removing and compacting segments", func() {
+					if n := store.Expire(); n > 0 {
+						log.Info("removed old segments", "segments", n)
+					}
+					if n, err := store.Compact(); err != nil {
+						log.Warn("compacting segments", "done", n, "err", err)
+					} else if n > 0 {
+						log.Info("compacted segments", "segments", n)
+					}
+				})
 			}
 		}
 	}()

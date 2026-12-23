@@ -204,12 +204,17 @@ func (ev *evaluator) vectorVector(b *Binary, lhs, rhs vector) (vector, error) {
 	}
 	cmp := isComparison(b.Op)
 	dropNames := !cmp || b.ReturnBool
+	ambiguous := newAmbiguity(m, len(ev.ts))
 	var out vector
 	for k, ms := range many {
 		if k%256 == 0 && ev.ctx.Err() != nil {
 			return nil, ev.ctx.Err()
 		}
-		for _, os := range index[signature(ms.labels, m)] {
+		sig := signature(ms.labels, m)
+		if ambiguous.found(sig, ms, index[sig]) {
+			ev.warn("several series fit one of the other side of %s, such as %s, at the same moment; each is paired with it, where Prometheus refuses: match on more labels, or use group_left or group_right", b.Op, ms.labels)
+		}
+		for _, os := range index[sig] {
 			overlap := false
 			for i := range ms.ok {
 				if ms.ok[i] && os.ok[i] {
@@ -247,6 +252,48 @@ func (ev *evaluator) vectorVector(b *Binary, lhs, rhs vector) (vector, error) {
 		}
 	}
 	return ev.dedupe(out), nil
+}
+
+// ambiguity finds the first series that could be paired in several ways.
+type ambiguity struct {
+	single bool // one to one: the walked side has to be single too
+	steps  int
+	taken  map[string][]bool
+	done   bool
+}
+
+func newAmbiguity(m *Matching, steps int) *ambiguity {
+	return &ambiguity{single: m.Card == "one-to-one", steps: steps, taken: map[string][]bool{}}
+}
+
+func (a *ambiguity) found(sig string, s *stepSeries, others vector) bool {
+	if a.done || len(others) == 0 || (len(others) == 1 && !a.single) {
+		return false
+	}
+	taken := a.taken[sig]
+	if taken == nil && a.single {
+		taken = make([]bool, a.steps)
+		a.taken[sig] = taken
+	}
+	for i, ok := range s.ok {
+		if !ok {
+			continue
+		}
+		n := 0
+		for _, o := range others {
+			if o.ok[i] {
+				n++
+			}
+		}
+		if n > 1 || (n == 1 && a.single && taken[i]) {
+			a.done = true
+			return true
+		}
+		if n == 1 && a.single {
+			taken[i] = true
+		}
+	}
+	return false
 }
 
 // presence says, by signature, at which steps a vector has a series.

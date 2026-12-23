@@ -14,6 +14,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/BerkeKartal/kartal-gozu/internal/disk"
+	"github.com/BerkeKartal/kartal-gozu/internal/guard"
 	"github.com/BerkeKartal/kartal-gozu/internal/registry/meta"
 	"github.com/BerkeKartal/kartal-gozu/internal/scanner"
 )
@@ -279,7 +281,14 @@ func (s *Server) scanWorker(ctx context.Context) {
 			}
 			continue
 		}
-		s.scanOne(ctx, q.digest)
+		if err := guard.Do(s.cfg.Log, "a scan", func() { s.scanOne(ctx, q.digest) }); err != nil {
+			if sc, ok := s.cfg.DB.Scan(q.digest); ok {
+				sc.Status, sc.Error = meta.ScanFailed, err.Error()
+				if err := s.cfg.DB.PutScan(sc); err != nil {
+					s.cfg.Log.Warn("registry: recording a scan", "digest", q.digest, "err", err)
+				}
+			}
+		}
 		s.scanMu.Lock()
 		delete(s.scanPending, q.digest)
 		s.scanMu.Unlock()
@@ -349,7 +358,9 @@ func (s *Server) scanOne(ctx context.Context, digest string) {
 		return
 	}
 	if err := s.writeVulnRefs(digest, res.Report.Vulnerabilities); err != nil {
-		// The policy reads the report instead, more slowly.
+		// The policy reads the report instead, more slowly: not the IDs that
+		// an earlier scan left.
+		os.Remove(s.refsPath(digest))
 		s.cfg.Log.Warn("registry: keeping a scan's vulnerability IDs", "digest", digest, "err", err)
 	}
 	s.forgetVulns(digest)
@@ -444,11 +455,7 @@ func (s *Server) writeVulnRefs(digest string, vulns []scanner.Vulnerability) err
 	if err != nil {
 		return err
 	}
-	tmp := p + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o640); err != nil {
-		return err
-	}
-	return os.Rename(tmp, p)
+	return disk.Replace(p, b, 0o640)
 }
 
 // readVulnRefs reads what writeVulnRefs kept.
@@ -524,6 +531,8 @@ func (s *Server) readReport(digest string) (scanner.Result, error) {
 	if err := json.NewDecoder(io.LimitReader(zr, 256<<20)).Decode(&res); err != nil {
 		return scanner.Result{}, err
 	}
+	// Reports kept from before may show the end of a secret.
+	scanner.HideRests(res.Report.Secrets)
 	return res, nil
 }
 

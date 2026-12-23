@@ -186,9 +186,15 @@ func workloadOf(m Meta, cronJobs []string) string {
 		return "Pod/" + m.Name
 	}
 	if job, ok := strings.CutPrefix(o, "Job/"); ok {
-		// A CronJob's Jobs are named after it and the minute they were due.
+		// A CronJob's Jobs are named after it and the minute they were due,
+		// or that they were started by hand (the agent's trigger).
 		for _, cj := range cronJobs {
-			if rest, ok := strings.CutPrefix(job, cj+"-"); ok && rest != "" && strings.Trim(rest, "0123456789") == "" {
+			rest, ok := strings.CutPrefix(job, cj+"-")
+			digits := "0123456789"
+			if by, hand := strings.CutPrefix(rest, "manual-"); hand {
+				rest, digits = by, digits+"abcdefghijklmnopqrstuvwxyz"
+			}
+			if ok && rest != "" && strings.Trim(rest, digits) == "" {
 				return "CronJob/" + cj
 			}
 		}

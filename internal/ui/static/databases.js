@@ -84,13 +84,14 @@ function restorable(d, ui) {
   const { h, t, ago, pill } = ui;
   const r = d.lastDrill;
   if (!d.backup.bucket) return h('span', { class: 'muted' }, '—');
-  if (!r) return h('span', { class: 'muted' }, t('dbx.notTried'));
+  const stuck = d.untried ? h('div', { class: 'status-warn small-text dbx-why' }, '⚠ ' + d.untried) : null;
+  if (!r) return h('div', null, h('span', { class: 'muted' }, t('dbx.notTried')), stuck);
   if (r.state === 'running') return h('span', { class: 'status-warn' }, '⏳ ' + t('dbx.trying'));
   if (r.state === 'done') {
     return h('div', null, pill('✓ ' + t('dbx.restorable'), 'ok'),
-      h('div', { class: 'muted small-text' }, t('dbx.cameBack', ago(r.finished), r.tables || 0, (r.rows || 0).toLocaleString())));
+      h('div', { class: 'muted small-text' }, t('dbx.cameBack', ago(r.finished), r.tables || 0, (r.rows || 0).toLocaleString())), stuck);
   }
-  return h('div', null, pill('✗ ' + t('dbx.notRestorable'), 'bad'), h('div', { class: 'muted small-text dbx-why' }, r.detail));
+  return h('div', null, pill('✗ ' + t('dbx.notRestorable'), 'bad'), h('div', { class: 'muted small-text dbx-why' }, r.detail), stuck);
 }
 
 // replication says in a line how a database's replicas are, when they are
@@ -256,8 +257,10 @@ function databaseForm(list, d, ui) {
       .map(s => h('option', { value: s.name }, s.namespace + '/' + s.name)));
   };
   const ask = async () => {
+    const of = cluster.value;
     try {
-      const all = await ui.api('clusters/' + enc(cluster.value) + '/services');
+      const all = await ui.api('clusters/' + enc(of) + '/services');
+      if (of !== cluster.value) return;
       services = (all || []).filter(s => /postgres|pg|5432/i.test(s.name + ' ' + JSON.stringify(s.ports || '')));
       offer();
     } catch { /* the names can be typed */ }
@@ -521,6 +524,7 @@ function backupsTab({ d, c }, ui) {
   return [
     c.capable && !c.backups ? h('div', { class: 'banner' }, t('dbx.backupsOff')) : null,
     d.problem ? h('div', { class: 'banner' }, '⚠ ' + d.problem) : null,
+    d.untried ? h('div', { class: 'banner' }, '⚠ ' + d.untried) : null,
     h('section', { class: 'panel' },
       h('div', { class: 'issue dbx-plan' }, h('div', { class: 'what' },
         h('div', { class: 'title' }, schedule(d, ui)),
@@ -571,6 +575,9 @@ function consoleTab({ d, c }, ui) {
         h('thead', null, h('tr', null, o.columns.map(x => h('th', null, x)))),
         h('tbody', null, o.rows.map(r => h('tr', null, r.map(x => h('td', { class: 'mono' }, x == null ? h('span', { class: 'muted' }, 'NULL') : x))))))) : h('div'));
   };
+  // The page may be drawn again while the server works: what is shown then
+  // is where the answer goes.
+  con.show = show;
   const go = async () => {
     if (con.busy || !con.sql.trim()) return;
     Object.assign(con, { busy: true, error: '', out: null });
@@ -581,7 +588,7 @@ function consoleTab({ d, c }, ui) {
       con.error = e.message;
     }
     con.busy = false;
-    show();
+    con.show();
   };
   run.addEventListener('click', go);
   input.addEventListener('keydown', e => {

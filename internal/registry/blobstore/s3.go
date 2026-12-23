@@ -190,12 +190,12 @@ const s3Retries = 4
 // do makes a signed request, trying again what may pass the next time;
 // body (of size bytes, whose SHA-256 is payload) is read from its start
 // each time.
-func (s *S3) do(method, key string, q url.Values, body io.ReadSeeker, size int64, payload string, header http.Header) (*http.Response, error) {
+func (s *S3) do(method, key string, q url.Values, body io.ReaderAt, size int64, payload string, header http.Header) (*http.Response, error) {
 	return s.doIn(context.Background(), method, key, q, body, size, payload, header)
 }
 
 // doIn is do, given up on when the context ends.
-func (s *S3) doIn(ctx context.Context, method, key string, q url.Values, body io.ReadSeeker, size int64, payload string, header http.Header) (*http.Response, error) {
+func (s *S3) doIn(ctx context.Context, method, key string, q url.Values, body io.ReaderAt, size int64, payload string, header http.Header) (*http.Response, error) {
 	var lastErr error
 	for attempt := 0; attempt < s3Retries; attempt++ {
 		if attempt > 0 {
@@ -218,10 +218,9 @@ func (s *S3) doIn(ctx context.Context, method, key string, q url.Values, body io
 		req.Host = req.URL.Host
 		// A length of 0 with a body would be taken for one not known.
 		if body != nil && size > 0 {
-			if _, err := body.Seek(0, io.SeekStart); err != nil {
-				return nil, err
-			}
-			req.Body, req.ContentLength = io.NopCloser(body), size
+			// Each try reads it through a reader of its own: the one before,
+			// answered early, may still be sending.
+			req.Body, req.ContentLength = io.NopCloser(io.NewSectionReader(body, 0, size)), size
 		}
 		for k, vs := range header {
 			req.Header[k] = vs
@@ -408,7 +407,7 @@ func (s *S3) Put(digest string, b []byte) error {
 	return s.putObject(key, bytes.NewReader(b), int64(len(b)), strings.TrimPrefix(digest, "sha256:"))
 }
 
-func (s *S3) putObject(key string, body io.ReadSeeker, size int64, sha string) error {
+func (s *S3) putObject(key string, body io.ReaderAt, size int64, sha string) error {
 	return s.putObjectWith(key, body, size, sha, nil)
 }
 
@@ -421,7 +420,7 @@ func objectHeader(more http.Header) http.Header {
 	return h
 }
 
-func (s *S3) putObjectWith(key string, body io.ReadSeeker, size int64, sha string, more http.Header) error {
+func (s *S3) putObjectWith(key string, body io.ReaderAt, size int64, sha string, more http.Header) error {
 	resp, err := s.do(http.MethodPut, key, nil, body, size, sha, objectHeader(more))
 	if err != nil {
 		return err

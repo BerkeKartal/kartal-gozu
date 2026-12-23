@@ -5,6 +5,7 @@
 // published at.
 
 import { toYAML, diffLines } from './yaml.js';
+import { fold, wordsOf, matches, labelsInput, parseLabelsInput } from './words.js';
 import { lineChart } from './chart.js';
 import { plot, sparkline, swatch } from './plot.js';
 import { lookSelf, lookVulns, lookKubeReleases, kubeStanding, KUBE_RELEASES, LookupError } from './versions.js';
@@ -750,6 +751,7 @@ const STRINGS = {
     exNoData: 'Nothing in this time range. The store holds the metrics of the workloads collected with Collect always (Metrics page).',
     exAllHidden: 'Every series is hidden; click one in the legend.', exMean: 'Mean', exMax: 'Max', exMin: 'Min', exLast: 'Last',
     exLegendHelp: 'Click: only this series. Ctrl+click: hide or show it.', exMore: '{0} more series are not listed',
+    exTooMany: 'No more than {0} queries at a time.',
     exGrey: '{0} series past the first {1} are drawn in grey; their names are in the legend and under the pointer.',
     exStore: 'Kartal Gözü store', exSource: 'Source', exSourceGone: 'source not found', exLogs: 'Logs', exIndex: 'Index',
     exLucene: 'Query (Lucene)', exLogLines: 'Lines', exStat: 'Statistic', exField: 'Field', exTop: 'Top',
@@ -1970,6 +1972,7 @@ const STRINGS = {
     exNoData: 'Bu zaman aralığında veri yok. Depoda yalnızca Sürekli topla ile toplanan iş yüklerinin metrikleri bulunur (Metrikler sayfası).',
     exAllHidden: 'Tüm seriler gizli; lejanttan birine tıklayın.', exMean: 'Ort.', exMax: 'Maks.', exMin: 'Min.', exLast: 'Son',
     exLegendHelp: 'Tıklama: yalnızca bu seri. Ctrl+tıklama: gizle ya da göster.', exMore: '{0} seri daha listelenmedi',
+    exTooMany: 'Aynı anda en fazla {0} sorgu olabilir.',
     exGrey: 'İlk {1} seriden sonraki {0} seri gri çiziliyor; adları lejantta ve imlecin altında.',
     exStore: 'Kartal Gözü deposu', exSource: 'Kaynak', exSourceGone: 'kaynak bulunamadı', exLogs: 'Loglar', exIndex: 'İndeks',
     exLucene: 'Sorgu (Lucene)', exLogLines: 'Satır', exStat: 'İstatistik', exField: 'Alan', exTop: 'İlk',
@@ -2595,12 +2598,30 @@ function h(tag, props, ...children) {
     if (v == null || v === false) continue;
     if (k === 'class') el.className = v;
     else if (k === 'style') Object.assign(el.style, v);
-    else if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+    else if (k.startsWith('on')) el.addEventListener(k.slice(2), k === 'onsubmit' ? sentOnce(v) : v);
     else if (v === true || k === 'value') el[k] = v;
     else el.setAttribute(k, v);
   }
   append(el, children);
   return el;
+}
+// sentOnce keeps a dialog's form from being sent again while it is being
+// sent: clicked twice, Save would make two silences, or say that the user it
+// just made is there already. A search, on a page, can be asked anew.
+function sentOnce(send) {
+  let busy = false;
+  return async e => {
+    if (busy && e.currentTarget.closest('.overlay')) {
+      e.preventDefault();
+      return;
+    }
+    busy = true;
+    try {
+      await send(e);
+    } finally {
+      busy = false;
+    }
+  };
 }
 function append(el, children) {
   for (const c of children.flat(Infinity)) {
@@ -2715,7 +2736,8 @@ function bar(used, total, cls) {
 // quantity parses the CPU and memory strings of a pod spec.
 function quantity(q, milli) {
   if (q == null || q === '') return null;
-  const m = String(q).match(/^([0-9.]+)([a-zA-Z]*)$/);
+  // 1e3 is a thousand; 1E, an exa.
+  const m = String(q).match(/^\+?([0-9.]+(?:[eE][-+]?\d+)?)([a-zA-Z]*)$/);
   if (!m) return null;
   const units = {
     '': 1, n: 1e-9, u: 1e-6, m: 1e-3, k: 1e3, M: 1e6, G: 1e9, T: 1e12, P: 1e15, E: 1e18,
@@ -2968,6 +2990,7 @@ function onRoute() {
   }
   const key = keyOf(r);
   if (key === listKey && els.shell) {
+    if (r.obj !== state.obj) closeDialogs();
     state.obj = r.obj;
     state.tab = r.tab;
     renderDetail();
@@ -2985,6 +3008,7 @@ function onRoute() {
     return;
   }
   listKey = key;
+  closeDialogs();
   const clusterChanged = r.cluster !== state.cluster;
   Object.assign(state, r, { data: null, error: null, limit: ROW_LIMIT });
   if (clusterChanged) {
@@ -3060,7 +3084,8 @@ async function api(path, { method = 'GET', body, raw, text = false, signal } = {
       const j = await res.json();
       if (j && j.error) message = j.error;
     } catch { /* not JSON */ }
-    if (res.status === 401) {
+    // An answer to an older sign-in than the one now is no word on it.
+    if (res.status === 401 && token === getToken()) {
       setToken('', false);
       showLogin(!token ? '' : token.startsWith('kgs_') ? t('sessionEnded') : t('badToken'));
     }
@@ -3100,6 +3125,23 @@ function stopRefresh() {
   if (inflight) inflight.abort();
 }
 
+// lastUser is who this page was last signed in as. What it keeps between
+// its views is theirs: queries and their results, a console's rows, changes
+// to a dashboard not saved yet. Someone else who signs in gets a new page.
+let lastUser = '';
+function signedInAs(me) {
+  if (lastUser && lastUser !== me.name) {
+    // What was not saved goes without asking: it is not theirs to keep.
+    db.dirty = false;
+    db.unsaved.clear();
+    location.reload();
+    return false;
+  }
+  lastUser = me.name;
+  state.me = me;
+  return true;
+}
+
 async function refresh({ auto = false } = {}) {
   // A refresh of its own never cancels one asked for: on a page that
   // reloads on demand only (a search of the logs, say) it would keep what
@@ -3120,7 +3162,7 @@ async function refresh({ auto = false } = {}) {
     if (my !== seq) return;
     if (!state.me) {
       // What the user may do decides which tabs and buttons appear.
-      state.me = me;
+      if (!signedInAs(me)) return;
       renderTop();
       renderDetail();
     }
@@ -3150,7 +3192,11 @@ async function refresh({ auto = false } = {}) {
       const saved = readStore('localStorage', 'kartal.cluster');
       const pick = clusters.find(c => c.name === saved) || clusters.find(c => c.status === 'online') || clusters[0];
       if (pick) {
-        location.replace(routeHash({ cluster: pick.name, view: state.view, ns: state.cluster ? '' : state.ns }));
+        // What the address asked for goes along: a dashboard and its
+        // variables, a query, a filter. Of a cluster that is not there, its
+        // namespace and object do not.
+        const { view, rest, x, q, problems, ns, obj, tab } = state;
+        location.replace(routeHash(Object.assign({ cluster: pick.name, view, rest, x, q, problems, ns: '' }, state.cluster ? {} : { ns, obj, tab })));
         return;
       }
       state.error = new ApiError(-1, t('noClusters'));
@@ -3269,9 +3315,10 @@ function sameData(a, b) {
   return Object.keys(b).every(k => {
     if (a[k] === b[k]) return true;
     if (k === 'summary') return shown(a.summary) === shown(b.summary);
-    // Alerts, the audit log, changes, versions and checks have no ETag; they
-    // are small.
-    if (k === 'alerts' || ['audit', 'changes', 'releases', 'uptime', 'appmetrics', 'rollouts', 'ingresses', 'certificates', 'updates'].includes(state.view)) {
+    // Alerts, the audit log, changes, versions, checks and what the admin
+    // pages show have no ETag; they are small.
+    if (k === 'alerts' || ['audit', 'changes', 'releases', 'uptime', 'appmetrics', 'rollouts', 'ingresses', 'certificates', 'updates',
+      'users', 'groups', 'access', 'sessions', 'adminlog', 'modules'].includes(state.view)) {
       return JSON.stringify(a[k]) === JSON.stringify(b[k]);
     }
     return false;
@@ -3542,6 +3589,7 @@ function renderChooser() {
     return;
   }
   stopRefresh();
+  closeDialogs();
   resetDetail();
   els.shell = null;
   els.top = els.side = els.head = els.banner = els.content = els.detail = els.filter = els.updated = null;
@@ -3553,8 +3601,7 @@ function renderChooser() {
   // must not bring up the sign-in, which the chooser does not need.
   if (!me) {
     whoAmI().then(m => {
-      if (m && els.chooser && !state.me) {
-        state.me = m;
+      if (m && els.chooser && !state.me && signedInAs(m)) {
         if (m.registry || m.logs || m.databases || m.buckets || ADMIN_VIEWS.some(viewAllowed)) renderChooser();
       }
     });
@@ -3829,13 +3876,13 @@ function toggleNavFav(id) {
 function navText(id) {
   const section = NAV.find(x => x.items.includes(id));
   const group = section && section.group;
-  return [id, t(id), STRINGS.en[id], group && t(group), group && STRINGS.en[group]].filter(Boolean).join(' ').toLocaleLowerCase(lang);
+  return [id, t(id), STRINGS.en[id], group && t(group), group && STRINGS.en[group]].filter(Boolean);
 }
 
 // navResults are the views the menu's search finds, in both halves.
 function navResults(q, counts) {
-  const words = q.toLocaleLowerCase(lang).split(/\s+/).filter(Boolean);
-  const found = NAV.flatMap(x => x.items).filter(id => viewAllowed(id) && words.every(w => navText(id).includes(w)));
+  const words = wordsOf(q);
+  const found = NAV.flatMap(x => x.items).filter(id => viewAllowed(id) && matches(words, navText(id)));
   if (!found.length) return h('div', { class: 'nav-empty' }, t('noMatch'));
   return found.map(id => navItem(id, counts, spaceOf(id) !== spaceOf(state.view)));
 }
@@ -4324,19 +4371,19 @@ let drawnAt = 0;
 // The network map's helpers (netmap.js).
 const nmUI = {
   h, t, matches, nameLink, nsLink, redraw: () => renderContent(), namespace: () => state.ns,
-  words: () => state.q.toLowerCase().split(/\s+/).filter(Boolean),
+  words: () => wordsOf(state.q),
 };
 
 // The stored logs' helpers (logs.js).
 const logsUI = {
-  h, t, api, routeHash, toast, download, copyText, ago, bytes, redraw: () => renderContent(),
+  h, t, api, routeHash, toast, download, copyText, ago, bytes, redraw: () => renderContent(), refresh: () => refresh(),
   view: () => state.view, data: () => state.data, selecting: () => selectionInside(els.content),
 };
 
 const regUI = {
   h, t, button, pill, panel, emptyState, mono, bytes, age, ago, duration, copyText, modal, ask, toast, dialogField, formNote, api, download,
   grantChips, matches, routeHash, go, resizableTh, refresh: () => refresh(), me: () => state.me,
-  words: () => state.q.toLowerCase().split(/\s+/).filter(Boolean),
+  words: () => wordsOf(state.q),
   // until is how long until a time, or since it passed.
   until: v => {
     const at = when(v);
@@ -4349,7 +4396,7 @@ const regUI = {
 const dbUI = {
   h, t, button, pill, panel, emptyState, mono, bytes, age, ago, span, duration, modal, ask, toast, dialogField, formNote, api, matches, routeHash,
   refresh: () => refresh(), redraw: () => renderContent(), view: () => state.view, me: () => state.me, selecting: () => selectionInside(els.content), copyText,
-  words: () => state.q.toLowerCase().split(/\s+/).filter(Boolean),
+  words: () => wordsOf(state.q),
 };
 
 // renderSideFacets puts the logs' counts by label in the sidebar, drawn with
@@ -4371,8 +4418,27 @@ function renderSideFacets() {
   }
 }
 
+// typingIn remembers the field being typed in within a part of the page that
+// is about to be drawn again, and gives what puts the user back in it, at
+// the same letter: the very same field if it is kept, or the new one with
+// its data-keep.
+function typingIn(box) {
+  const el = document.activeElement;
+  if (!isTyping(el) || !box.contains(el)) return () => {};
+  const { selectionStart: start, selectionEnd: end, scrollTop: top } = el;
+  return () => {
+    const again = box.contains(el) ? el : el.dataset.keep && [...box.querySelectorAll('[data-keep]')].find(x => x.dataset.keep === el.dataset.keep);
+    if (!again || document.activeElement === again) return;
+    again.focus({ preventScroll: true });
+    // A number or a list has no caret.
+    if (typeof start === 'number') again.setSelectionRange(start, end);
+    again.scrollTop = top;
+  };
+}
+
 function renderContent() {
   if (!els.content) return;
+  const typeOn = typingIn(els.content);
   renderSideFacets();
   state.dirty = false;
   drawnAt = Date.now();
@@ -4416,6 +4482,7 @@ function renderContent() {
     default: body = renderTable(state.view, state.data.items || []);
   }
   fill(els.content, state.error ? errorPanel(state.error) : null, body);
+  typeOn();
 }
 
 function errorPanel(e) {
@@ -4872,7 +4939,7 @@ function sortRows(view, spec, rows) {
 
 // Columns where the biggest values are the interesting ones sort that way
 // first.
-const DESC_FIRST = new Set(['restarts', 'cpu', 'memory', 'count', 'pods', 'workloads', 'warnings', 'failed', 'revision']);
+const DESC_FIRST = new Set(['restarts', 'cpu', 'memory', 'disk', 'used', 'count', 'pods', 'workloads', 'warnings', 'failed', 'revision']);
 
 // toggleSort cycles a column through one direction, the other, and back to
 // the table's natural order.
@@ -4887,18 +4954,13 @@ function toggleSort(view, key) {
   if (state.obj) renderDetail();
 }
 
-function matches(words, parts) {
-  const text = parts.filter(x => x != null).join(' ').toLowerCase();
-  return words.every(w => text.includes(w));
-}
-
 // omit leaves columns out, where the table is a summary.
 function renderTable(view, items, { filtered = true, sortable = true, omit = [] } = {}) {
   const spec = TABLES[view];
   const columns = spec.columns.filter(([k]) => !omit.includes(k));
   let rows = items;
   if (filtered) {
-    const words = state.q.toLowerCase().split(/\s+/).filter(Boolean);
+    const words = wordsOf(state.q);
     if (spec.nsOf && state.ns) rows = rows.filter(it => spec.nsOf(it) === state.ns);
     if (words.length) rows = rows.filter(it => matches(words, spec.text(it)));
     if (state.problems && spec.problem) rows = rows.filter(spec.problem);
@@ -5060,7 +5122,7 @@ function warningsPanel(events) {
 
 function renderResources({ type, items }) {
   const d = state.discovery;
-  const words = state.q.toLowerCase().split(/\s+/).filter(Boolean);
+  const words = wordsOf(state.q);
   if (!type) {
     const groups = new Map();
     for (const r of d.resources) {
@@ -5108,7 +5170,7 @@ function goDuration(s) {
 
 function renderAlerts(st) {
   if (!st.enabled) return emptyState(t('alertsOff'));
-  const words = state.q.toLowerCase().split(/\s+/).filter(Boolean);
+  const words = wordsOf(state.q);
   const wanted = a => matches(words, [a.cluster, a.kind, t('alert.' + a.kind), a.namespace, a.object, a.detail]);
   const active = st.active.filter(wanted);
   const recent = st.recent.filter(wanted);
@@ -5139,14 +5201,15 @@ function renderAlerts(st) {
       h('tbody', null, active.map(alertRow))) : h('div', { class: 'ok-note' }, '✓ ' + t('noAlerts'))),
     silencesPanel(st.silences || []),
     logRulesPanel(st.logRules),
-    recent.length ? panel(t('alertsRecent'), h('table', null,
+    recent.length ? panel(t('alertsRecent'), [h('table', null,
       h('thead', null, h('tr', null, ['time', 'problem', 'cluster', 'object', 'detail'].map(k => h('th', null, t('col.' + k))))),
       h('tbody', null, recent.slice(0, 100).map(a => h('tr', null,
         h('td', null, age(a.resolved || a.since), ' ', h('span', { class: a.resolved ? 'status-ok' : 'status-bad' }, a.resolved ? t('resolvedAt') : t('startedAt'))),
         h('td', null, t('alert.' + a.kind)),
         h('td', null, a.cluster || alertPlace(a)),
         h('td', null, a.namespace ? a.namespace + '/' : '', a.object),
-        h('td', null, a.detail)))))) : null,
+        h('td', null, a.detail))))),
+    recent.length > 100 ? h('div', { class: 'more-note' }, t('showing', 100, recent.length)) : null]) : null,
     st.deliveries.length ? panel(t('deliveries'), h('table', null,
       h('thead', null, h('tr', null, ['time', 'channel', 'title', 'result'].map(k => h('th', null, t('col.' + k))))),
       h('tbody', null, st.deliveries.map(d => h('tr', { class: d.error ? 'problem' : null },
@@ -5448,23 +5511,38 @@ async function testNotification() {
   }
 }
 
+// dialogs are those open over the page, the last one on top. Escape is the
+// top one's alone. All of them go with the page they were opened on: what
+// one confirms is to be done where it was asked about, not in the cluster
+// the browser's Back has shown behind it since.
+const dialogs = [];
+document.addEventListener('keydown', e => {
+  if (e.key !== 'Escape' || !dialogs.length) return;
+  e.preventDefault();
+  e.stopPropagation();
+  dialogs[dialogs.length - 1].close();
+}, true);
+function closeDialogs() {
+  while (dialogs.length) dialogs[dialogs.length - 1].close();
+}
+
 // modal shows content over the page until the returned function closes it;
-// Escape or a click beside it closes it too.
-function modal(content) {
-  const onKey = e => {
-    if (e.key === 'Escape') {
-      e.preventDefault();
-      e.stopPropagation();
-      close();
-    }
-  };
-  const overlay = h('div', { class: 'overlay', onclick: e => { if (e.target === overlay) close(); } }, content);
+// Escape or a click beside it closes it too. closed is called once it is.
+function modal(content, closed) {
+  // Text selected in the dialog and let go of beside it is no click there.
+  let pressed = false;
+  const overlay = h('div', { class: 'overlay', onmousedown: e => { pressed = e.target === overlay; },
+    onclick: e => { if (pressed && e.target === overlay) close(); } }, content);
+  const me = { close };
   function close() {
+    const at = dialogs.indexOf(me);
+    if (at < 0) return;
+    dialogs.splice(at, 1);
     overlay.remove();
-    document.removeEventListener('keydown', onKey, true);
+    if (closed) closed();
   }
+  dialogs.push(me);
   document.body.append(overlay);
-  document.addEventListener('keydown', onKey, true);
   return close;
 }
 
@@ -5668,7 +5746,7 @@ function renderUsers(data) {
 
 function renderUsersTab(data) {
   const { users, fixed, directory, directoryRules } = data;
-  const words = state.q.toLowerCase().split(/\s+/).filter(Boolean);
+  const words = wordsOf(state.q);
   const rows = users.filter(u => matches(words, [u.name, u.fullName, u.email, u.by, ...(u.grants || []), ...(u.groups || [])]));
   return [
     h('section', { class: 'panel' },
@@ -5717,11 +5795,16 @@ function renderUsersTab(data) {
 const namespaceCache = new Map();
 async function clusterNamespaces(cluster) {
   if (!cluster || cluster.includes('*')) return [];
-  if (!namespaceCache.has(cluster)) {
-    namespaceCache.set(cluster, api('clusters/' + enc(cluster) + '/namespaces').then(list => (list || []).map(n => n.name).sort())
-      .catch(() => []));
-  }
-  return namespaceCache.get(cluster);
+  const had = namespaceCache.get(cluster);
+  if (had && Date.now() - had.at < METRICS_MS) return had.names;
+  const names = api('clusters/' + enc(cluster) + '/namespaces').then(list => (list || []).map(n => n.name).sort())
+    .catch(() => {
+      // Asked for again next time.
+      namespaceCache.delete(cluster);
+      return [];
+    });
+  namespaceCache.set(cluster, { at: Date.now(), names });
+  return names;
 }
 // namespacesOf are the namespaces of every cluster a pattern names.
 async function namespacesOf(pattern) {
@@ -5734,6 +5817,7 @@ async function namespacesOf(pattern) {
 const TYPED = '\u0001typed';
 function scopePicker(value, allLabel, onchange) {
   let current = value || '*';
+  let typing = false; // chosen, not only for want of the name in the list
   const sel = h('select');
   const text = h('input', { type: 'text', class: 'mono', placeholder: 'team-*', spellcheck: 'false', autocomplete: 'off' });
   const el = h('span', { class: 'scope-pick' }, sel, text);
@@ -5741,9 +5825,9 @@ function scopePicker(value, allLabel, onchange) {
   el.setNames = names => {
     const list = [...new Set(names)];
     fill(sel, h('option', { value: '*' }, allLabel), list.map(n => h('option', { value: n }, n)), h('option', { value: TYPED }, t('admin.typePattern')));
-    const listed = current === '*' || list.includes(current);
+    const listed = !typing && (current === '*' || list.includes(current));
     sel.value = listed ? current : TYPED;
-    if (!listed) text.value = current;
+    if (!listed && !typing) text.value = current;
     text.hidden = listed;
   };
   const changed = () => {
@@ -5751,7 +5835,8 @@ function scopePicker(value, allLabel, onchange) {
     if (onchange) onchange();
   };
   sel.addEventListener('change', () => {
-    text.hidden = sel.value !== TYPED;
+    typing = sel.value === TYPED;
+    text.hidden = !typing;
     if (!text.hidden) text.focus();
     changed();
   });
@@ -5978,7 +6063,7 @@ async function removeUser(u) {
 // ------------------------------------------------ groups
 
 function renderGroupsTab(data) {
-  const words = state.q.toLowerCase().split(/\s+/).filter(Boolean);
+  const words = wordsOf(state.q);
   const rows = data.groups.filter(g => matches(words, [g.name, g.description, ...g.grants, ...g.members, ...g.directory]));
   return h('section', { class: 'panel' },
     h('div', { class: 'db-list-head' }, h('span', { class: 'muted small-text' }, t('admin.groupsHint')), h('span', { class: 'grow' }),
@@ -6123,11 +6208,11 @@ function renderAccessTab(data) {
   const nsList = h('datalist', { id: 'access-ns' });
   const clusterSel = h('select', { onchange: () => { accessCluster = clusterSel.value; draw(); fillNs(); } },
     clusters.map(c => h('option', { value: c, selected: c === accessCluster }, c)));
-  const nsInput = h('input', { type: 'text', class: 'mono', list: 'access-ns', value: accessNs, placeholder: t('admin.wholeCluster'),
+  const nsInput = h('input', { type: 'text', class: 'mono', 'data-keep': 'access-ns', list: 'access-ns', value: accessNs, placeholder: t('admin.wholeCluster'),
     spellcheck: 'false', autocomplete: 'off', oninput: () => { accessNs = nsInput.value.trim(); draw(); } });
   const fillNs = async () => fill(nsList, (await clusterNamespaces(accessCluster)).map(x => h('option', { value: x })));
   function draw() {
-    const words = state.q.toLowerCase().split(/\s+/).filter(Boolean);
+    const words = wordsOf(state.q);
     const rows = principals(data).map(p => {
       const role = grantRole(p.sources.map(s => s.grant), accessCluster, accessNs);
       const from = p.sources.filter(s => grantRole([s.grant], accessCluster, accessNs) === role && role > 0);
@@ -6160,16 +6245,21 @@ function renderProjectAccess(kinds) {
   const results = h('div', null, h('div', { class: 'empty-note' }, t('loading')));
   const sel = h('select', { onchange: () => { accessProject = sel.value; load(); } });
   async function load() {
-    if (!accessProject) {
+    const project = accessProject;
+    if (!project) {
       fill(results, h('div', { class: 'empty-note' }, t('reg.members.noProjects')));
       return;
     }
+    let table;
     try {
-      const a = await api('registry/projects/' + enc(accessProject) + '/members');
-      fill(results, membersTable(regUI, a.members));
+      const a = await api('registry/projects/' + enc(project) + '/members');
+      table = membersTable(regUI, a.members);
     } catch (e) {
-      if (e.status !== 401) fill(results, h('div', { class: 'empty-note status-bad' }, e.message));
+      if (e.status === 401) return;
+      table = h('div', { class: 'empty-note status-bad' }, e.message);
     }
+    // Another project picked meanwhile has an answer of its own.
+    if (project === accessProject) fill(results, table);
   }
   registryProjects().then(names => {
     if (!names.includes(accessProject)) accessProject = names[0] || '';
@@ -6215,7 +6305,7 @@ function accessDialog(data, { kind, name }) {
 
 function renderSessionsTab(data) {
   const { sessions, you } = data.sessions || { sessions: [], you: '' };
-  const words = state.q.toLowerCase().split(/\s+/).filter(Boolean);
+  const words = wordsOf(state.q);
   const rows = sessions.filter(s => matches(words, [s.user, s.role, ...s.grants]));
   return h('section', { class: 'panel' },
     h('div', { class: 'db-list-head' }, h('span', { class: 'muted small-text' }, t('admin.sessionsHint'))),
@@ -6319,7 +6409,7 @@ function renderPlacement(data) {
   const saved = state.placeKey || readStore('localStorage', PLACEMENT_KEY);
   const key = keys.includes(saved) ? saved : keys[0];
   const { byValue, namespaces, workloads } = placementOf(data, key);
-  const words = state.q.toLowerCase().split(/\s+/).filter(Boolean);
+  const words = wordsOf(state.q);
   const system = ns => /^kube-/.test(ns);
   const showSystem = !!state.placeSystem;
   const onlyProblems = state.placeAll !== true;
@@ -6383,7 +6473,8 @@ const nc = { targets: null, nodes: null, agent: true, run: null, poll: 0, cluste
 
 function netcheckForm(nodes) {
   if (nc.cluster !== state.cluster) {
-    Object.assign(nc, { nodes: null, run: null, cluster: state.cluster });
+    // A check of the cluster before is not followed any more.
+    Object.assign(nc, { nodes: null, run: null, cluster: state.cluster, poll: nc.poll + 1 });
   }
   if (!nc.targets) {
     nc.targets = h('textarea', { class: 'mono netcheck-targets', rows: '6', spellcheck: 'false', placeholder: 'db.example.org:5432\n10.0.0.5:1521' });
@@ -6426,33 +6517,43 @@ async function startNetCheck() {
     return;
   }
   const my = ++nc.poll;
-  nc.run = { busy: true, targets, nodes, agent: nc.agent, started: null, status: null, error: '', since: Date.now() };
+  // The user may look at another cluster meanwhile.
+  const base = clusterPath() + '/net-checks';
+  const run = nc.run = { busy: true, targets, nodes, agent: nc.agent, started: null, status: null, error: '', since: Date.now() };
+  const redraw = () => { if (state.view === 'netcheck') renderContent(); };
   renderContent();
   try {
-    const started = await api(clusterPath() + '/net-checks', { method: 'POST', body: { targets, agent: nc.agent, nodes } });
+    const started = await api(base, { method: 'POST', body: { targets, agent: nc.agent, nodes } });
     if (my !== nc.poll) return;
-    nc.run.started = started;
+    run.started = started;
     // The agent wrote the targets in their usual spelling, without repeats.
-    if (started.targets && started.targets.length) nc.run.targets = started.targets;
-    nc.run.busy = !!started.id;
-    renderContent();
-    while (started.id && my === nc.poll && Date.now() - nc.run.since < 180000) {
+    if (started.targets && started.targets.length) run.targets = started.targets;
+    run.busy = !!started.id;
+    redraw();
+    let missed = 0;
+    while (started.id && Date.now() - run.since < 180000) {
       await new Promise(r => setTimeout(r, 2000));
       if (my !== nc.poll) return;
-      const st = await api(clusterPath() + '/net-checks/' + enc(started.id));
+      let st;
+      try {
+        st = await api(base + '/' + enc(started.id));
+      } catch (e) {
+        // One that fails for a moment is asked again: the check goes on.
+        if (e.status === 401 || e.status === 404 || ++missed >= 5) throw e;
+        continue;
+      }
       if (my !== nc.poll) return;
+      missed = 0;
       // Once done, the agent removes the pods: the last answer is kept.
-      if (st.nodes.length || !nc.run.status) nc.run.status = st;
+      if (st.nodes.length || !run.status) run.status = st;
       if (st.done) break;
-      if (state.view === 'netcheck') renderContent();
+      redraw();
     }
-    nc.run.busy = false;
   } catch (e) {
-    if (my !== nc.poll) return;
-    nc.run.busy = false;
-    if (e.status !== 401) nc.run.error = e.message;
+    if (e.status !== 401) run.error = e.message;
   }
-  if (state.view === 'netcheck') renderContent();
+  run.busy = false;
+  if (my === nc.poll) redraw();
 }
 
 const REACH_TEXT = { ok: '✓', timeout: '✗', refused: '✗', dns: '?', unreachable: '✗', error: '✗' };
@@ -6785,7 +6886,7 @@ function renderSecurity(data) {
   if (secUI.cluster !== data.cluster) Object.assign(secUI, { cluster: data.cluster, check: '' });
   const all = data.findings || [];
   const accepted = new Map((data.suppressions || []).map(x => [x.id, x]));
-  const words = state.q.toLowerCase().split(/\s+/).filter(Boolean);
+  const words = wordsOf(state.q);
   const searched = words.length ? all.filter(f => matches(words, [f.check, secTitle(f), f.title, f.severity, t('sev.' + f.severity),
     f.namespace, f.object, f.container, f.key, f.detail])) : all;
   const pool = searched.filter(f => (secUI.system || !f.system) && (secUI.accepted || !f.suppressed));
@@ -6985,6 +7086,7 @@ function appForm(x) {
     const u = kind.value === 'url';
     urlPart.hidden = !u;
     k8sPart.hidden = u;
+    port.disabled = u; // hidden, it is not checked
     objLabel.textContent = t('appObject.' + (u ? 'service' : kind.value));
   };
   kind.addEventListener('change', show);
@@ -7138,7 +7240,7 @@ function appFindingsPanel(data, x) {
   const accepted = new Map((data.suppressions || []).map(s => [s.id, s]));
   // An alert's link names its app (App/name): that picks the app, and
   // searches nothing.
-  const words = state.q.toLowerCase().split(/\s+/).filter(w => w && !w.startsWith('app/'));
+  const words = wordsOf(state.q).filter(w => !w.startsWith('app/'));
   const searched = words.length ? all.filter(f => matches(words, [f.check, appTitle(f), f.title, f.severity, t('sev.' + f.severity),
     f.path, f.identity, f.key, f.detail])) : all;
   const pool = searched.filter(f => appUI.accepted || !f.suppressed);
@@ -7168,7 +7270,7 @@ function appFindingsPanel(data, x) {
       h('div', { class: 'title' }, t('appFindingsOf', x.name), ' ', h('span', { class: 'muted' }, x.address)),
       x.running ? h('div', { class: 'status-warn' }, '⏳ ' + say('appScanning', x.started, x.startedBy, x.scheduled)) : null,
       x.scanned ? h('div', { class: 'detail' }, say('secScanned', x.scanned, x.scannedBy, x.scannedScheduled) + ' · ' +
-        t('appLooked', x.requests || 0, x.pages || 0, x.millis < 1000 ? (x.millis || 0) + ' ms' : span(x.millis))) : x.running ? null : h('div', { class: 'detail' }, t('appNever')),
+        t('appLooked', x.requests || 0, x.pages || 0, (x.millis || 0) < 1000 ? (x.millis || 0) + ' ms' : span(x.millis))) : x.running ? null : h('div', { class: 'detail' }, t('appNever')),
       x.error && !x.running ? h('div', { class: 'status-bad' }, '⚠ ' + t('secFailed', ago(x.started), x.error)) : null))),
     x.scanned && chips.length ? h('section', { class: 'panel' },
       h('div', { class: 'db-list-head' }, h('strong', null, t('secChecks')),
@@ -7249,7 +7351,7 @@ function sizeRank(a) {
 }
 
 function renderSizing({ workloads, metrics, kept }) {
-  const words = state.q.toLowerCase().split(/\s+/).filter(Boolean);
+  const words = wordsOf(state.q);
   const all = state.sizeAll === true;
   const rows = workloads.filter(a => (all || a.issues.some(x => x !== 'little-data')) &&
     matches(words, [a.namespace, a.name, a.kind, ...a.issues.map(x => t('sz.' + x))]))
@@ -7303,7 +7405,7 @@ function renderSizing({ workloads, metrics, kept }) {
 // renderProbes lists the containers of the workloads and their probes,
 // those lacking a readiness or a liveness probe unless all are asked for.
 function renderProbes(workloads) {
-  const words = state.q.toLowerCase().split(/\s+/).filter(Boolean);
+  const words = wordsOf(state.q);
   const all = state.probeAll === true;
   const known = workloads.filter(w => Array.isArray(w.probes));
   const lacks = w => w.probes.some(c => !c.readiness || !c.liveness);
@@ -7365,7 +7467,7 @@ function rolloutState(r) {
 }
 
 function renderRollouts(items) {
-  const words = state.q.toLowerCase().split(/\s+/).filter(Boolean);
+  const words = wordsOf(state.q);
   const rows = items.filter(r => (!state.problems || r.state === 'stuck' || r.wasStuck || r.state === 'progressing') &&
     matches(words, [r.namespace, r.name, r.kind, r.from, r.to, r.state, r.by, ...(r.problems || [])]));
   if (!items.length) return emptyState(t('roNone'));
@@ -7427,29 +7529,33 @@ function tlsHosts(ingresses, routes, certs, checks) {
     host = (host || '').toLowerCase();
     if (!host || host.includes('*')) return;
     const x = out.get(host) || { host, from: [], secrets: [], resolver: '' };
-    x.from.push(from);
-    if (secret && !x.secrets.some(s => s.ns === from.namespace && s.name === secret)) x.secrets.push({ ns: from.namespace, name: secret });
+    if (from) x.from.push(from);
+    if (secret && !x.secrets.some(s => s.ns === secret.ns && s.name === secret.name)) x.secrets.push(secret);
     if (resolver) x.resolver = resolver;
     out.set(host, x);
   };
   for (const i of ingresses) {
     if (!i.tls) continue;
     const hosts = (i.tlsHosts && i.tlsHosts.length) ? i.tlsHosts : (i.rules || []).map(r => r.host);
-    for (const host of hosts) add(host, { kind: 'Ingress', namespace: i.namespace, name: i.name }, (i.tlsSecrets || [])[0]);
+    // Which of an Ingress's Secrets is a host's is told by its certificate.
+    const secrets = i.tlsSecrets && i.tlsSecrets.length ? i.tlsSecrets : [''];
+    for (const host of new Set(hosts)) {
+      secrets.forEach((s, n) => add(host, n ? null : { kind: 'Ingress', namespace: i.namespace, name: i.name }, s && { ns: i.namespace, name: s }));
+    }
   }
   for (const r of routes) {
     if (!r.tls) continue;
-    for (const host of r.hosts || []) add(host, { kind: 'IngressRoute', namespace: r.namespace, name: r.name }, r.tlsSecret, r.certResolver);
+    for (const host of r.hosts || []) {
+      add(host, { kind: 'IngressRoute', namespace: r.namespace, name: r.name }, r.tlsSecret && { ns: r.namespace, name: r.tlsSecret }, r.certResolver);
+    }
   }
   return [...out.values()].sort((a, b) => a.host.localeCompare(b.host)).map(x => {
-    let cert = null;
-    let how = '';
-    for (const s of x.secrets) {
-      cert = certs.find(c => c.namespace === s.ns && c.secret === s.name);
-      if (cert) { how = 'secret'; break; }
-    }
+    const covers = c => !c.error && (c.dnsNames || []).some(n => hostMatches(n, x.host));
+    const named = x.secrets.map(s => certs.find(c => c.namespace === s.ns && c.secret === s.name)).filter(Boolean);
+    let cert = named.find(covers) || named[0] || null;
+    let how = cert ? 'secret' : '';
     if (!cert) {
-      const covering = certs.filter(c => !c.error && (c.dnsNames || []).some(n => hostMatches(n, x.host)));
+      const covering = certs.filter(covers);
       cert = covering.find(c => x.from.some(f => f.namespace === c.namespace)) || covering[0] || null;
       if (cert) how = 'names';
     }
@@ -7461,7 +7567,7 @@ function tlsHosts(ingresses, routes, certs, checks) {
 function hostsPanel({ ingresses, routes, certs, checks }) {
   const list = tlsHosts(ingresses || [], routes || [], certs || [], checks || []);
   if (!list.length) return null;
-  const words = state.q.toLowerCase().split(/\s+/).filter(Boolean);
+  const words = wordsOf(state.q);
   const rows = list.filter(x => matches(words, [x.host, ...x.from.map(f => f.namespace + '/' + f.name)]));
   const admin = canEverywhere('admin');
   return panel(t('hostsTitle'), [
@@ -7574,13 +7680,14 @@ function ownPasswordDialog() {
 }
 
 function renderAudit(items) {
-  const words = state.q.toLowerCase().split(/\s+/).filter(Boolean);
+  const words = wordsOf(state.q);
   const rows = items.filter(e => matches(words, [e.user, e.action, e.cluster, e.namespace, e.project, e.object, e.detail, e.error]));
   if (!items.length) return [emptyState(t('auditEmpty')), h('div', { class: 'more-note' }, t('auditHint'))];
+  const shown = rows.slice(0, state.limit);
   return [
     h('table', null,
       h('thead', null, h('tr', null, ['time', 'user', 'action', 'cluster', 'object', 'detail', 'result'].map(k => h('th', null, t('col.' + k))))),
-      h('tbody', null, rows.slice(0, state.limit).map(e => h('tr', { class: e.ok ? null : 'problem' },
+      h('tbody', null, shown.map(e => h('tr', { class: e.ok ? null : 'problem' },
         h('td', null, age(e.time)),
         h('td', null, h('strong', null, e.user), e.role ? h('span', { class: 'muted' }, ' · ' + t('role.' + e.role)) : null,
           e.via === 'mcp' ? h('span', { class: 'badge', title: t('viaMCP') }, 'MCP') : null,
@@ -7590,6 +7697,8 @@ function renderAudit(items) {
         h('td', null, e.object, e.namespace ? h('span', { class: 'muted' }, ' · ' + e.namespace) : null),
         h('td', null, mono(e.detail || '')),
         h('td', null, e.ok ? pill(t('ok'), 'ok') : h('span', { class: 'status-bad' }, e.error)))))),
+    rows.length > shown.length ? h('div', { class: 'more-note' }, t('showing', shown.length, rows.length), ' ',
+      button(t('showMore'), () => { state.limit += 1000; renderContent(); })) : null,
     h('div', { class: 'more-note' }, t('auditHint')),
   ];
 }
@@ -7660,7 +7769,7 @@ function changesTable(items, { object = true } = {}) {
 
 function renderChanges(items) {
   if (!items.length) return [emptyState(t('noChanges2')), h('div', { class: 'more-note' }, t('changesHint'))];
-  const words = state.q.toLowerCase().split(/\s+/).filter(Boolean);
+  const words = wordsOf(state.q);
   const rows = items.filter(c => matches(words, [c.kind, c.name, c.namespace, c.what, t('what.' + c.what), c.from, c.to, c.by]));
   if (!rows.length) return emptyState(t('noMatch'));
   const shown = rows.slice(0, state.limit);
@@ -7686,7 +7795,7 @@ function renderReleases(items) {
     if (!apps.has(key)) apps.set(key, { namespace: r.namespace, kind: r.kind, name: r.name, in: {} });
     apps.get(key).in[r.cluster] = r;
   }
-  const words = state.q.toLowerCase().split(/\s+/).filter(Boolean);
+  const words = wordsOf(state.q);
   let rows = [...apps.values()];
   for (const app of rows) {
     const found = Object.values(app.in);
@@ -7869,7 +7978,7 @@ function knownVersion(v) {
 
 function renderUpdates(page) {
   const looks = page.server.lookups;
-  const words = state.q.toLowerCase().split(/\s+/).filter(Boolean);
+  const words = wordsOf(state.q);
   return [
     panel(null, h('div', { class: 'issue' },
       h('div', { class: 'what' },
@@ -8019,7 +8128,7 @@ function renderUptime({ checks, where, loadError }) {
       loadError ? h('div', { class: 'detail status-bad' }, t('mailLoadError', loadError)) : null),
     h('div', { class: 'actions' }, actionButton(t('addCheck'), () => checkDialog(), { role: 'admin', cap: null, where: null }))));
   if (!checks.length) return [head, emptyState(t('noChecks'))];
-  const words = state.q.toLowerCase().split(/\s+/).filter(Boolean);
+  const words = wordsOf(state.q);
   const rows = checks.filter(c => matches(words, [c.name, c.url, c.last && c.last.error]));
   if (!rows.length) return [head, emptyState(t('noMatch'))];
   const admin = canEverywhere('admin');
@@ -8160,20 +8269,6 @@ function labelsText(labels) {
   const keys = Object.keys(labels || {}).sort();
   return keys.length ? '{' + keys.map(k => k + '="' + labels[k] + '"').join(', ') + '}' : '';
 }
-// labelsInput and parseLabelsInput are labels as people type them:
-// code=500, method=GET.
-function labelsInput(labels) {
-  return Object.keys(labels || {}).sort().map(k => k + '=' + labels[k]).join(', ');
-}
-function parseLabelsInput(text) {
-  const out = {};
-  for (const part of text.split(',').map(s => s.trim()).filter(Boolean)) {
-    const m = /^([a-zA-Z_][a-zA-Z0-9_]*)\s*=\s*"?(.*?)"?$/.exec(part);
-    if (!m) return null;
-    out[m[1]] = m[2];
-  }
-  return out;
-}
 function watchPath(ns, id) {
   return clusterPath() + '/namespaces/' + enc(ns) + '/watches' + (id ? '/' + enc(id) : '');
 }
@@ -8205,7 +8300,7 @@ function renderAppMetrics({ watches, where, loadError }, store) {
   const found = sourcesPanel();
   const kept = storePanel(store);
   if (!watches.length) return [head, found, kept, found ? null : emptyState(t('noWatches'))];
-  const words = state.q.toLowerCase().split(/\s+/).filter(Boolean);
+  const words = wordsOf(state.q);
   const rows = watches.filter(w => matches(words, [w.name, w.metric, w.target, w.namespace, labelsText(w.labels)]));
   return [head, found, kept, rows.length ? h('div', { class: 'watch-grid' }, rows.map(watchCard)) : emptyState(t('noMatch'))];
 }
@@ -8235,7 +8330,7 @@ function sourcesPanel() {
   if (s.loading) return panel(t('findSources'), h('div', { class: 'empty-note' }, t('findingSources')));
   if (s.error) return errorPanel(s.error);
   const { sources, tried, unfinished } = s.value;
-  const words = state.q.toLowerCase().split(/\s+/).filter(Boolean);
+  const words = wordsOf(state.q);
   const rows = sources.filter(x => matches(words, [x.namespace, x.workload, x.pod]));
   return panel(t('sourcesTitle', sources.length), [
     h('div', { class: 'issue' }, h('div', { class: 'what' },
@@ -8320,10 +8415,12 @@ async function loadStore(signal) {
 // storeKnown finds out once whether the server keeps a store, for the
 // pages that offer to collect.
 function storeKnown(then) {
-  if (state.storeOn !== undefined || state.storeAsked) return;
-  state.storeAsked = true;
-  api('store').then(() => { state.storeOn = true; }, e => { state.storeOn = e.status === 404 || e.status === 403 ? false : undefined; })
-    .finally(() => { state.storeAsked = false; then(); });
+  if (state.storeOn !== undefined || Date.now() < (state.storeAgain || 0)) return;
+  // A server that does not answer is asked again later, not by the page
+  // drawn when it did not.
+  state.storeAgain = Date.now() + 30000;
+  api('store').then(() => { state.storeOn = true; }, e => { if (e.status === 404 || e.status === 403) state.storeOn = false; })
+    .then(() => { if (state.storeOn !== undefined) then(); });
 }
 
 function collectPath(ns, id) {
@@ -8336,7 +8433,7 @@ function storePanel(store) {
   const admin = canEverywhere('admin');
   const summary = [bytes(stats.bytes), t('storeDays', stats.days.length), t('storeSeries', stats.series),
     t('storeEvery', span(stats.interval * 1000)), stats.retentionDays ? t('keptDays', stats.retentionDays) : t('keptForever')].join(' · ');
-  const words = state.q.toLowerCase().split(/\s+/).filter(Boolean);
+  const words = wordsOf(state.q);
   const rows = targets.filter(x => matches(words, [x.namespace, x.target, x.include, x.exclude]));
   return panel(t('storeTitle'), [
     h('div', { class: 'issue' },
@@ -8513,7 +8610,8 @@ function storeDeleteDialog(stats) {
       if (!sure) return;
       del.disabled = true;
       try {
-        const res = await api('store/delete', { method: 'POST', body: { from: Math.max(0, from), to } });
+        // The field has no seconds: its last minute goes as a whole.
+        const res = await api('store/delete', { method: 'POST', body: { from: Math.max(0, from), to: to + 59999 } });
         close();
         toast(t('storeDeleted', bytes(Math.max(0, res.freed))));
         refresh();
@@ -8818,13 +8916,13 @@ function drawExploreToolbar() {
   }, EX_REFRESH.map(s => h('option', { value: String(s), selected: s === ex.auto }, s ? '↻ ' + durText(s * 1000) : '↻ ' + t('exOff'))));
   fill(ex.toolbar,
     EX_RANGES.map(r => chip(rangeLabel(r), ex.range === r, () => setRange(r))),
-    chip(t('exCustom'), !ex.range, () => { if (ex.range) setAbsolute(from, to); }),
+    chip(t('exCustom'), !ex.range, () => { if (ex.range) setAbsolute(...currentRange()); }),
     custom,
     sep(),
     h('button', { type: 'button', class: 'chip', title: t('exZoomOut'), onclick: () => {
-      const c = (from + to) / 2;
-      const half = to - from;
-      setAbsolute(c - half, Math.min(Date.now(), c + half));
+      const [a, b] = currentRange();
+      const c = (a + b) / 2;
+      setAbsolute(c - (b - a), Math.min(Date.now(), c + (b - a)));
     } }, '⊖ ' + t('exZoomOut')),
     ex.zooms.length ? h('button', { type: 'button', class: 'chip', title: t('exBack'), onclick: () => {
       const z = ex.zooms.pop();
@@ -8836,13 +8934,30 @@ function drawExploreToolbar() {
     h('label', { class: 'ex-inline' }, t('exStep'), stepSel),
     autoSel,
     h('span', { class: 'grow' }),
-    button(ex.running ? t('exRunning') : t('exRun'), () => runExplore(), 'primary'));
+    ex.runEl = button('', () => runExplore(), 'primary'));
+  drawRunning();
+}
+// drawRunning tells on the Run button whether the queries run. The rest of
+// the toolbar stays as it is: a time may be being typed there.
+function drawRunning() {
+  if (ex.runEl) ex.runEl.textContent = ex.running ? t('exRunning') : t('exRun');
+}
+
+// EX_QUERIES is how many queries the address, and a dashboard's panel, keep.
+const EX_QUERIES = 10;
+function addQuery(q) {
+  if (ex.queries.length >= EX_QUERIES) {
+    toast(t('exTooMany', EX_QUERIES), true);
+    return false;
+  }
+  ex.queries.push(q);
+  return true;
 }
 
 function drawQueries() {
   fill(ex.queriesEl, ex.queries.map((q, i) => queryRow(q, i)),
     h('div', { class: 'actions' }, button('+ ' + t('exAddQuery'), () => {
-      ex.queries.push(newQuery());
+      if (!addQuery(newQuery())) return;
       drawQueries();
       const last = ex.queries[ex.queries.length - 1];
       if (last.ta) last.ta.focus();
@@ -9224,6 +9339,8 @@ async function drawBuilder(q) {
   // The store's series name their cluster; another Prometheus's may not.
   if (!q.b) q.b = { metric: '', type: '', fn: '', agg: '', by: [], filters: q.src ? {} : { cluster: state.cluster } };
   const b = q.b;
+  // Drawn again before the metric's labels came, only the last one counts.
+  const mine = q.drawing = (q.drawing || 0) + 1;
   const apply = () => {
     const text = builderQuery(b);
     if (!text) return;
@@ -9273,6 +9390,7 @@ async function drawBuilder(q) {
     return field(l, h('select', { onchange: e => { b.filters[l] = e.target.value; apply(); } },
       h('option', { value: '' }, t('exAny')), values.map(v => h('option', { value: v, selected: v === cur }, v))));
   }));
+  if (mine !== q.drawing) return;
   fill(q.builderEl,
     field(t('exMetric'), metric), h('datalist', { id: listId }, metrics.map(m => h('option', { value: m.name }, m.type))),
     field(t('exFn'), fn), field(t('exAgg'), agg), filters,
@@ -9289,7 +9407,7 @@ async function metricBrowser() {
   const search = h('input', { type: 'text', class: 'filter', placeholder: t('exSearch'), 'aria-label': t('exSearch') });
   const body = h('div', { class: 'ex-browse' });
   const draw = () => {
-    const words = search.value.toLowerCase().split(/\s+/).filter(Boolean);
+    const words = wordsOf(search.value);
     const rows = list.filter(m => matches(words, [m.name, m.type]));
     fill(body, rows.length ? h('table', { class: 'flat' },
       h('thead', null, h('tr', null, h('th', null, t('exMetric')), h('th', null, t('col.type')), src ? null : h('th', null, t('col.series')))),
@@ -9297,7 +9415,7 @@ async function metricBrowser() {
         const text = queryFor(m.name, m.type);
         const empty = ex.queries.find(q => !q.expr.trim() && !isES(q));
         if (empty) Object.assign(empty, { expr: text, src, es: null });
-        else ex.queries.push(newQuery(text, '', false, src));
+        else if (!addQuery(newQuery(text, '', false, src))) return;
         close();
         drawQueries();
         runExplore();
@@ -9306,9 +9424,14 @@ async function metricBrowser() {
   };
   const load = async () => {
     fill(body, h('div', { class: 'empty-note' }, t('loading')));
+    const of = src;
     try {
-      list = await storeMetrics(src ? 'datasources/' + enc(src) : 'store');
+      const got = await storeMetrics(of ? 'datasources/' + enc(of) : 'store');
+      // Another source was picked meanwhile: this is not its list.
+      if (of !== src) return;
+      list = got;
     } catch (e) {
+      if (of !== src) return;
       list = [];
       if (e.status !== 401) fill(body, h('div', { class: 'empty-note status-bad' }, e.message));
       return;
@@ -9428,6 +9551,9 @@ function dataSourceForm(d, done) {
   const show = () => {
     const es = type.value === 'elasticsearch';
     promPart.hidden = es;
+    // What is hidden is not checked, or it would keep the form from being
+    // saved without a word.
+    interval.disabled = es;
     esPart.hidden = !es;
     nsLabel.placeholder = es ? 'kubernetes.namespace' : 'namespace';
     url.placeholder = es ? 'https://elastic.example.org:9200' : 'http://prometheus-server.monitoring.svc:9090';
@@ -9519,7 +9645,7 @@ async function runExplore() {
   from = Math.floor(from / step) * step;
   to = Math.floor(to / step) * step;
   ex.running = true;
-  drawExploreToolbar();
+  drawRunning();
   // A dashboard's panel being edited here has its variables filled in.
   const vars = ex.dash ? unpackVars(ex.dash.v) : null;
   await Promise.all(ex.queries.map(async q => {
@@ -9539,7 +9665,7 @@ async function runExplore() {
     ex.appliedX = state.x;
     replaceRoute();
   }
-  drawExploreToolbar();
+  drawRunning();
   drawResults();
   scheduleExplore();
 }
@@ -9660,7 +9786,7 @@ function drawResults() {
       warn.map(w => h('span', { class: 'status-warn' }, ' · ' + w)));
   }
   const all = exploreSeries();
-  const words = state.q.toLowerCase().split(/\s+/).filter(Boolean);
+  const words = wordsOf(state.q);
   const listed = all.filter(s => matches(words, [s.name]));
   const shown = listed.filter(s => !ex.hidden.has(s.key));
   const format = unitFormat();
@@ -9697,7 +9823,7 @@ function drawResults() {
 // filter above the page keeps the lines that have its words.
 function logsPanel(q, i) {
   const src = sourceOf(q);
-  const words = state.q.toLowerCase().split(/\s+/).filter(Boolean);
+  const words = wordsOf(state.q);
   const lines = q.logs.lines.filter(l => matches(words, [l.message]));
   const total = q.logs.totalMore ? t('exMoreThan', q.logs.total) : String(q.logs.total);
   return h('section', { class: 'panel ex-logs' },
@@ -9770,13 +9896,13 @@ function exploreTable(list, format, letters = true) {
   const keys = [...new Set(list.flatMap(s => Object.keys(s.labels)))].sort((a, b) => (a === '__name__' ? -1 : b === '__name__' ? 1 : cmp(a, b)));
   const val = v => (v == null ? '—' : format(v));
   const rows = list.map(s => ({ s, st: seriesStats(s.values) })).sort((a, b) => (b.st.last == null ? -Infinity : b.st.last) - (a.st.last == null ? -Infinity : a.st.last));
-  return h('div', { class: 'table-wrap' }, h('table', { class: 'flat' },
+  return [h('div', { class: 'table-wrap' }, h('table', { class: 'flat' },
     h('thead', null, h('tr', null, h('th'), letters ? h('th', null, t('exQuery')) : null, keys.map(k => h('th', null, k === '__name__' ? t('exMetric') : k)),
       ['exLast', 'exMin', 'exMax', 'exMean'].map(k => h('th', { class: 'num' }, t(k))))),
     h('tbody', null, rows.slice(0, 1000).map(({ s, st }) => {
       return h('tr', null, h('td', null, swatch(s)), letters ? h('td', { title: s.name }, String.fromCharCode(65 + s.qi)) : null, keys.map(k => h('td', { class: 'mono' }, s.labels[k] || '')),
         [st.last, st.min, st.max, st.mean].map(v => h('td', { class: 'num' }, val(v))));
-    }))));
+    })))), rows.length > 1000 ? h('div', { class: 'more-note' }, t('exMore', rows.length - 1000)) : null];
 }
 
 function exploreCSV(list) {
@@ -9943,7 +10069,7 @@ function renderDashboards(data) {
 }
 
 function renderDashboardList({ dashboards, where }) {
-  const words = state.q.toLowerCase().split(/\s+/).filter(Boolean);
+  const words = wordsOf(state.q);
   const rows = dashboards.filter(d => matches(words, [d.title, d.description, d.owner]));
   const maker = roleAtLeast('operator');
   return [
@@ -10222,7 +10348,7 @@ function varPicker(v) {
     return [input, h('label', null, input, h('span', { class: 'mono' }, label))];
   };
   const drawList = () => {
-    const words = search.value.toLowerCase().split(/\s+/).filter(Boolean);
+    const words = wordsOf(search.value);
     boxes.length = 0;
     const [allBox, allRow] = v.all ? box(allOn, t('dbAll'), e => {
       allOn = e.target.checked;
@@ -10265,7 +10391,7 @@ document.addEventListener('click', e => {
 // loadVariables reads the values each variable offers, in order, as a
 // variable's series may use the ones before it; what was picked is kept if
 // it is still offered.
-async function loadVariables(from, to) {
+async function loadVariables(from, to, my) {
   const values = {};
   const minute = 60000;
   const range = 'from=' + Math.floor(from / minute) * minute + '&to=' + Math.ceil(to / minute) * minute;
@@ -10278,6 +10404,9 @@ async function loadVariables(from, to) {
     } catch {
       options = [];
     }
+    // Run again meanwhile, maybe for another dashboard: what is picked is
+    // that one's by now.
+    if (my !== db.seq) return values;
     db.options[v.name] = options;
     let picked = (db.picked[v.name] || []).slice(0, v.multi ? 200 : 1);
     let all = picked[0] === DB_ALL && v.all;
@@ -10301,7 +10430,7 @@ async function runDashboard() {
   db.ctl = ctl;
   clearTimeout(db.timer);
   const [from, to] = dashRange();
-  const values = await loadVariables(from, to);
+  const values = await loadVariables(from, to, my);
   if (my !== db.seq) return;
   db.values = values;
   replaceDash();
@@ -10618,7 +10747,7 @@ function statContent(p, cell, height) {
 
 function logsContent(cell) {
   if (!cell.qs.some(q => q.logs)) return h('div', { class: 'empty-note' }, t('dbLogsOnly'));
-  const words = state.q.toLowerCase().split(/\s+/).filter(Boolean);
+  const words = wordsOf(state.q);
   const lines = cell.qs.filter(q => q.logs && !q.hidden).flatMap(q => q.logs.lines)
     .filter(l => matches(words, [l.message])).sort((a, b) => when(b.t) - when(a.t));
   return lines.length ? h('div', { class: 'db-logs' }, lines.slice(0, 500).map(logLine)) : h('div', { class: 'empty-note' }, t('exNoLogs'));
@@ -10727,7 +10856,7 @@ function panelEditor(p, isNew = !p) {
     const ty = type.value;
     parts.unit.hidden = ty === 'text' || ty === 'logs';
     parts.mode.hidden = ty !== 'graph';
-    parts.stat.hidden = ty !== 'stat';
+    parts.stat.hidden = warn.disabled = crit.disabled = ty !== 'stat';
     parts.text.hidden = ty !== 'text';
     parts.queries.hidden = ty === 'text';
   };
@@ -10855,10 +10984,11 @@ function panelJSON(v) {
 // left out.
 function jsonPanel(x) {
   if (!x || typeof x !== 'object' || Array.isArray(x)) return { problem: t('dbJSONBad', '{…}') };
-  // The server counts bytes; a size of 0 is its default.
+  // The server counts a text's letters and a query's bytes; a size of 0 is
+  // its default.
   const bytes = s => new TextEncoder().encode(s).length;
   const absent = k => x[k] === undefined || x[k] === null;
-  const text = (k, most) => absent(k) || (typeof x[k] === 'string' && bytes(x[k]) <= most);
+  const text = (k, most) => absent(k) || (typeof x[k] === 'string' && [...x[k]].length <= most);
   const whole = (k, hi) => absent(k) || (Number.isInteger(x[k]) && x[k] >= 0 && x[k] <= hi);
   const number = k => absent(k) || (typeof x[k] === 'number' && Number.isFinite(x[k]));
   const query = q => Array.isArray(q) && q.length > 0 && bytes(JSON.stringify(q)) <= 20 << 10;
@@ -10937,8 +11067,9 @@ function dashSettings() {
       vars.map((v, i) => h('div', { class: 'db-var-row' },
         input(v, 'name', { placeholder: t('dbVarName'), 'aria-label': t('dbVarName'), maxlength: '41' }),
         input(v, 'title', { placeholder: t('dbVarTitle'), 'aria-label': t('dbVarTitle'), class: '', maxlength: '100' }),
-        proms.length ? h('select', { 'aria-label': t('exSource'), onchange: e => { v.source = e.target.value; } },
-          h('option', { value: '' }, t('exStore')), proms.map(s => h('option', { value: s.id, selected: s.id === v.source }, s.name))) : h('span'),
+        proms.length || v.source ? h('select', { 'aria-label': t('exSource'), onchange: e => { v.source = e.target.value; } },
+          h('option', { value: '' }, t('exStore')), proms.map(s => h('option', { value: s.id, selected: s.id === v.source }, s.name)),
+          v.source && !proms.some(s => s.id === v.source) ? h('option', { value: v.source, selected: true }, t('exSourceGone')) : null) : h('span'),
         input(v, 'label', { placeholder: t('dbVarLabel'), 'aria-label': t('dbVarLabel'), list: 'db-label-names' }),
         input(v, 'match', { placeholder: t('dbVarMatch'), 'aria-label': t('dbVarMatch') }),
         check(v, 'multi', t('dbVarMulti')), check(v, 'all', t('dbVarAll')),
@@ -10999,26 +11130,47 @@ function dashBody(d) {
 }
 
 async function saveDashboard() {
+  // Clicked twice, the second would be refused as someone else's change.
+  if (db.saving) return;
+  const id = db.id;
+  const sent = dashBody(db.work);
+  const was = JSON.stringify(sent);
   let saved;
   try {
-    saved = await api('dashboards/' + enc(db.id), { method: 'PUT', body: dashBody(db.work) });
+    db.saving = true;
+    saved = await api('dashboards/' + enc(id), { method: 'PUT', body: sent });
   } catch (e) {
     if (e.status === 401) return;
-    if (e.status === 409) {
+    if (e.status === 409 && db.id === id) {
       const ok = await ask({ title: t('dbConflictTitle'), message: e.message + ' ' + t('dbConflictCopy'), confirm: t('dbSaveCopy') });
       if (ok) copyDashboard(true);
       return;
     }
     toast(e.message, true);
     return;
+  } finally {
+    db.saving = false;
   }
   toast(t('dbSaved'));
+  // What was changed while it was being saved is still to be saved.
+  if (db.id === id && db.work && JSON.stringify(dashBody(db.work)) !== was) {
+    db.dash = saved;
+    db.work.version = saved.version;
+    db.data = state.data = { dash: saved };
+    return;
+  }
   tookSaved(saved, false);
 }
 
 // tookSaved shows a dashboard just saved; again reads its variables and
 // panels again, for when more than the panels being edited changed.
 function tookSaved(saved, again) {
+  // Another one was opened meanwhile: that one stays, and the saved one's
+  // changes no longer wait for it to be opened again.
+  if (db.id !== saved.id) {
+    db.unsaved.delete(saved.id);
+    return;
+  }
   const before = db.work.range;
   Object.assign(db, { dash: saved, work: copyOf(saved), dirty: false, edit: false });
   db.data = state.data = { dash: saved };
@@ -11128,7 +11280,9 @@ async function copyDashboard(changed) {
 function exportDashboard() {
   const d = dashBody(db.work);
   delete d.version;
-  const name = d.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'dashboard';
+  // Letters keep their base: "Üretim kümesi" is uretim-kumesi.
+  const plain = d.title.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').replace(/\u0131/g, 'i').toLowerCase();
+  const name = plain.replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'dashboard';
   download(JSON.stringify(d, null, 2) + '\n', name + '.json');
 }
 
@@ -11594,25 +11748,13 @@ function toast(message, error) {
 function ask({ title, message, input, confirm, danger }) {
   return new Promise(resolve => {
     const field = input == null ? null : h('input', { type: 'number', min: '0', step: '1', value: input, 'aria-label': t('replicas') });
-    const done = v => {
-      overlay.remove();
-      document.removeEventListener('keydown', onKey, true);
-      resolve(v);
-    };
-    const onKey = e => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        e.stopPropagation();
-        done(null);
-      }
-    };
+    let answer = null;
+    const done = v => { answer = v; close(); };
     const submit = h('button', { type: 'submit', class: danger ? 'btn primary danger-primary' : 'btn primary' }, confirm);
     const form = h('form', { class: 'dialog', onsubmit: e => { e.preventDefault(); done(field ? field.value : true); } },
       h('h2', null, title), h('p', null, message), field,
       h('div', { class: 'dialog-actions' }, button(t('cancel'), () => done(null)), submit));
-    const overlay = h('div', { class: 'overlay', onclick: e => { if (e.target === overlay) done(null); } }, form);
-    document.body.append(overlay);
-    document.addEventListener('keydown', onKey, true);
+    const close = modal(form, () => resolve(answer));
     (field || submit).focus();
   });
 }
@@ -11651,10 +11793,14 @@ async function closeDetail() {
   if (!(await leaveEditor())) return;
   go({ q: state.q, problems: state.problems, rest: state.rest });
 }
+// unsavedEdit tells whether YAML is being edited that was not saved.
+function unsavedEdit() {
+  const ed = detail && detail.editing;
+  return !!ed && ed.text !== ed.original;
+}
 // leaveEditor asks before YAML edits that were not saved are thrown away.
 async function leaveEditor() {
-  const ed = detail.editing;
-  if (!ed || ed.text === ed.original) return true;
+  if (!unsavedEdit()) return true;
   const ok = await ask({ title: t('discardTitle'), message: t('discardConfirm'), confirm: t('discard'), danger: true });
   if (ok) detail.editing = null;
   return !!ok;
@@ -11880,9 +12026,11 @@ function renderDetail() {
     els.detail.hidden = true;
     return;
   }
-  if (detail.key !== state.obj) {
+  // An object of the same name in another cluster is another object.
+  const key = state.cluster + '\u0000' + state.obj;
+  if (detail.key !== key) {
     resetDetail();
-    detail.key = state.obj;
+    detail.key = key;
     detail.ref = ref;
     detail.kind = kindOf(ref.gvr);
     loadDetailObject();
@@ -12013,13 +12161,26 @@ function kvList(map) {
 function section(title, body) {
   return body == null ? null : h('section', { class: 'dsection' }, h('h3', null, title), body);
 }
+// TROUBLE are the conditions that are bad news when they hold, such as
+// ReplicaFailure or a node's MemoryPressure; the others, such as Ready, are
+// when they do not. STATES are news either way, bad in neither.
+const TROUBLE = /Pressure|Unavailable|Unhealthy|Fail|Error|Deadlock|Readonly|Corrupt|Frequent|DisruptionTarget|Degraded|Stalled|Problem|Remaining/;
+const STATES = /^(ScalingLimited|Suspended)$/;
+function conditionKind(c) {
+  // Unknown, as of a node that is gone, is not fine for either.
+  if (c.status !== 'True' && c.status !== 'False') return 'warn';
+  const holds = c.status === 'True';
+  if (STATES.test(c.type)) return holds ? 'warn' : 'ok';
+  if (TROUBLE.test(c.type)) return holds ? 'bad' : 'ok';
+  return holds ? 'ok' : 'warn';
+}
 function conditionsTable(conds) {
   if (!conds || !conds.length) return null;
   return h('table', { class: 'compact' },
     h('thead', null, h('tr', null, ['type', 'status', 'reason', 'message', 'lastSeen'].map(k => h('th', null, t('col.' + k))))),
     h('tbody', null, conds.map(c => h('tr', null,
       h('td', null, c.type),
-      h('td', null, pill(c.status, c.status === 'True' ? (/Pressure|Unavailable|Failed/.test(c.type) ? 'bad' : 'ok') : (/Pressure|Unavailable|Failed/.test(c.type) ? 'ok' : 'warn'))),
+      h('td', null, pill(c.status, conditionKind(c))),
       h('td', null, c.reason || ''),
       h('td', null, c.message || ''),
       h('td', null, age(c.lastTransitionTime || c.lastUpdateTime || c.lastProbeTime))))));
@@ -12883,7 +13044,7 @@ function renderScrapeTab() {
       return;
     }
     const page = c.value;
-    const words = s.q.toLowerCase().split(/\s+/).filter(Boolean);
+    const words = wordsOf(s.q);
     const fams = page.families.filter(f => matches(words, [f.name, f.help, f.type])).sort((a, b) => cmp(a.name, b.name));
     const owner = kind === 'Pod' ? podOwner(obj) : kind + '/' + ref.name;
     const onWatch = canIn('operator', ref.ns)
@@ -13035,8 +13196,9 @@ function logPath(container, previous, tail) {
   return clusterPath() + '/namespaces/' + enc(detail.ref.ns) + '/pods/' + enc(detail.ref.name) + '/logs?' + q;
 }
 
-// A line starts with the timestamp the agent asks Kubernetes for.
-const STAMP = /^(\d{4}-\d\d-\d\dT[0-9:.]+Z) /;
+// A line starts with the timestamp the agent asks Kubernetes for: in UTC,
+// or with its node's own offset (+03:00).
+const STAMP = /^(\d{4}-\d\d-\d\dT[0-9:.]+(?:Z|[+-]\d\d:\d\d)) /;
 const LEVEL_ERROR = /\b(ERROR|ERR|FATAL|PANIC|CRIT|CRITICAL|panic|Exception|Traceback)\b|level=(error|fatal)|"level":"(error|fatal)"/;
 const LEVEL_WARN = /\b(WARN|WARNING)\b|level=warn|"level":"warn/;
 
@@ -13051,7 +13213,9 @@ async function fetchLogs() {
     if (L.container === '*') {
       // Every container's lines, merged in time order and labelled.
       const names = logContainers(d.obj).map(c => c.name);
-      const parts = await Promise.all(names.map(n => api(logPath(n, false, L.tail), { text: true }).then(s => ({ n, s }), () => ({ n, s: '' }))));
+      const parts = await Promise.all(names.map(n => api(logPath(n, false, L.tail), { text: true }).then(s => ({ n, s }), error => ({ n, s: '', error }))));
+      // One that has not started yet has none to show; none at all is trouble.
+      if (parts.length && parts.every(p => p.error)) throw parts[0].error;
       const lines = [];
       for (const { n, s } of parts) {
         for (const line of s.split('\n')) {
@@ -13193,6 +13357,7 @@ function renderConsoleTab() {
     out.scrollTop = out.scrollHeight;
     prompt.textContent = C.container + ':' + C.cwd + ' $';
   };
+  C.draw = draw;
   const run = async () => {
     const command = input.value.trim();
     if (!command || C.busy) return;
@@ -13226,7 +13391,8 @@ function renderConsoleTab() {
       if (e.status !== 401) C.lines.push({ kind: 'err', text: /executable file not found|no such file or directory/.test(e.message) ? t('noShell') + ' (' + e.message + ')' : e.message });
     }
     C.busy = false;
-    draw();
+    // The tab may have been left and opened again meanwhile.
+    C.draw();
     input.focus();
   };
   input.addEventListener('keydown', e => {
@@ -13259,7 +13425,7 @@ function renderConsoleTab() {
 
 function paletteItems() {
   const out = [];
-  const add = (kind, label, run) => out.push({ kind, label, run, search: (kind + ' ' + label).toLowerCase() });
+  const add = (kind, label, run) => out.push({ kind, label, run, search: fold(kind + ' ' + label) });
   for (const ns of favs.ns) {
     add('★ ' + t('pods'), ns, () => go({ view: 'pods', ns }));
     add('★ ' + t('events'), ns, () => go({ view: 'events', ns }));
@@ -13308,7 +13474,6 @@ function openPalette() {
   let selected = 0;
   const input = h('input', { type: 'text', placeholder: t('paletteHint'), 'aria-label': t('search') });
   const list = h('ul', { role: 'listbox' });
-  const close = () => overlay.remove();
   const run = it => { close(); it.run(); };
   const highlight = () => {
     Array.from(list.children).forEach((li, i) => li.classList.toggle('selected', i === selected));
@@ -13316,7 +13481,7 @@ function openPalette() {
     if (li) li.scrollIntoView({ block: 'nearest' });
   };
   const update = () => {
-    const words = input.value.toLowerCase().split(/\s+/).filter(Boolean);
+    const words = wordsOf(input.value);
     shown = items.filter(it => words.every(w => it.search.includes(w))).slice(0, 60);
     selected = 0;
     fill(list, shown.length ? shown.map((it, i) => h('li', {
@@ -13334,16 +13499,9 @@ function openPalette() {
     } else if (e.key === 'Enter') {
       e.preventDefault();
       if (shown[selected]) run(shown[selected]);
-    } else if (e.key === 'Escape') {
-      // Close only the palette, not the panels behind it as well.
-      e.preventDefault();
-      e.stopPropagation();
-      close();
     }
   });
-  const overlay = h('div', { class: 'overlay', onclick: e => { if (e.target === overlay) close(); } },
-    h('div', { class: 'palette', role: 'dialog', 'aria-label': t('search') }, input, list, h('div', { class: 'hint' }, t('paletteKeys'))));
-  document.body.append(overlay);
+  const close = modal(h('div', { class: 'palette', role: 'dialog', 'aria-label': t('search') }, input, list, h('div', { class: 'hint' }, t('paletteKeys'))));
   update();
   input.focus();
 }
@@ -13356,6 +13514,7 @@ function openPalette() {
 let loginMethods = null;
 
 async function showLogin(message) {
+  closeDialogs();
   // Several requests can fail at once; keep the form (and its message) that
   // is already up.
   if (!els.shell && !message && root.querySelector('.login')) return;
@@ -13518,7 +13677,7 @@ document.addEventListener('keydown', e => {
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
     e.preventDefault();
     openPalette();
-  } else if (e.key === 'Escape' && !document.querySelector('.overlay')) {
+  } else if (e.key === 'Escape') {
     // Escape first leaves a field in the panel, then closes the panel.
     if (state.nsMenuOpen) closeNsMenu();
     else if (state.obj && isTyping(e.target) && els.detail.contains(e.target)) e.target.blur();
@@ -13533,10 +13692,24 @@ document.addEventListener('keydown', e => {
 document.addEventListener('mousedown', e => {
   if (state.nsMenuOpen && els.nsPicker && !els.nsPicker.contains(e.target)) closeNsMenu();
 });
-window.addEventListener('hashchange', () => { if (els.shell || els.chooser) onRoute(); });
+window.addEventListener('hashchange', async e => {
+  if (!els.shell && !els.chooser) return;
+  // A link, or the browser's Back, away from unsaved YAML edits asks first,
+  // with the page as it was.
+  const r = els.shell && unsavedEdit() ? parseRoute() : null;
+  if (r && (r.home || r.obj !== state.obj || r.cluster !== state.cluster)) {
+    const to = location.hash;
+    history.replaceState(null, '', e.oldURL);
+    if (dialogs.length || !(await leaveEditor())) return;
+    if (location.hash !== to) location.hash = to;
+    else onRoute();
+    return;
+  }
+  onRoute();
+});
 // Leaving the page with unsaved YAML edits asks first.
 window.addEventListener('beforeunload', e => {
-  if (detail && detail.editing && detail.editing.text !== detail.editing.original) e.preventDefault();
+  if (unsavedEdit()) e.preventDefault();
 });
 window.addEventListener('storage', e => {
   // The theme or the rows changed in another tab of the page (no key: all

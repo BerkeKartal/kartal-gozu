@@ -267,6 +267,9 @@ func certificateOf(s tlsSecret) protocol.Certificate {
 // nodes and pods.
 func (c *Collector) addVolumeStats(ctx context.Context, snap *protocol.Snapshot) {
 	stats, err := c.volumes.get(c.now(), volumeEvery, func() (kubeletStats, bool, error) {
+		if snap.Missed("nodes") {
+			return kubeletStats{}, false, errors.New("which nodes to ask is not known")
+		}
 		return c.volumeStats(ctx, snap.Nodes)
 	})
 	if err != nil {

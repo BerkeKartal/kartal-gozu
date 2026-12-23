@@ -129,6 +129,28 @@ func TestAuthenticator(t *testing.T) {
 	}
 }
 
+// A comma in a group's name is written with a backslash in its DN.
+func TestNameOfADN(t *testing.T) {
+	for dn, want := range map[string]string{
+		"CN=Team-A,OU=Groups,DC=example,DC=org": "Team-A",
+		`CN=Ankara\, Team A,OU=Groups,DC=x`:     "Ankara, Team A",
+		`CN=Ankara\2C Team A,OU=Groups,DC=x`:    "Ankara, Team A",
+		`CN = a\\b\+c ,OU=Groups`:               `a\b+c`,
+		`CN=\C3\9Cretim,OU=Groups`:              "Üretim",
+		`CN=end\ ,OU=Groups`:                    "end ",
+		`CN=a=b`:                                "a=b",
+		`CN=cut\`:                               `cut\`,
+		"nothing":                               "",
+	} {
+		if got := firstValue(dn); got != want {
+			t.Errorf("%s: %q, want %q", dn, got, want)
+		}
+	}
+	if MatchGroup("Ankara", `CN=Ankara\, Team A,OU=Groups,DC=x`) || !MatchGroup("ankara, team a", `CN=Ankara\, Team A,OU=Groups,DC=x`) {
+		t.Error("a group with a comma in its name")
+	}
+}
+
 func TestMatchGroup(t *testing.T) {
 	dn := "CN=Team-A,OU=Groups,DC=example,DC=org"
 	for pattern, want := range map[string]bool{

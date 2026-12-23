@@ -10,6 +10,7 @@
 package secrets
 
 import (
+	"cmp"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
@@ -265,13 +266,24 @@ var rules = []rule{
 		pattern: nearBy(`\b(eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*)`, tokens)},
 	// The user may be left out: redis://:password@host.
 	{id: "url-password", title: "Password in an address", severity: High, value: 2, key: 1,
-		pattern: hinted(`\b([a-zA-Z][a-zA-Z0-9+.\-]{1,20}://[^\s:@/"'<>\\]{0,64}):([^\s@/"'<>\\]{1,128})@([A-Za-z0-9.\-\[\]:_]{1,253})`,
-			21, 3+4*64+1+4*128+1+253, "://"),
+		// The host may be filled in later (@${DB_HOST}, @{{ host }}), or
+		// be left out (@/app?host=/cloudsql/...).
+		pattern: hinted(`\b([a-zA-Z][a-zA-Z0-9+.\-]{1,20}://[^\s:@/"'<>\\]{0,64}):([^\s@/"'<>\\]{1,128})@(?:[A-Za-z0-9.\-\[\]:_/]|\$[{(A-Za-z_]|\{\{|%[({])`,
+			21, 3+4*64+1+4*128+1+2, "://"),
 		check: func(m *Match) bool { return !placeholder(m.value) }},
 	{id: "jdbc-password", title: "Password in a JDBC address", severity: High, value: 2, key: 1,
 		pattern: folded(`(?i)(jdbc:[a-z0-9]{1,32}:[^\s"'<>]{0,1000}?[;&?](?:password|pwd))=([^;&\s"'<>]{1,128})`,
 			0, 5+3*32+1+4*1000+1+10+1+4*128, "jdbc:"),
 		check: func(m *Match) bool { return !placeholder(m.value) }},
+	// A private key in base64, as a kubeconfig's client-key-data and a
+	// variable that carries a PEM file have it: the start is that of every
+	// PEM block, and the check tells what is in it.
+	{id: "private-key-base64", title: "Private key in base64", severity: Critical, value: 1, check: privateKeyBase64,
+		pattern: nearBy(`\b(`+pemBase64+`[A-Za-z0-9+/]{40,}={0,2})`, base64PEMs)},
+	// "auths": {"registry.example.org": {"auth": "..."}} of a Docker
+	// config.json: a user and a password in base64.
+	{id: "registry-login", title: "Registry login of a Docker configuration", severity: High, value: 1, check: registryLogin,
+		pattern: hinted(`\\?"auth\\?"\s{0,10}:\s{0,10}\\?"([A-Za-z0-9+/]{6,1000}={0,2})\\?"`, 1, 7+10+1+10+2+1000+2+2, `"auth`)},
 	{id: "password-hash", title: "Password hash", severity: High, value: 1,
 		pattern: whole(`(\$2[abxy]?\$\d{2}\$[./A-Za-z0-9]{53})`)},
 
@@ -342,6 +354,27 @@ func tokens(text string) []region {
 			continue
 		}
 		rs = append(rs, region{max(at-1, 0), min(run(e2+1)+1, len(text))})
+	}
+}
+
+// pemBase64 is how "-----BEGIN " starts in base64.
+const pemBase64 = "LS0tLS1CRUdJTiB"
+
+// base64PEMs finds PEM blocks in base64, whole.
+func base64PEMs(text string) []region {
+	var rs []region
+	for i := 0; ; {
+		j := strings.Index(text[i:], pemBase64)
+		if j < 0 {
+			return rs
+		}
+		at := i + j
+		end := at + len(pemBase64)
+		for end < len(text) && (isDigit(text[end]) || isUpper(text[end]) || ('a' <= text[end] && text[end] <= 'z') || text[end] == '+' || text[end] == '/') {
+			end++
+		}
+		i = end
+		rs = append(rs, region{max(at-1, 0), min(end+2, len(text))})
 	}
 }
 
@@ -917,41 +950,65 @@ func nonEmpty(s ...string) []string {
 // ---------------------------------------------------------------- values set to names
 
 // A value set to a name: NAME=value or name: value, one per line (.env,
-// properties, YAML); -Dname=value and --name=value among other words (a
-// JAVA_OPTS, a command line); "name": "value" and name="value" anywhere
-// (JSON, JavaScript, XML attributes); <name>value</name> (XML).
+// properties, YAML, a list's "- NAME=value" and a Dockerfile's ENV too);
+// -Dname=value and --name=value among other words (a JAVA_OPTS, a command
+// line), and NAME=value among them (docker run -e NAME=value); "name":
+// "value" and name="value" anywhere (JSON, JavaScript, XML attributes);
+// <name>value</name> (XML).
 var (
-	lineAssign   = regexp.MustCompile(`(?m)^[ \t]*(?:export[ \t]+)?([A-Za-z_][A-Za-z0-9_.\-\[\]]{0,100})[ \t]*[=:][ \t]*([^\r\n]{1,300})\r?$`)
+	lineAssign   = regexp.MustCompile(`(?m)^[ \t]*(?:-[ \t]+)*(?:(?:export|set|SET|ENV|ARG)[ \t]+)?(["']?)([A-Za-z_][A-Za-z0-9_.\-\[\]]{0,100})[ \t]*([=:])[ \t]*([^\r\n]+)\r?$`)
 	optionAssign = regexp.MustCompile(`(?:^|[\s"'])(?:-D|--?)([A-Za-z_][A-Za-z0-9_.\-]{0,100})=([^\s"'\x60]{1,300})`)
+	wordAssign   = regexp.MustCompile(`(?:^|[\s"';&|(]|-e|--env=)([A-Z][A-Z0-9_]{1,100})=([^\s"'\x60]{1,300})`)
 	xmlAssign    = regexp.MustCompile(`<([A-Za-z_][A-Za-z0-9_.:\-]{0,60})>([^<\r\n]{1,256})</([A-Za-z_][A-Za-z0-9_.:\-]{0,60})>`)
+	// <name><![CDATA[value]]></name>: a value with any signs in it.
+	xmlCDATA = regexp.MustCompile(`<([A-Za-z_][A-Za-z0-9_.:\-]{0,60})>\s{0,100}<!\[CDATA\[([^\r\n]{1,256}?)\]\]>\s{0,100}</([A-Za-z_][A-Za-z0-9_.:\-]{0,60})>`)
 )
 
-// assigned is a value found set to a name.
+// longest is how long a value may be that is no more than a value set to
+// such a name; a longer one counts when nothing but a key or a token is
+// written so (longSecret).
+const longest = 300
+
+// assigned is a value found set to a name. The value is as it is meant,
+// without what its quotes needed: start and end are where it is written.
 type assigned struct {
 	key, value string
 	start, end int
+	// kind is what the name stands for, when the name alone does not tell.
+	kind string
 }
 
 func (f *finder) assignments() {
 	var all []assigned
 	if f.opt.Context == Config {
 		for _, loc := range lineAssign.FindAllStringSubmatchIndex(f.text, -1) {
-			v, start := f.text[loc[4]:loc[5]], loc[4]
-			v, start = unquote(v, start)
-			all = append(all, assigned{f.text[loc[2]:loc[3]], v, start, start + len(v)})
+			if a, ok := f.lineValue(loc); ok {
+				all = append(all, a)
+			}
 		}
 		for _, loc := range optionAssign.FindAllStringSubmatchIndex(f.text, -1) {
-			all = append(all, assigned{f.text[loc[2]:loc[3]], f.text[loc[4]:loc[5]], loc[4], loc[5]})
+			all = append(all, assigned{key: f.text[loc[2]:loc[3]], value: f.text[loc[4]:loc[5]], start: loc[4], end: loc[5]})
+		}
+		comment := f.comments()
+		for _, loc := range wordAssign.FindAllStringSubmatchIndex(f.text, -1) {
+			// What is commented out is an example more often than not.
+			if v := strings.TrimRight(f.text[loc[4]:loc[5]], ";,"); v != "" && !comment(loc[2]) && classify(f.text[loc[2]:loc[3]]) != "user" {
+				all = append(all, assigned{key: f.text[loc[2]:loc[3]], value: v, start: loc[4], end: loc[4] + len(v)})
+			}
 		}
 	}
-	all = append(all, quoted(f.text)...)
+	all = append(all, quoted(f.text, f.opt.Context != Code)...)
 	all = append(all, f.namedValues()...)
 	if f.opt.Context != Code {
-		for _, loc := range xmlAssign.FindAllStringSubmatchIndex(f.text, -1) {
+		values := xmlAssign.FindAllStringSubmatchIndex(f.text, -1)
+		if strings.Contains(f.text, "<![CDATA[") {
+			values = append(values, xmlCDATA.FindAllStringSubmatchIndex(f.text, -1)...)
+		}
+		for _, loc := range values {
 			if f.text[loc[2]:loc[3]] != f.text[loc[6]:loc[7]] {
 				continue
 			}
-			all = append(all, assigned{f.text[loc[2]:loc[3]], f.text[loc[4]:loc[5]], loc[4], loc[5]})
+			all = append(all, assigned{key: f.text[loc[2]:loc[3]], value: f.text[loc[4]:loc[5]], start: loc[4], end: loc[5]})
 		}
 	}
 	strict := f.opt.Context != Config
@@ -959,12 +1016,13 @@ func (f *finder) assignments() {
 	// is read whole and quoted): by where they start, those that overlap
 	// one taken already are left.
 	sort.SliceStable(all, func(i, j int) bool { return all[i].start < all[j].start })
-	reach := 0
+	reach, judged := 0, -1
 	for _, a := range all {
-		if a.start < reach {
+		// The value of a line was judged whole: not its first word again.
+		if a.start < reach || a.start == judged {
 			continue
 		}
-		kind := classify(a.key)
+		kind := cmp.Or(a.kind, classify(a.key))
 		// "Jwt": {"Key": "..."} in appsettings.json, jwt:\n  key: ... in
 		// YAML: a key alone says what it is with the name of its object.
 		if kind == "" && strings.EqualFold(a.key, "key") {
@@ -974,7 +1032,11 @@ func (f *finder) assignments() {
 				}
 			}
 		}
-		if kind == "" || placeholder(a.value) || pathOrCount(kind, a.value) || (!strict && f.psqlVariable(a)) {
+		if kind != "" {
+			judged = a.start
+		}
+		if kind == "" || placeholder(a.value) || pathOrCount(kind, a.value) || (!strict && f.psqlVariable(a)) ||
+			(len(a.value) > longest && !longSecret(a.value)) {
 			continue
 		}
 		m := Match{Key: a.key, start: a.start, end: a.end, value: a.value}
@@ -1000,6 +1062,94 @@ func (f *finder) assignments() {
 	}
 }
 
+// lineValue is the value of a line that sets one (lineAssign's match loc).
+func (f *finder) lineValue(loc []int) (assigned, bool) {
+	quote, key, yaml := f.text[loc[2]:loc[3]], f.text[loc[4]:loc[5]], f.text[loc[6]] == ':'
+	v, start := f.text[loc[8]:loc[9]], loc[8]
+	if quote != "" {
+		// - "DB_PASSWORD=x": the quotes are around both.
+		i := strings.LastIndex(v, quote)
+		if yaml || i < 1 {
+			return assigned{}, false
+		}
+		return assigned{key: key, value: plain(v[:i], quote[0]), start: start, end: start + i}, true
+	}
+	if yaml {
+		if blockScalar.MatchString(v) {
+			// The value is on the lines below.
+			v, start = f.blockValue(loc[4]-1-strings.LastIndexByte(f.text[:loc[4]], '\n'), loc[1])
+			return assigned{key: key, value: v, start: start, end: start + len(v)}, v != ""
+		}
+		if loc := yamlMark.FindStringIndex(v); loc != nil {
+			v, start = v[loc[1]:], start+loc[1] // &name value, !!str value
+		}
+		if yamlRef.MatchString(v) {
+			return assigned{}, false
+		}
+	}
+	v, start, end := unquote(v, start)
+	return assigned{key: key, value: v, start: start, end: end}, true
+}
+
+var (
+	// blockScalar is what stands for a value of YAML written on the lines
+	// below it: |, |-, >2.
+	blockScalar = regexp.MustCompile(`^[|>][0-9+\-]{0,2}[ \t]*(?:#.*)?$`)
+	// yamlMark is what may come before a value: a name for it, or its type.
+	yamlMark = regexp.MustCompile(`^(?:&[A-Za-z0-9_.\-]+|!![a-z]+)[ \t]+`)
+	// yamlRef is what stands for a value kept elsewhere: *name, and the
+	// tags of Ansible (!vault), Home Assistant (!secret) and
+	// CloudFormation (!Ref).
+	yamlRef = regexp.MustCompile(`^(?:[*&][A-Za-z0-9_.\-]+|!(?:vault|secret|include|env|ENV|env_var|file|reference|Ref|GetAtt|Sub|ImportValue)\b.*)[ \t]*$`)
+)
+
+// blockValue is the value under a key of YAML at column col, on the lines
+// after from: a line of its own indented more. More than one are a file,
+// not a value.
+func (f *finder) blockValue(col, from int) (string, int) {
+	value, at := "", 0
+	for from < len(f.text) {
+		start := from + 1 // past the line break
+		if start > len(f.text) {
+			break
+		}
+		end := len(f.text)
+		if i := strings.IndexByte(f.text[start:], '\n'); i >= 0 {
+			end = start + i
+		}
+		from = end
+		line := strings.TrimRight(f.text[start:end], " \t\r")
+		if line == "" {
+			continue
+		}
+		indent := len(line) - len(strings.TrimLeft(line, " \t"))
+		if indent <= col {
+			break
+		}
+		if value != "" {
+			return "", 0
+		}
+		value, at = line[indent:], start+indent
+	}
+	return value, at
+}
+
+// comments tells whether an offset is on a line that is a comment. It is
+// asked for offsets in order.
+func (f *finder) comments() func(off int) bool {
+	last, is := 0, false
+	return func(off int) bool {
+		n := f.line(off)
+		if n == last {
+			return is
+		}
+		last = n
+		rest := strings.TrimLeft(f.text[f.lines[n-1]:off], " \t")
+		is = strings.HasPrefix(rest, "#") || strings.HasPrefix(rest, "//") || strings.HasPrefix(rest, ";") || strings.HasPrefix(rest, "--")
+		return is
+	}
+}
+
 // credentialFields are up to three fields of a Keycloak credential with a
 // plain value ("temporary": false, "userLabel": "..."), 366 characters at
 // most each.
@@ -1016,7 +1166,7 @@ var (
 	xmlSetting = whole(`(?i)<setting\b[^<>]{0,300}?\bname\s*=\s*["']([^"'<>]{1,100})["'][^<>]{0,300}>\s{0,100}<value>([^<]{1,500})</value>`)
 	// {"name": "X", "value": "Y"}: environment variables in JSON, and the app
 	// settings of Azure App Service, where "slotSetting" may come between.
-	jsonNamed = whole(`"name"\s{0,10}:\s{0,10}"([^"\\]{1,100})"\s{0,10},\s{0,10}(?:"[A-Za-z]{1,30}"\s{0,10}:\s{0,10}(?:true|false|null|\d{1,10})\s{0,10},\s{0,10})?"value"\s{0,10}:\s{0,10}"([^"\\]{0,500})"`)
+	jsonNamed = whole(`"name"\s{0,10}:\s{0,10}"([^"\\]{1,100})"\s{0,10},\s{0,10}(?:"[A-Za-z]{1,30}"\s{0,10}:\s{0,10}(?:true|false|null|\d{1,10})\s{0,10},\s{0,10})?"value"\s{0,10}:\s{0,10}"((?:[^"\\]|\\.){0,500})"`)
 	// - name: X and value: Y on the line after it: environment variables in
 	// YAML.
 	yamlNamed = hinted(`(?m)^[ \t]{0,40}-?[ \t]{0,10}name:[ \t]{0,10}["']?([A-Za-z_][A-Za-z0-9_.\-]{0,100})["']?[ \t]{0,10}\r?\n[ \t]{0,40}value:[ \t]{0,10}([^\r\n]{1,300})\r?$`,
@@ -1038,27 +1188,47 @@ var (
 	// \set app_password '...' of a psql script.
 	psqlSet = hinted(`(?m)^[ \t]{0,40}\\set[ \t]{1,10}([A-Za-z_][A-Za-z0-9_]{0,62})[ \t]{1,10}'((?:[^'\\\r\n]|''|\\[^\r\n]){1,256})'`,
 		41, 4+10+63+10+514, `\set`)
+	// Settings with a space before the value, whose names do not end like a
+	// secret's or are written in no other way: requirepass and masterauth
+	// of redis.conf, Redis Sentinel's auth-pass, keepalived's auth_pass.
+	spacedPassword = hinted(`(?m)^[ \t]{0,40}(requirepass|masterauth|auth_pass|sentinel[ \t]{1,10}auth-pass[ \t]{1,10}\S{1,100})[ \t]{1,10}([^\r\n]{1,300})\r?$`,
+		41, 11+10+9+10+4*100+10+4*300+1, "requirepass", "masterauth", "auth_pass", "sentinel")
+	// //registry.example.org/:_authToken=... of an .npmrc.
+	npmLogin = hinted(`:(_authToken|_password|_auth)[ \t]{0,10}=[ \t]{0,10}([^\s"']{4,300})`, 0, 11+10+1+10+4*300, ":_auth", ":_password")
 )
 
 // namedValues finds the values whose names are in a field next to them.
 func (f *finder) namedValues() []assigned {
 	var all []assigned
 	for _, loc := range jsonNamed.find(f) {
-		all = append(all, assigned{f.text[loc[2]:loc[3]], f.text[loc[4]:loc[5]], loc[4], loc[5]})
+		v := f.text[loc[4]:loc[5]]
+		if f.opt.Context == Code && strings.Contains(v, `\`) {
+			continue
+		}
+		all = append(all, assigned{key: f.text[loc[2]:loc[3]], value: plain(v, '"'), start: loc[4], end: loc[5]})
 	}
 	if f.opt.Context == Code {
 		return all
 	}
 	for _, p := range []*pattern{&credentialAfter, &credentialBefore} {
 		for _, loc := range p.find(f) {
-			all = append(all, assigned{"password", f.text[loc[2]:loc[3]], loc[2], loc[3]})
+			all = append(all, assigned{key: "password", value: f.text[loc[2]:loc[3]], start: loc[2], end: loc[3]})
 		}
 	}
 	for _, loc := range sqlPassword.find(f) {
-		all = append(all, assigned{"PASSWORD", f.text[loc[2]:loc[3]], loc[2], loc[3]})
+		all = append(all, assigned{key: "PASSWORD", value: f.text[loc[2]:loc[3]], start: loc[2], end: loc[3]})
 	}
 	for _, loc := range psqlSet.find(f) {
-		all = append(all, assigned{f.text[loc[2]:loc[3]], f.text[loc[4]:loc[5]], loc[4], loc[5]})
+		all = append(all, assigned{key: f.text[loc[2]:loc[3]], value: f.text[loc[4]:loc[5]], start: loc[4], end: loc[5]})
+	}
+	for _, loc := range npmLogin.find(f) {
+		all = append(all, assigned{key: f.text[loc[2]:loc[3]], value: f.text[loc[4]:loc[5]], start: loc[4], end: loc[5], kind: "secret"})
+	}
+	if f.opt.Context == Config {
+		for _, loc := range spacedPassword.find(f) {
+			v, start, end := unquote(f.text[loc[4]:loc[5]], loc[4])
+			all = append(all, assigned{key: f.text[loc[2]:loc[3]], value: v, start: start, end: end, kind: "password"})
+		}
 	}
 	for _, loc := range xmlNamed.find(f) {
 		attrs := f.text[loc[2]:loc[3]]
@@ -1081,15 +1251,18 @@ func (f *finder) namedValues() []assigned {
 			}
 		}
 		if key != "" && start >= 0 {
-			all = append(all, assigned{key, f.text[start:end], start, end})
+			all = append(all, assigned{key: key, value: f.text[start:end], start: start, end: end})
 		}
 	}
 	for _, loc := range xmlSetting.find(f) {
-		all = append(all, assigned{f.text[loc[2]:loc[3]], f.text[loc[4]:loc[5]], loc[4], loc[5]})
+		all = append(all, assigned{key: f.text[loc[2]:loc[3]], value: f.text[loc[4]:loc[5]], start: loc[4], end: loc[5]})
 	}
 	for _, loc := range yamlNamed.find(f) {
-		v, start := unquote(f.text[loc[4]:loc[5]], loc[4])
-		all = append(all, assigned{f.text[loc[2]:loc[3]], v, start, start + len(v)})
+		if v := f.text[loc[4]:loc[5]]; blockScalar.MatchString(v) || yamlRef.MatchString(v) {
+			continue
+		}
+		v, start, end := unquote(f.text[loc[4]:loc[5]], loc[4])
+		all = append(all, assigned{key: f.text[loc[2]:loc[3]], value: v, start: start, end: end})
 	}
 	return all
 }
@@ -1190,14 +1363,19 @@ func (f *finder) yamlParent(ls, at int) string {
 
 func isSpace(c byte) bool { return c == ' ' || c == '\t' || c == '\n' || c == '\r' }
 
-// quoted finds values in quotes set to names: name: "value", "name":
-// "value", name = 'value', name => "value". It looks for separators, then
-// for a name before each and a quoted value after it, and finds what
+// quoted finds values in quotes set to names that tell something: name:
+// "value", "name": "value", name = 'value', name => "value", and
+// \"name\": \"value\" of JSON inside a string. It looks for separators,
+// then for a name before each and a quoted value after it, and finds what
 //
-//	["']?([A-Za-z_$][A-Za-z0-9_.\-$]{0,100})["']?[ \t]*(?::|=>|=)[ \t]*(?:"([^"\\\r\n]{1,256})"|'([^'\\\r\n]{1,256})')
+//	([A-Za-z_$][A-Za-z0-9_.\-$]{0,100})(?:\\?["'])?[ \t]*(?::|=>|=)[ \t]*(?:"([^"\\\r\n]+)"|'([^'\\\r\n]+)'|\\"([^"\\\r\n]+)\\")
 //
-// finds, many times faster than Go runs that over a long text.
-func quoted(text string) []assigned {
+// finds, many times faster than Go runs that over a long text. A value set
+// to a name that tells nothing is looked into: "cmd": "app
+// --password='...'". Where escapes says so, a value may hold backslashes
+// and what they escape ("ab\"cd", "ab\u0026cd"); code has them in patterns
+// and in pieces of pages far more than in secrets.
+func quoted(text string, escapes bool) []assigned {
 	var out []assigned
 	last := 0 // where the one found last ends: the next starts after it
 	for i := 0; i < len(text); {
@@ -1215,19 +1393,11 @@ func quoted(text string) []assigned {
 		for v < len(text) && (text[v] == ' ' || text[v] == '\t') {
 			v++
 		}
-		if v >= len(text) || (text[v] != '"' && text[v] != '\'') {
+		if v >= len(text) {
 			continue
 		}
-		q, end, n := text[v], v+1, 0
-		for end < len(text) && n <= 256 {
-			if c := text[end]; c == q || c == '\\' || c == '\r' || c == '\n' {
-				break
-			}
-			_, size := utf8.DecodeRuneInString(text[end:])
-			end += size
-			n++
-		}
-		if n == 0 || n > 256 || end >= len(text) || text[end] != q {
+		start, end, next := quotedValue(text, v, escapes)
+		if end <= start {
 			continue
 		}
 		// The name: before the separator, spaces and a quote.
@@ -1236,7 +1406,9 @@ func quoted(text string) []assigned {
 			k--
 		}
 		if k > last && (text[k-1] == '"' || text[k-1] == '\'') {
-			k--
+			if k--; k > last && text[k-1] == '\\' {
+				k--
+			}
 		}
 		keyEnd := k
 		for k > last && keyEnd-k < 101 && keyByte(text[k-1]) {
@@ -1248,10 +1420,82 @@ func quoted(text string) []assigned {
 		if k == keyEnd {
 			continue
 		}
-		out = append(out, assigned{text[k:keyEnd], text[v+1 : end], v + 1, end})
-		last, i = end+1, end+1
+		if key := text[k:keyEnd]; classify(key) != "" || strings.EqualFold(key, "key") {
+			value := text[start:end]
+			if text[v] == '\\' {
+				value = plain(plain(value, '"'), '"') // JSON inside a string
+			} else {
+				value = plain(value, text[v])
+			}
+			out = append(out, assigned{key: key, value: value, start: start, end: end})
+			last, i = next, next
+		} else {
+			last, i = start, start
+		}
 	}
 	return out
+}
+
+// quotedValue is the value whose quote is at v: where it starts and ends,
+// and where the text after its quote starts. Without one, end is 0. No
+// value goes over a line, and every one ends at the next quote like its
+// own: read from every quote after a separator, a text is read a few times
+// at most.
+func quotedValue(text string, v int, escapes bool) (start, end, next int) {
+	q, inner := text[v], false
+	start = v + 1
+	if q == '\\' && v+1 < len(text) && text[v+1] == '"' {
+		q, inner, start = '"', true, v+2
+	} else if q != '"' && q != '\'' {
+		return 0, 0, 0
+	}
+	i := start
+	for i < len(text) {
+		switch c := text[i]; {
+		case c == '\r' || c == '\n' || (inner && c == '"'):
+			return 0, 0, 0
+		case c == q:
+			return start, i, i + 1
+		case c != '\\':
+			i++
+		case i+1 >= len(text) || text[i+1] == '\r' || text[i+1] == '\n':
+			return 0, 0, 0
+		case inner && text[i+1] == '"':
+			return start, i, i + 2
+		case !escapes:
+			return 0, 0, 0
+		case inner && text[i+1] == '\\':
+			// What the inner string escapes: \\\" and \\\\, \\n, \\u0026.
+			rest := text[i+2:]
+			if strings.HasPrefix(rest, `\"`) || strings.HasPrefix(rest, `\\`) {
+				i += 4
+			} else if rest != "" && strings.IndexByte("\\\"\r\n", rest[0]) < 0 {
+				i += 3
+			} else {
+				return 0, 0, 0
+			}
+		default:
+			i += 2
+		}
+	}
+	return 0, 0, 0
+}
+
+// plain is a value without what its quotes needed: "ab\"cd" is ab"cd, and
+// so is "ab\u0022cd"; in single quotes, two of them in a row are one. A
+// value its backslashes make no sense in is left as it is.
+func plain(v string, quote byte) string {
+	if quote == '\'' {
+		return strings.ReplaceAll(strings.ReplaceAll(v, `\'`, `'`), `''`, `'`)
+	}
+	if !strings.Contains(v, `\`) {
+		return strings.ReplaceAll(v, `""`, `"`)
+	}
+	var s string
+	if json.Unmarshal([]byte(`"`+v+`"`), &s) == nil {
+		return s
+	}
+	return strings.ReplaceAll(v, `\"`, `"`)
 }
 
 // psqlVariable tells a variable of psql put in quotes, read as a value in
@@ -1274,18 +1518,72 @@ func keyByte(c byte) bool  { return keyStart(c) || isDigit(c) || c == '.' || c =
 func keyStart(c byte) bool { return isUpper(c) || ('a' <= c && c <= 'z') || c == '_' || c == '$' }
 
 // unquote takes the quotes, a trailing comment and spaces off a value read
-// from a line, keeping track of where it starts.
-func unquote(v string, start int) (string, int) {
-	if len(v) >= 2 && (v[0] == '"' || v[0] == '\'') {
-		if i := strings.IndexByte(v[1:], v[0]); i >= 0 {
-			return v[1 : 1+i], start + 1
+// from a line that starts at from. It tells the value, and where all of it
+// is written: no part of a value may be left out, as what is not known to
+// be part of one is shown.
+func unquote(v string, from int) (value string, start, end int) {
+	if len(v) < 2 || (v[0] != '"' && v[0] != '\'') {
+		if i := strings.Index(v, " #"); i >= 0 {
+			v = v[:i]
+		}
+		v = strings.TrimRight(v, " \t;,")
+		return v, from, from + len(v)
+	}
+	q := v[0]
+	n := wordEnd(v, true)
+	if n == 0 {
+		n = wordEnd(v, false) // 'C:\dir\': the backslash stands for itself
+	}
+	if n == 0 {
+		if n = strings.LastIndexByte(v, q) + 1; n < 2 {
+			n = len(v) // the quote is never closed
 		}
 	}
-	if i := strings.Index(v, " #"); i >= 0 {
-		v = v[:i]
+	word := v[:n]
+	if three := strings.Repeat(string(q), 3); len(word) > 6 && strings.HasPrefix(word, three) && strings.HasSuffix(word, three) {
+		return word[3 : n-3], from + 3, from + n - 3
 	}
-	return strings.TrimRight(v, " \t;,"), start
+	if n >= 2 && word[n-1] == q {
+		return plain(word[1:n-1], q), from + 1, from + n - 1
+	}
+	// Quotes around parts of it: "${A:-"$B"}", "abc"$B.
+	return strings.TrimLeft(word, `"'`), from, from + n
 }
+
+// wordEnd is where a word that starts with a quote ends, read as a shell
+// reads it: "ab\"cd", "ab"cd and 'ab'\"cd" are each one word. It is 0 when
+// a quote is never closed.
+func wordEnd(v string, escapes bool) int {
+	in := byte(0)
+	for i := 0; i < len(v); i++ {
+		c := v[i]
+		switch {
+		case c == '\\' && (escapes || in == 0):
+			i++
+		case in != 0:
+			if c == in {
+				in = 0
+			}
+		case c == '"' || c == '\'':
+			in = c
+		case strings.IndexByte(" \t,;)}]&|<>", c) >= 0 || strings.HasPrefix(v[i:], "/>") || strings.HasPrefix(v[i:], "?>"):
+			return i
+		}
+	}
+	if in != 0 {
+		return 0
+	}
+	return len(v)
+}
+
+// longSecret tells whether a value too long to be a password is a key or a
+// token all the same: nothing but the characters those are written with,
+// and no order in them.
+func longSecret(v string) bool {
+	return len(v) <= 8192 && longToken.MatchString(v) && !strings.Contains(v, "://") && Entropy(v) >= 4
+}
+
+var longToken = regexp.MustCompile(`^[A-Za-z0-9+/=_.~:\-]+$`)
 
 // classify tells what a name stands for: "password", "secret", "user" or
 // nothing worth looking at. Names end with what they hold: dbPassword and
@@ -1335,7 +1633,7 @@ func classify(key string) string {
 // placeholder tells a value that stands for one to fill in, or one already
 // hidden, from a real one.
 func placeholder(v string) bool {
-	v = strings.TrimSpace(v)
+	v = strings.Trim(v, " \t\r\n\"'")
 	if v == "" {
 		return true
 	}
@@ -1345,7 +1643,13 @@ func placeholder(v string) bool {
 		// variable or a script (credentials: pullsecret:argocd/regcred).
 		"pullsecret:", "env:", "ext:",
 		// machineKey's AutoGenerate,IsolateApps: ASP.NET makes the key.
-		"autogenerate"} {
+		"autogenerate",
+		// Grafana's $__file{...}, $__env{...} and $__vault{...}, and what a
+		// shell puts in: `cat /run/secrets/db`.
+		"$__", "`",
+		// Names of secrets kept elsewhere: AWS Secrets Manager and SSM,
+		// 1Password, an App Service's Key Vault references.
+		"arn:aws", "secretsmanager:", "ssm:", "op://", "@microsoft.keyvault("} {
 		if strings.HasPrefix(l, p) {
 			return true
 		}
@@ -1357,6 +1661,9 @@ func placeholder(v string) bool {
 		}
 	}
 	if standIn.MatchString(v) {
+		return true
+	}
+	if m := shellVar.FindStringSubmatch(v); m != nil && (strings.Contains(m[1], "_") || classify(m[1]) != "") {
 		return true
 	}
 	if strings.Contains(v, "****") || strings.Contains(v, "•••") {
@@ -1379,8 +1686,13 @@ var (
 	// standIn is a value that stands for another: a format verb (%s, {}), a
 	// variable of a shell ($DB_PASS, $1, $env:DB_PASS, %DB_PASS%) or a token
 	// that a pipeline replaces (__DB_PASS__).
-	standIn = regexp.MustCompile(`^(?:%[-+# 0-9.]*[a-zA-Z]|\{\}|\$[A-Z_][A-Z0-9_]*|\$\d|\$env:[A-Za-z_][A-Za-z0-9_]*|` +
-		`%[A-Za-z_][A-Za-z0-9_]*%|__[A-Za-z0-9_.\-]+__)$`)
+	// The shell's may have more of a command after it: PGPASSWORD=$DB_PASS
+	// psql -h db.
+	standIn = regexp.MustCompile(`^(?:%[-+# 0-9.]*[a-zA-Z]|\{\}|\$(?:[A-Z_][A-Z0-9_]*|\d)(?:[ \t;|&)].*)?|\$env:[A-Za-z_][A-Za-z0-9_]*|` +
+		`%[A-Za-z_][A-Za-z0-9_]*%|__[A-Za-z0-9_.\-]+__|env\.[A-Za-z_][A-Za-z0-9_]*)$`)
+	// shellVar is a variable in lower case: $db_password, $pass. One whose
+	// name says nothing may be a password that starts with a dollar.
+	shellVar = regexp.MustCompile(`^\$([a-z][a-z_]*)(?:[ \t;|&)].*)?$`)
 	// filePath is a value that names a file: ./key.pem, ~/.ssh/id_rsa,
 	// /run/secrets/db, C:\certs\api.pfx, \\server\share\key.
 	filePath = regexp.MustCompile(`^(?:\.{1,2}[\\/]|~/|file:|[A-Za-z]:[\\/]|\\\\[A-Za-z0-9]|/[^/\s]+/)`)
@@ -1393,8 +1705,11 @@ var (
 // /run/secrets/db), or a number where tokens are counted (max_tokens: 4096,
 // num_tokens: 256). A password of digits alone is still one.
 func pathOrCount(kind, v string) bool {
-	return filePath.MatchString(v) || (kind == "secret" && count.MatchString(v))
+	return filePath.MatchString(v) || (kind == "secret" && (count.MatchString(v) || fetchModes[v]))
 }
+
+// fetchModes are what a browser's fetch takes as credentials.
+var fetchModes = map[string]bool{"include": true, "omit": true, "same-origin": true}
 
 var (
 	dottedName = regexp.MustCompile(`^[a-z0-9_\-]+(?:\.[a-z0-9_\-]+)+$`)
@@ -1410,7 +1725,7 @@ var (
 // answers), whether a value looks like a secret rather than words, a name
 // or an address.
 func looksSecret(v string) bool {
-	if len(v) < 6 || len(v) > 256 || strings.ContainsAny(v, " \t\r\n") {
+	if len(v) < 6 || (len(v) > longest && !longSecret(v)) || strings.ContainsAny(v, " \t\r\n") {
 		return false
 	}
 	if strings.Contains(v, "://") || strings.HasPrefix(v, "/") || strings.HasPrefix(v, "./") || strings.HasPrefix(v, "#/") {
@@ -1479,6 +1794,29 @@ func privateKey(m *Match) bool {
 	return true
 }
 
+// privateKeyBase64 keeps base64 of a private key, not of a certificate.
+func privateKeyBase64(m *Match) bool {
+	b, err := base64.RawStdEncoding.DecodeString(strings.TrimRight(m.value, "="))
+	if err != nil {
+		return false
+	}
+	// A certificate may come before the key.
+	i := pemPrivateKey.FindIndex(b)
+	return i != nil && privateKey(&Match{value: string(b[i[0]:])})
+}
+
+var pemPrivateKey = regexp.MustCompile(`-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----`)
+
+// registryLogin keeps base64 of a user and a password.
+func registryLogin(m *Match) bool {
+	b, err := base64.RawStdEncoding.DecodeString(strings.TrimRight(m.value, "="))
+	if err != nil || !utf8.Valid(b) {
+		return false
+	}
+	user, password, ok := strings.Cut(string(b), ":")
+	return ok && user != "" && !placeholder(password) && !strings.ContainsFunc(string(b), unicode.IsControl)
+}
+
 // jwt keeps a token whose header is one; an expired token matters less,
 // one signed with "none" more.
 func jwt(m *Match) bool {
@@ -1539,12 +1877,23 @@ func cardNumber(m *Match) bool {
 	if len(digits) < 13 || len(digits) > 19 || strings.Trim(digits, digits[:1]) == "" {
 		return false
 	}
+	// Each issuer's numbers have a length of their own; other numbers that
+	// start like them are none (a time in nanoseconds, an order's number).
 	issuer := false
 	for _, p := range []string{"4", "51", "52", "53", "54", "55", "2221", "2222", "2223", "2224", "2225", "2226", "2227", "2228",
 		"2229", "223", "224", "225", "226", "227", "228", "229", "23", "24", "25", "26", "270", "271", "2720", "34", "37",
 		"6011", "65", "9792", "35"} {
 		if strings.HasPrefix(digits, p) {
-			issuer = true
+			switch n := len(digits); p {
+			case "4":
+				issuer = n == 13 || n == 16 || n == 19
+			case "34", "37":
+				issuer = n == 15
+			case "6011", "65", "35":
+				issuer = n >= 16
+			default:
+				issuer = n == 16
+			}
 			break
 		}
 	}

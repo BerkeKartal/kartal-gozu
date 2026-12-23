@@ -155,12 +155,13 @@ func slashed(rs []rune) (string, int, bool) {
 }
 
 // quoted reads a quoted string at the start of rs, and how many runes it
-// took.
+// took: \" is a quote in it and \\ a backslash; any other \ is itself, as in
+// "C:\temp".
 func quoted(rs []rune) (string, int) {
 	var b strings.Builder
 	i := 1
 	for ; i < len(rs) && rs[i] != '"'; i++ {
-		if rs[i] == '\\' && i+1 < len(rs) {
+		if rs[i] == '\\' && i+1 < len(rs) && (rs[i+1] == '"' || rs[i+1] == '\\') {
 			i++
 		}
 		b.WriteRune(rs[i])

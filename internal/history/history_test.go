@@ -51,7 +51,8 @@ func TestOldSeriesAreForgotten(t *testing.T) {
 	s := New()
 	start := time.Date(2026, 9, 30, 10, 0, 0, 0, time.UTC)
 	s.Record("c", snap(100), start)
-	later := &protocol.Snapshot{MetricsAvailable: true}
+	later := snap(100)
+	later.Nodes[0].Name, later.Pods = "n2", nil
 	s.Record("c", later, start.Add(7*time.Hour))
 	if pts := s.Query("c", Key("pod", "a", "p"), 6*time.Hour, start.Add(7*time.Hour)); len(pts) != 0 {
 		t.Errorf("a pod gone for longer than the window is still kept: %+v", pts)
@@ -59,7 +60,7 @@ func TestOldSeriesAreForgotten(t *testing.T) {
 	s.mu.Lock()
 	n := len(s.clusters["c"])
 	s.mu.Unlock()
-	if n != 1 { // only the cluster total remains
+	if n != 2 { // only the new node and the cluster total remain
 		t.Errorf("%d series remain", n)
 	}
 }
@@ -75,5 +76,18 @@ func TestRecordingThePast(t *testing.T) {
 	pts := s.Query("c", Key("node", "", "n1"), 6*time.Hour, now)
 	if len(pts) != Points || pts[len(pts)-1].CPUMilli != 500 || pts[0].CPUMilli != Points-1 {
 		t.Fatalf("got %d points, first %+v, last %+v", len(pts), pts[0], pts[len(pts)-1])
+	}
+}
+
+// Nodes that could not be listed did not stop using anything.
+func TestUnreadNodesAreNotZero(t *testing.T) {
+	s := New()
+	start := time.Date(2026, 9, 30, 10, 0, 0, 0, time.UTC)
+	s.Record("c", snap(100), start)
+	unread := snap(100)
+	unread.Nodes, unread.Errors = nil, []string{"nodes: timed out"}
+	s.Record("c", unread, start.Add(time.Minute))
+	if pts := s.Query("c", Key("cluster", "", ""), time.Hour, start.Add(time.Minute)); len(pts) != 1 || pts[0].CPUMilli != 100 {
+		t.Errorf("the cluster's use: %+v", pts)
 	}
 }

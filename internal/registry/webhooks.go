@@ -22,6 +22,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/BerkeKartal/kartal-gozu/internal/guard"
 	"github.com/BerkeKartal/kartal-gozu/internal/registry/meta"
 	"github.com/BerkeKartal/kartal-gozu/internal/scanner"
 )
@@ -280,7 +281,7 @@ func (s *Server) runHooks(ctx context.Context) {
 				case <-ctx.Done():
 					return
 				case d := <-s.hookSend:
-					s.deliver(ctx, d)
+					_ = guard.Do(s.cfg.Log, "sending a webhook's event", func() { s.deliver(ctx, d) })
 				}
 			}
 		}()
@@ -290,7 +291,7 @@ func (s *Server) runHooks(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case ev := <-s.hookQueue:
-			s.fanOut(ctx, ev)
+			_ = guard.Do(s.cfg.Log, "a webhook's event", func() { s.fanOut(ctx, ev) })
 		}
 	}
 }
@@ -695,7 +696,7 @@ func harborEvent(host, base string, ev hookEvent) map[string]any {
 			status = "Failed"
 		}
 		trigger := "MANUAL"
-		if ev.Job.By == "" {
+		if ev.Job.By == ScheduledBy {
 			trigger = "SCHEDULED"
 		}
 		switch ev.Type {
@@ -1028,7 +1029,8 @@ func (s *Server) webhookView(w meta.Webhook) WebhookView {
 
 // WebhookInput is a webhook as its project's admins set it. On a change,
 // an address left empty stays as it was; so does a header given without a
-// value (nil), and the secret (nil; an empty one is none).
+// value (nil), and the secret (nil; an empty one is none). A header's value
+// does not go along to another address: it must be given again.
 type WebhookInput struct {
 	Name         string        `json:"name"`
 	Enabled      *bool         `json:"enabled"`
@@ -1133,7 +1135,12 @@ func (s *Server) webhook(in WebhookInput, cur meta.Webhook) (meta.Webhook, error
 			w.Events = append(w.Events, e)
 		}
 	}
+	moved := false
 	if in.URL != "" || cur.URL == "" {
+		if cur.URL != "" {
+			was, err := s.unseal(cur.URL)
+			moved = err != nil || was != in.URL
+		}
 		u, err := url.Parse(in.URL)
 		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 			return bad("the address is an http or https URL")
@@ -1157,6 +1164,10 @@ func (s *Server) webhook(in WebhookInput, cur meta.Webhook) (meta.Webhook, error
 			i := slices.IndexFunc(cur.Headers, func(o meta.WebhookHeader) bool { return strings.EqualFold(o.Name, h.Name) })
 			if i < 0 {
 				return bad("the header %s has no value", h.Name)
+			}
+			// Who may change a webhook may not read what it sends.
+			if moved {
+				return bad("the address changed: give the value of the header %s again, as the saved one is not sent to a new address", h.Name)
 			}
 			headers = append(headers, meta.WebhookHeader{Name: h.Name, Value: cur.Headers[i].Value})
 			continue

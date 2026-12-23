@@ -16,6 +16,7 @@ import (
 	"github.com/BerkeKartal/kartal-gozu/internal/alert"
 	"github.com/BerkeKartal/kartal-gozu/internal/appscan"
 	"github.com/BerkeKartal/kartal-gozu/internal/auth"
+	"github.com/BerkeKartal/kartal-gozu/internal/guard"
 	"github.com/BerkeKartal/kartal-gozu/internal/posture"
 	"github.com/BerkeKartal/kartal-gozu/internal/protocol"
 	"github.com/BerkeKartal/kartal-gozu/internal/secrets"
@@ -109,7 +110,13 @@ func (s *Server) startSecurityScan(cluster, by string) error {
 	}
 	st.running, st.started, st.by, st.scheduled = true, s.now(), by, by == ""
 	s.security.mu.Unlock()
-	go s.runSecurityScan(cluster, by)
+	go func() {
+		if err := guard.Do(s.log, "a security scan", func() { s.runSecurityScan(cluster, by) }); err != nil {
+			s.security.mu.Lock()
+			defer s.security.mu.Unlock()
+			st.running, st.err = false, err.Error()
+		}
+	}()
 	return nil
 }
 
@@ -167,7 +174,8 @@ func (s *Server) alertRank() int {
 
 // securityAlerts raises an alert for each object that the latest scan of a
 // cluster found weak enough (SecurityAlert, high by default), unless the
-// cluster's own (System) or accepted (suppressed).
+// cluster's own (System) or accepted (suppressed). A scan that could not
+// look at everything leaves the alerts of what it says nothing of.
 func (s *Server) securityAlerts(cluster string) {
 	if s.cfg.Alerts == nil {
 		return
@@ -186,11 +194,13 @@ func (s *Server) securityAlerts(cluster string) {
 	type place struct{ namespace, object string }
 	var order []place
 	found := map[place][]string{}
+	told := map[place]bool{}
 	for _, f := range rep.Findings {
+		p := place{f.Namespace, f.Object}
+		told[p] = true
 		if least == 0 || secrets.Rank(f.Severity) < least || f.System || s.suppressedBy(cluster, f, now) != "" {
 			continue
 		}
-		p := place{f.Namespace, f.Object}
 		if _, ok := found[p]; !ok {
 			order = append(order, p)
 		}
@@ -202,7 +212,11 @@ func (s *Server) securityAlerts(cluster string) {
 	for _, p := range order {
 		alerts = append(alerts, alert.Alert{Severity: "warning", Namespace: p.namespace, Object: p.object, Detail: strings.Join(found[p], "; ")})
 	}
-	s.cfg.Alerts.ObserveSecurity(cluster, alerts, now)
+	var seen func(*alert.Alert) bool
+	if rep.Incomplete {
+		seen = func(a *alert.Alert) bool { return told[place{a.Namespace, a.Object}] }
+	}
+	s.cfg.Alerts.ObserveSecurity(cluster, alerts, seen, now)
 }
 
 // securityWhat says what a finding is in a line, without its secret:
@@ -248,7 +262,7 @@ func (s *Server) scheduleSecurity(now time.Time) {
 		capable, known := securityCapable(ci)
 		if known && !capable && s.cfg.Alerts != nil &&
 			s.cfg.Alerts.ActiveCount(ci.Name, func(a alert.Alert) bool { return a.Kind == alert.SecurityFinding }) > 0 {
-			s.cfg.Alerts.ObserveSecurity(ci.Name, nil, now)
+			s.cfg.Alerts.ObserveSecurity(ci.Name, nil, nil, now)
 		}
 		if capable && s.cfg.Suppressions != nil {
 			s.security.mu.Lock()

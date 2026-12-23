@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -46,6 +47,81 @@ type Snapshot struct {
 	// Capabilities lists what this agent was allowed to do beyond reading:
 	// CapabilityWrite, CapabilityExec, CapabilityEdit, CapabilityScrape.
 	Capabilities []string `json:"capabilities,omitempty"`
+}
+
+// PartPanicked is what Errors calls a part whose collection broke down
+// before it could say which list it was.
+const PartPanicked = "a part of the report"
+
+// Missed tells whether one of these lists, named as Errors names them
+// ("pods", "deployments"), could not be read, or not whole: what is not in
+// it is not gone, nothing is known of it. The API server fails a list now
+// and then, most of all when a cluster is in trouble.
+func (s *Snapshot) Missed(lists ...string) bool { return Unread(s.Errors).Any(lists...) }
+
+// MissedIn is Missed for what is in one namespace: an agent that sees some
+// namespaces (KARTAL_NAMESPACES) lists each by itself, and one that it may
+// not read any more says nothing against the others.
+func (s *Snapshot) MissedIn(namespace string, lists ...string) bool {
+	return Unread(s.Errors).In(namespace, lists...)
+}
+
+// Unread names lists that could not be read, as Errors does: "pods: why",
+// and of one namespace alone (ListIn) "pods in shop: why".
+type Unread []string
+
+// ListIn names the list of one namespace.
+func ListIn(list, namespace string) string { return list + " in " + namespace }
+
+func unread(e string) (list, namespace string) {
+	what, _, _ := strings.Cut(e, ":")
+	list, namespace, _ = strings.Cut(what, " in ")
+	return list, namespace
+}
+
+// Any tells whether one of the lists is among them, of whichever namespace.
+func (u Unread) Any(lists ...string) bool {
+	return slices.ContainsFunc(u, func(e string) bool {
+		list, _ := unread(e)
+		return list == PartPanicked || slices.Contains(lists, list)
+	})
+}
+
+// In tells whether one of the lists is among them, for a namespace.
+func (u Unread) In(namespace string, lists ...string) bool {
+	return slices.ContainsFunc(u, func(e string) bool {
+		list, ns := unread(e)
+		return list == PartPanicked || (ns == "" || ns == namespace) && slices.Contains(lists, list)
+	})
+}
+
+// Still names the lists that could not be read before, nor now: nothing was
+// ever known of what is in them. It leaves out why, which may be told
+// differently every time.
+func (u Unread) Still(before Unread) Unread {
+	var out Unread
+	for _, now := range u {
+		list, ns := unread(now)
+		for _, then := range before {
+			l, n := unread(then)
+			switch {
+			case l == PartPanicked:
+				l, n = list, ns
+			case list == PartPanicked, l == list && (ns == "" || ns == n):
+			case l == list && n == "":
+				n = ns
+			default:
+				continue
+			}
+			if n != "" {
+				l = ListIn(l, n)
+			}
+			if !slices.Contains(out, l) {
+				out = append(out, l)
+			}
+		}
+	}
+	return out
 }
 
 const (
@@ -156,6 +232,8 @@ type Workload struct {
 	Updated   int32     `json:"updated"`
 	Images    []string  `json:"images"`
 	CreatedAt time.Time `json:"createdAt"`
+	// InitImages are its init containers', when it has any.
+	InitImages []string `json:"initImages,omitempty"`
 	// Usage is the sum over the workload's pods; it needs metrics-server.
 	Usage *Resources `json:"usage,omitempty"`
 	// Generation counts spec changes; one without a change of images or
@@ -468,6 +546,10 @@ type Job struct {
 	CompletedAt *time.Time `json:"completedAt,omitempty"`
 	// Condition is how the Job ended: "Complete" or "Failed"; empty while it runs.
 	Condition string `json:"condition,omitempty"`
+	// Images are those of a Job that has not ended, its init containers'
+	// too: one that is suspended, or waits to try again, has no pod that
+	// runs them.
+	Images []string `json:"images,omitempty"`
 }
 
 // HasFailed reports whether the Job gave up (its Failed condition). A Job
@@ -488,8 +570,10 @@ type CronJob struct {
 	Active       int        `json:"active"`
 	LastSchedule *time.Time `json:"lastSchedule,omitempty"`
 	LastSuccess  *time.Time `json:"lastSuccess,omitempty"`
-	// Images are those its jobs run, which no pod may run between them.
-	Images []string `json:"images,omitempty"`
+	// Images are those its jobs run, which no pod may run between them, and
+	// InitImages their init containers'.
+	Images     []string `json:"images,omitempty"`
+	InitImages []string `json:"initImages,omitempty"`
 }
 
 type Event struct {
@@ -632,6 +716,10 @@ type SecurityReport struct {
 	// Skipped are the checks that could not run, and why, such as roles
 	// that the agent may not read.
 	Skipped []string `json:"skipped,omitempty"`
+	// Incomplete says that some of them could not run this time alone, as
+	// the API server did not answer: what they would have found may well
+	// still be there.
+	Incomplete bool `json:"incomplete,omitempty"`
 	// Truncated says more was found than a report holds: the least severe
 	// findings were left out.
 	Truncated bool `json:"truncated,omitempty"`
@@ -861,6 +949,10 @@ func (n *Number) UnmarshalJSON(b []byte) error {
 	*n = Number(f)
 	return nil
 }
+
+// AgentHeader is, in an agent's asking for commands, what it calls itself
+// since it started: the server gives up what an earlier one had taken.
+const AgentHeader = "Kartal-Agent"
 
 // Command is an action the server asks an agent to perform.
 type Command struct {

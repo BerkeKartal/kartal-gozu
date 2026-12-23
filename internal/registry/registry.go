@@ -20,6 +20,8 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
@@ -109,9 +111,13 @@ type Config struct {
 type Server struct {
 	cfg Config
 	now func() time.Time
+	// patience is AdminPatience, but for tests.
+	patience time.Duration
 
 	mu     sync.Mutex
 	tokens map[string]*grant
+	// swept is when the expired tokens were last taken out.
+	swept time.Time
 	// uploads tie an upload to the repository it was started in, and the
 	// blob store it is in.
 	uploads map[string]uploadRef
@@ -120,6 +126,8 @@ type Server struct {
 	storesMu sync.Mutex
 	opened   map[string]blobstore.Store
 	health   map[string]storeHealth
+	// pinging are the stores asked whether they answer, until they do.
+	pinging map[string]bool
 	// tickets are the scans' passwords: what each lets the scanner pull.
 	tickets map[string]ticket
 
@@ -133,6 +141,9 @@ type Server struct {
 	// reports.
 	vulnMu    sync.Mutex
 	vulnCache map[string][]vulnRef
+	// vulnForgot counts what was forgotten of it: what was read before that
+	// may be of the report that was replaced.
+	vulnForgot int
 
 	// gcMu lets one garbage collection run at a time.
 	gcMu sync.Mutex
@@ -192,14 +203,28 @@ func New(cfg Config) *Server {
 	if cfg.Log == nil {
 		cfg.Log = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
-	return &Server{cfg: cfg, now: time.Now, tokens: map[string]*grant{}, uploads: map[string]uploadRef{}, running: map[string]string{},
-		opened: map[string]blobstore.Store{}, health: map[string]storeHealth{},
+	if cfg.ScanDir != "" {
+		// Reports a crash left half written.
+		left, _ := filepath.Glob(filepath.Join(cfg.ScanDir, "*", ".report-*"))
+		for _, f := range left {
+			os.Remove(f)
+		}
+	}
+	return &Server{cfg: cfg, now: time.Now, patience: AdminPatience, tokens: map[string]*grant{}, uploads: map[string]uploadRef{}, running: map[string]string{},
+		opened: map[string]blobstore.Store{}, health: map[string]storeHealth{}, pinging: map[string]bool{},
 		cancels: map[string]context.CancelFunc{}, cancelledBy: map[string]string{}, replicating: make(chan struct{}, maxReplications), jobProgress: map[string]meta.JobProgress{},
 		tickets: map[string]ticket{}, scanPending: map[string]bool{}, scanWake: make(chan struct{}, 1), vulnCache: map[string][]vulnRef{},
 		hookQueue: make(chan hookEvent, 1000), hookSend: make(chan *delivery, 1000), hookLog: map[string][]Delivery{}, hookFails: map[string]int{},
 		hookClients: map[bool]*http.Client{},
 		access:      newAccessLog(cfg.AccessDir, cfg.AccessDays, cfg.Log), clients: map[[2]string]*pending{}}
 }
+
+// AdminPatience is how long a call of the admin API waits for others: a
+// source to list its projects, a bucket to take a file. kartal-server waits
+// a little longer for the registry, and a proxy in front of it mostly for a
+// minute; who asked hears why it did not work, rather than that the
+// registry is not there.
+const AdminPatience = 45 * time.Second
 
 // maxReplications is how many replications run at once.
 const maxReplications = 4
@@ -462,7 +487,10 @@ func (s *Server) issue(w http.ResponseWriter, g *grant) {
 	tok := newToken()
 	s.mu.Lock()
 	now := s.now()
-	if len(s.tokens) > 10000 {
+	// Now and then: with many tokens in force, looking through them all for
+	// each new one would hold up every request.
+	if len(s.tokens) > 1000 && now.Sub(s.swept) >= time.Minute {
+		s.swept = now
 		for k, v := range s.tokens {
 			if now.After(v.expires) {
 				delete(s.tokens, k)
@@ -622,10 +650,10 @@ func (s *Server) v2(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// page reads ?n= and ?last=.
+// page reads ?n= and ?last=; without the first, n is -1, for all there are.
 func page(r *http.Request) (int, string, *apiError) {
 	q := r.URL.Query()
-	n := 0
+	n := -1
 	if v := q.Get("n"); v != "" {
 		var err error
 		if n, err = strconv.Atoi(v); err != nil || n < 0 {
@@ -659,16 +687,12 @@ func (s *Server) catalog(w http.ResponseWriter, r *http.Request, g *grant) {
 		writeError(w, e)
 		return
 	}
-	limit := n
-	if limit > 0 {
-		limit++
-	}
-	repos := s.cfg.DB.Catalog(func(p string) bool { return g.catalog[p] }, last, limit)
+	repos := s.cfg.DB.Catalog(func(p string) bool { return g.catalog[p] }, last, max(n+1, 0))
 	if n > 0 && len(repos) > n {
 		repos = repos[:n]
 		next(w, "/v2/_catalog", n, repos[n-1])
 	}
-	if repos == nil {
+	if repos == nil || n == 0 {
 		repos = []string{}
 	}
 	w.Header().Set("Content-Type", "application/json")

@@ -28,9 +28,11 @@ import (
 const (
 	defaultTailLines = 500
 	maxTailLines     = 5000
-	maxReplicas      = 50
-	maxListItems     = 5000
-	maxObjectBytes   = 4 << 20
+	// maxLogRead is how much of a pod's lines is read to keep their end.
+	maxLogRead     = 64 << 20
+	maxReplicas    = 50
+	maxListItems   = 5000
+	maxObjectBytes = 4 << 20
 	// RestartAnnotation is bumped on the pod template to trigger a rollout.
 	RestartAnnotation = "kartal-gozu.io/restartedAt"
 	redacted          = "<redacted>"
@@ -569,10 +571,13 @@ func (e *Executor) logs(ctx context.Context, cmd protocol.Command) (string, erro
 	if limit <= 0 {
 		limit = 1 << 20
 	}
+	// The kubelet counts limitBytes from the first of the lines asked for,
+	// so a limit as small as what is kept would lose the newest ones, which
+	// tell why a container crashed: the most is read, and its end kept.
 	q := url.Values{
 		"tailLines":  {strconv.Itoa(tail)},
 		"timestamps": {"true"},
-		"limitBytes": {strconv.FormatInt(limit, 10)},
+		"limitBytes": {strconv.FormatInt(maxLogRead, 10)},
 	}
 	if cmd.Previous {
 		q.Set("previous", "true")
@@ -581,7 +586,11 @@ func (e *Executor) logs(ctx context.Context, cmd protocol.Command) (string, erro
 		q.Set("container", cmd.Container)
 	}
 	path := "/api/v1/namespaces/" + kube.Seg(cmd.Namespace) + "/pods/" + kube.Seg(cmd.Name) + "/log?" + q.Encode()
-	return e.Kube.GetText(ctx, path, limit)
+	text, cut, err := e.Kube.GetTail(ctx, path, limit, maxLogRead)
+	if err != nil || !cut {
+		return text, err
+	}
+	return fmt.Sprintf("[the last %d KiB of the %d lines asked for; the older ones are left out]\n", limit>>10, tail) + text, nil
 }
 
 // workloadPath maps a user-facing kind to its apps/v1 resource path.

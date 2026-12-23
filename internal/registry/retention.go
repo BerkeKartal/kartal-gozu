@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"path"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -35,7 +36,8 @@ const (
 // workloads' and CronJobs'): their digests, and, of this registry, the
 // repositories with their tags or digests (team-a/web:1.0,
 // team-a/web@sha256:...). Known is false for a cluster that has said
-// nothing since kartal-server started.
+// nothing since kartal-server started, or not all of it (a list its agent
+// could not read): what it does say then counts besides its last word.
 type ClusterImages struct {
 	Name    string    `json:"name"`
 	Known   bool      `json:"known"`
@@ -298,10 +300,10 @@ func (s *Server) clusterImages(ctx context.Context) (map[string]bool, map[string
 			}
 		}
 		ri := last[c.Name]
-		for _, d := range ri.Digests {
+		for _, d := range append(slices.Clone(ri.Digests), c.Digests...) {
 			digests[d] = true
 		}
-		for _, r := range ri.Refs {
+		for _, r := range append(slices.Clone(ri.Refs), c.Refs...) {
 			refs[r] = true
 		}
 	}
@@ -335,7 +337,7 @@ func (s *Server) Retention(ctx context.Context, project string, dryRun bool, use
 	// deleted that it may run. A dry run tells what would go otherwise.
 	if len(never) > 0 && !dryRun {
 		rep.Seconds = time.Since(start).Seconds()
-		return rep, fmt.Errorf("the clusters %s never said what they run; retention deletes nothing until they do, or until they are taken out of kartal-server's agents",
+		return rep, fmt.Errorf("the clusters %s never said all that they run; retention deletes nothing until they do, or until they are taken out of kartal-server's agents",
 			strings.Join(never, ", "))
 	}
 	now := s.now()

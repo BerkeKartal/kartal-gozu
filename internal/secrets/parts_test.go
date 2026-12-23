@@ -1,6 +1,7 @@
 package secrets
 
 import (
+	"encoding/base64"
 	"fmt"
 	"math/rand"
 	"os"
@@ -12,19 +13,38 @@ import (
 	"time"
 )
 
-// quotedRE is what quoted finds, written as a pattern.
-var quotedRE = regexp.MustCompile(`["']?([A-Za-z_$][A-Za-z0-9_.\-$]{0,100})["']?[ \t]*(?::|=>|=)[ \t]*(?:"([^"\\\r\n]{1,256})"|'([^'\\\r\n]{1,256})')`)
+// quotedRE is what quoted finds, written as a pattern, without what is
+// escaped and with it.
+var quotedRE = map[bool]*regexp.Regexp{
+	false: quotedWith(`[^"\\\r\n]`, `[^'\\\r\n]`, `[^"\\\r\n]`),
+	true: quotedWith(`[^"\\\r\n]|\\[^\r\n]`, `[^'\\\r\n]|\\[^\r\n]`,
+		`[^"\\\r\n]|\\\\\\["\\]|\\\\[^"\\\r\n]|\\[^"\\\r\n]`),
+}
 
-func quotedByPattern(text string) []assigned {
+func quotedWith(double, single, inner string) *regexp.Regexp {
+	return regexp.MustCompile(`([A-Za-z_$][A-Za-z0-9_.\-$]{0,100})(?:\\?["'])?[ \t]*(?::|=>|=)[ \t]*(?:"((?:` + double + `)+)"|'((?:` + single +
+		`)+)'|\\"((?:` + inner + `)+)\\")`)
+}
+
+func quotedByPattern(text string, escapes bool) []assigned {
 	var out []assigned
-	for _, loc := range quotedRE.FindAllStringSubmatchIndex(text, -1) {
-		v := 4
-		if loc[4] < 0 {
-			v = 6
+	for p := 0; ; {
+		loc := quotedRE[escapes].FindStringSubmatchIndex(text[p:])
+		if loc == nil {
+			return out
 		}
-		out = append(out, assigned{text[loc[2]:loc[3]], text[loc[v]:loc[v+1]], loc[v], loc[v+1]})
+		v := 4
+		for loc[v] < 0 {
+			v += 2
+		}
+		key, start, end := text[p+loc[2]:p+loc[3]], p+loc[v], p+loc[v+1]
+		if classify(key) == "" && !strings.EqualFold(key, "key") {
+			p = start
+			continue
+		}
+		out = append(out, assigned{key: key, start: start, end: end})
+		p += loc[1]
 	}
-	return out
 }
 
 // samePartsAndWhole checks that the patterns, run on the parts of a text
@@ -44,8 +64,14 @@ func samePartsAndWhole(t *testing.T, text string) []string {
 		}
 		found = append(found, rulesOf(all)...)
 	}
-	if q, p := quoted(text), quotedByPattern(text); !reflect.DeepEqual(q, p) {
-		t.Fatalf("text %q:\nquoted  %+v\npattern %+v", text, q, p)
+	for _, escapes := range []bool{false, true} {
+		q, p := quoted(text, escapes), quotedByPattern(text, escapes)
+		for i := range q {
+			q[i].value = "" // where it is written is what is compared
+		}
+		if !reflect.DeepEqual(q, p) {
+			t.Fatalf("escapes %v, text %q:\nquoted  %+v\npattern %+v", escapes, text, q, p)
+		}
 	}
 	return found
 }
@@ -98,7 +124,18 @@ func samples() []string {
 		"Endpoint=https://erp.service.signalr.net;AccessKey=" + join(repeat("Ab1+", 10), "Ab1=") + ";Version=1.0;",
 		"BlobEndpoint=https://a.blob.core.windows.net/;SharedAccessSignature=sv=2022-11-02&ss=b&sp=r&sig=" + repeat("Ab1%2B", 4),
 		"\r\n- name: DB_PASSWORD\r\n  value: Qw3rty!9z\r\n", "\nauth:\n  - jwt: # signing\n      key: k3Y-9f8a7s6d5!x\n",
+		// Escaped, in a list, below its name, in base64, after a space.
+		`"password": "Zx!9\"q\\w\u0026erty"`, `{\"password\":\"Zx!9qw\\\"erty\"}`, "\n  - DB_PASSWORD=Qw3rty!uiop\n", "\npassword: |-\n  Qw3rty!9z\n",
+		"client-key-data: " + pem64("RSA PRIVATE KEY"), "\nrequirepass Qw3rty!9z\nsentinel auth-pass main Qw3rty!9z\n",
+		`{"auths":{"registry.example.org":{"auth":"` + b64("shop:Qw3rty!9z") + `"}}}`, "//registry.example.org/:_authToken=Qw3rty9z\n",
+		"docker run -e DB_PASSWORD=Qw3rty!9z shop\n", "postgres://admin:S3cr3t!x@${DB_HOST}:5432/app",
 	}
+}
+
+// pem64 is a PEM block of a kind in base64, as a kubeconfig holds it.
+func pem64(kind string) string {
+	block := "-----BEGIN " + kind + "-----\n" + repeat("MIIEowIBAAKCAQEAu1SU1LfVLPHCozMxH2Mo4lgOEePzNm0tRgeLezV6ffAt0gun\n", 5) + "-----END " + kind + "-----\n"
+	return base64.StdEncoding.EncodeToString([]byte(block))
 }
 
 // mutated is a sample cut short, or with a character changed: what is near
@@ -140,6 +177,8 @@ func pieces() []string {
 		"key: ", "Integrated Security=True;", "'", "='",
 		"AccessKey=", "SharedAccessSignature=", "=sv=2022-11-02", "\r\n", "\r", "Endpoint=https://x.service.signalr.net;",
 		"$DB_PASS", "%s", "__TOKEN__", "/run/secrets/", "4096", "  - jwt:", " # ",
+		`\"`, `\\`, `\\\"`, `\\u0026`, `\u0026`, `\"password\":\"`, "''", "'\\''", "  - ", " -e ", "ENV ", "|-\n  ", "${", "@${", "{{", pemBase64,
+		"requirepass ", "sentinel ", "auth-pass main ", "auth_pass ", ":_authToken=", ":_password=", `"auth":"`,
 	}
 }
 
@@ -238,6 +277,13 @@ func TestHostileTexts(t *testing.T) {
 		"keys in YAML":            fill("a:\n  key: b\n"),
 		"named values":            fill(`<add key="password" value="x"/>{"name":"token","value":"y"}`),
 		"names in YAML":           fill("- name: password\n  value: x\n"),
+		"quotes never closed":     fill(`password='`) + fill(`token=\"x`),
+		"quotes escaped":          fill(`password="\`) + fill(`password=\"\\\`),
+		"names in values":         fill(`a="b=\"c='d=\'`),
+		"values below":            fill("password: |\n") + repeat("\n", size/2),
+		"words in a comment":      repeat(" ", size/2) + "# " + fill("A_TOKEN=x "),
+		"keys in base64":          fill(pemBase64),
+		"settings with a space":   fill("requirepass x\nsentinel auth-pass "),
 	}
 	for name, text := range texts {
 		start := time.Now()

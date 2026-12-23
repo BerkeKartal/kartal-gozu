@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/BerkeKartal/kartal-gozu/internal/cron"
+	"github.com/BerkeKartal/kartal-gozu/internal/guard"
 	"github.com/BerkeKartal/kartal-gozu/internal/registry/blobstore"
 	"github.com/BerkeKartal/kartal-gozu/internal/registry/manifest"
 	"github.com/BerkeKartal/kartal-gozu/internal/registry/meta"
@@ -48,7 +49,8 @@ type ReplicationReport struct {
 	Kept    int   `json:"kept"`
 	Failed  int   `json:"failed"`
 	Bytes   int64 `json:"bytes"`
-	// Items say what was copied, kept or failed: the first 200.
+	// Items say what was copied, kept or failed: the first 200, what failed
+	// before the rest.
 	Items []ReplicationItem `json:"items"`
 }
 
@@ -69,6 +71,23 @@ const (
 	itemFailed  = "failed"
 	itemPresent = "present"
 )
+
+// maxItems is how many items a report has at most.
+const maxItems = 200
+
+// note keeps an item, while there is room for it; one that failed takes the
+// place of one that did not, as it is what someone has to look into.
+func (r *ReplicationReport) note(item ReplicationItem) {
+	switch {
+	case item.Result == itemPresent && item.Error == "":
+	case len(r.Items) < maxItems:
+		r.Items = append(r.Items, item)
+	case item.Result == itemFailed:
+		if i := slices.IndexFunc(r.Items, func(x ReplicationItem) bool { return x.Result != itemFailed }); i >= 0 {
+			r.Items[i] = item
+		}
+	}
+}
 
 func (r ReplicationReport) String() string {
 	verb := "copied"
@@ -248,6 +267,9 @@ type copier struct {
 
 	mu    sync.Mutex
 	doing map[string]chan struct{} // the blobs being pulled
+	// asked are the images, by where they are here, whose signatures were
+	// asked for: another tag of one needs no second time.
+	asked map[string]bool
 }
 
 // hold lets one worker pull a blob at a time; the others wait for it.
@@ -426,6 +448,22 @@ func (cp *copier) manifest(ctx context.Context, from, to string, body []byte, mt
 	return digest, rewritten, nil
 }
 
+// first tells whether the signatures of an image here were not asked for
+// yet in this run.
+func (cp *copier) first(to, digest string) bool {
+	cp.mu.Lock()
+	defer cp.mu.Unlock()
+	key := to + "@" + digest
+	if cp.asked[key] {
+		return false
+	}
+	if cp.asked == nil {
+		cp.asked = map[string]bool{}
+	}
+	cp.asked[key] = true
+	return true
+}
+
 // referrers copies the signatures and SBOMs about an artifact.
 func (cp *copier) referrers(ctx context.Context, from, to, digest string) error {
 	refs, err := cp.c.Referrers(ctx, from, digest)
@@ -462,9 +500,19 @@ func (cp *copier) one(ctx context.Context, img remote.Image, to string, dryRun b
 		return fail(fmt.Errorf("%s is not a repository's name here", to))
 	}
 	here, tagged := s.cfg.DB.Resolve(to, img.Tag)
-	if img.Digest != "" && tagged && here == img.Digest {
+	// What is here already may have been signed since, or its signatures
+	// not have come the last time.
+	present := func() ReplicationItem {
 		item.Result = itemPresent
+		if cp.rule.Referrers && !dryRun && here == img.Digest && cp.first(to, here) {
+			if err := cp.referrers(ctx, img.Repo, to, here); err != nil {
+				item.Error = "its signatures and SBOMs: " + err.Error()
+			}
+		}
 		return item
+	}
+	if img.Digest != "" && tagged && here == img.Digest {
+		return present()
 	}
 	body, mt, digest, err := cp.c.Manifest(ctx, img.Repo, img.Tag)
 	if err != nil {
@@ -477,8 +525,8 @@ func (cp *copier) one(ctx context.Context, img remote.Image, to string, dryRun b
 	}
 	item.Digest = want
 	if tagged && here == want {
-		item.Result = itemPresent
-		return item
+		img.Digest = digest
+		return present()
 	}
 	if tagged && !cp.rule.Overwrite {
 		item.Result, item.Error = itemKept, "the tag here is another image's, and the rule does not overwrite"
@@ -493,7 +541,7 @@ func (cp *copier) one(ctx context.Context, img remote.Image, to string, dryRun b
 		return fail(err)
 	}
 	item.Digest = final
-	if cp.rule.Referrers && !rewritten {
+	if cp.rule.Referrers && !rewritten && cp.first(to, digest) {
 		if err := cp.referrers(ctx, img.Repo, to, digest); err != nil {
 			item.Error = "its signatures and SBOMs: " + err.Error()
 		}
@@ -583,7 +631,11 @@ func (s *Server) Replicate(ctx context.Context, ruleID string, dryRun bool, user
 		go func() {
 			defer wg.Done()
 			for img := range work {
-				item := cp.one(ctx, img, targetRepo(r, img.Repo), dryRun)
+				var item ReplicationItem
+				to := targetRepo(r, img.Repo)
+				if err := guard.Do(s.cfg.Log, "copying an image", func() { item = cp.one(ctx, img, to, dryRun) }); err != nil {
+					item = ReplicationItem{From: img.Repo + ":" + img.Tag, To: to + ":" + img.Tag, Digest: img.Digest, Result: itemFailed, Error: err.Error()}
+				}
 				mu.Lock()
 				switch item.Result {
 				case itemCopied, itemWould:
@@ -595,9 +647,7 @@ func (s *Server) Replicate(ctx context.Context, ruleID string, dryRun bool, user
 				default:
 					rep.Failed++
 				}
-				if item.Result != itemPresent && len(rep.Items) < 200 {
-					rep.Items = append(rep.Items, item)
-				}
+				rep.note(item)
 				done++
 				report()
 				mu.Unlock()

@@ -4,6 +4,8 @@ import (
 	"encoding/base64"
 	"fmt"
 	"math/big"
+	"math/rand"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -16,6 +18,13 @@ func join(parts ...string) string { return strings.Join(parts, "") }
 func repeat(s string, n int) string { return strings.Repeat(s, n) }
 
 func b64(s string) string { return base64.RawURLEncoding.EncodeToString([]byte(s)) }
+
+// random is n bytes without order, the same each time.
+func random(n int) string {
+	b := make([]byte, n)
+	rand.New(rand.NewSource(7)).Read(b)
+	return string(b)
+}
 
 func token(header, payload string) string {
 	return b64(header) + "." + b64(payload) + "." + b64("signature-bytes")
@@ -546,6 +555,179 @@ func TestPsqlVariables(t *testing.T) {
 	} {
 		if ms := Find(c.text, Options{Context: c.ctx}); len(ms) != 1 {
 			t.Errorf("%q: %+v", c.text, ms)
+		}
+	}
+}
+
+// No part of a value is shown, however it is written: a value ends where
+// its quotes do, not at the first of what is quoted in it.
+func TestNoPartIsShown(t *testing.T) {
+	const rest = "kalan99" // how each value ends
+	for _, c := range []struct {
+		ctx         Context
+		text, value string
+	}{
+		{Config, `DB_PASSWORD="abc\"` + rest + `"`, `abc"` + rest},
+		{Config, `DB_PASSWORD="abc""` + rest + `"`, `abc"` + rest},
+		{Config, `DB_PASSWORD='it'\''s ` + rest + `' # old`, ""},
+		{Config, `DB_PASSWORD="abc"` + rest, ""},
+		{Config, `DB_PASSWORD="abc ` + rest, ""},
+		{Config, "password: 'it''s-" + rest + "'", "it's-" + rest},
+		{Config, `password = """ab"c` + rest + `"""`, `ab"c` + rest},
+		{Config, "- name: DB_PASSWORD\n  value: \"abc\\\"" + rest + "\"\n", `abc"` + rest},
+		{Config, `{"smtpPassword": "ab\"cd12` + rest + `"}`, `ab"cd12` + rest},
+		{Data, `{"smtpPassword":"Ab1\u0026` + rest + `"}`, "Ab1&" + rest},
+		{Data, `{"config":"{\"smtpPassword\":\"Ab1\\u0026` + rest + `\"}"}`, "Ab1&" + rest},
+		{Data, `{"config":"{\"smtpPassword\":\"Ab1\\\"` + rest + `\"}"}`, `Ab1"` + rest},
+		{Config, `[{"name":"DB_PASSWORD","value":"ab\"cd12` + rest + `"}]`, `ab"cd12` + rest},
+	} {
+		ms := Find(c.text, Options{Context: c.ctx})
+		m := find(t, ms, "password")
+		if strings.Contains(m.Excerpt, rest) || strings.Contains(m.Masked, rest) {
+			t.Errorf("%q is shown as %q (%q)", c.text, m.Excerpt, m.Masked)
+		}
+		// The same value has the same fingerprint wherever it is.
+		if c.value != "" && m.Fingerprint != Fingerprint(c.value) {
+			t.Errorf("%q: not the fingerprint of %q", c.text, c.value)
+		}
+	}
+	// A backslash at the end may be part of the value, not of its quotes.
+	if m := find(t, Find(`password='S3cr\et-\'`, Options{Context: Config}), "password"); m.Excerpt != `password='S3…(9)'` {
+		t.Errorf("%q", m.Excerpt)
+	}
+}
+
+// Where settings are written in other ways than one to a line, or longer
+// than a password.
+func TestMoreWaysToWriteSettings(t *testing.T) {
+	pw := "Qw3rty" + "!9z"
+	for _, c := range []struct{ text, rule, key string }{
+		{"environment:\n  - POSTGRES_PASSWORD=" + pw, "password", "POSTGRES_PASSWORD"},
+		{"environment:\n  - \"POSTGRES_PASSWORD=" + pw + "\"", "password", "POSTGRES_PASSWORD"},
+		{"users:\n  - password: " + pw, "password", "password"},
+		{"db:\n  password: |-\n    " + pw + "\n  host: db\n", "password", "password"},
+		{"db:\n  password: >\n\n    " + pw + "\n", "password", "password"},
+		{"password: &pw " + pw, "password", "password"},
+		{"password: !!str " + pw, "password", "password"},
+		{"docker run -e DB_PASSWORD=" + pw + " shop:1", "password", "DB_PASSWORD"},
+		{"docker run --env=DB_PASSWORD=" + pw + " shop:1", "password", "DB_PASSWORD"},
+		{"MODE=x DB_PASSWORD=" + pw + " ./start", "password", "DB_PASSWORD"},
+		{"ENV DB_PASSWORD=" + pw, "password", "DB_PASSWORD"},
+		{"bind 0.0.0.0\nrequirepass " + pw + "\n", "password", "requirepass"},
+		{"sentinel auth-pass main " + pw + "\n", "password", "sentinel auth-pass main"},
+		{"//registry.example.org/:_authToken=" + pw + "\n", "secret", "_authToken"},
+		{`{"run": "app --password='` + pw + `' start"}`, "password", "password"},
+		{"postgres://app:" + pw + "@${DB_HOST}:5432/app", "url-password", "postgres://app"},
+		{"postgres://app:" + pw + "@{{ .Values.host }}/app", "url-password", "postgres://app"},
+		{"postgres://app:" + pw + "@/app?host=/cloudsql/x", "url-password", "postgres://app"},
+		{"API_TOKEN=" + b64(random(300)), "secret", "API_TOKEN"},
+	} {
+		ms := Find(c.text, Options{Context: Config})
+		if m := find(t, ms, c.rule); m.Key != c.key || strings.Contains(m.Excerpt, pw) {
+			t.Errorf("%q: key %q, excerpt %q", c.text, m.Key, m.Excerpt)
+		}
+	}
+	// To a shell, a backslash in single quotes stands for itself, and what
+	// follows the quote after it is the rest of the value.
+	if m := find(t, Find(`DB_PASSWORD='`+pw+`\'tail9`, Options{Context: Config}), "password"); strings.Contains(m.Excerpt, "tail9") {
+		t.Errorf("excerpt %q", m.Excerpt)
+	}
+	// What is no value: kept elsewhere, more than one line, prose, or
+	// commented out.
+	for _, text := range []string{
+		"password: *db", "password: !vault |\n  $ANSIBLE_VAULT;1.1", "password: !secret db", "password: !Ref DbPassword",
+		"password = $__file{/etc/secrets/db}", "client_secret = $__vault{x}", "PGPASSWORD=$DB_PASS psql -h db", "PASSWORD=`cat /run/x`",
+		"password=$1; shift", "password=$pass", "password=$db_password", "password: arn:aws:secretsmanager:eu:1:secret:x",
+		"PASSWORD=@Microsoft.KeyVault(SecretUri=https://x/y)", "PASSWORD=op://shop/db/pw", "credentials: include", "token: env.TOKEN",
+		"credentials: |\n  [default]\n  region = eu\n", "password: |\nhost: db\n", "# docker run -e DB_PASSWORD=" + pw,
+		"API_TOKEN=" + repeat("many words that say nothing ", 20), "- name: DB_PASSWORD\n  value: |-\n",
+		`ROOT_PASSWORD="${ROOT_PASSWORD:-"${SECRET_KEY:-}"}"`, `$last_token = "\"$last_token\"";`, "env USER=ann make",
+	} {
+		if ms := Find(text, Options{Context: Config}); len(ms) != 0 {
+			t.Errorf("%q: %v %q", text, rulesOf(ms), ms[0].Excerpt)
+		}
+	}
+	// A dollar and a word that names nothing may well be a password.
+	find(t, Find("password=$ecret", Options{Context: Config}), "password")
+}
+
+func TestKeysInBase64(t *testing.T) {
+	for _, c := range []struct {
+		text string
+		want bool
+	}{
+		{"users:\n- name: admin\n  user:\n    client-key-data: " + pem64("RSA PRIVATE KEY") + "\n", true},
+		{"TLS_KEY=" + pem64("PRIVATE KEY"), true},
+		{"clusters:\n- cluster:\n    certificate-authority-data: " + pem64("CERTIFICATE") + "\n", false},
+		{"key: " + pemBase64 + "QUJD", false},
+	} {
+		ms := Find(c.text, Options{Context: Config})
+		if got := len(ms) == 1 && ms[0].Rule == "private-key-base64" && ms[0].Severity == Critical; got != c.want || (!c.want && len(ms) != 0) {
+			t.Errorf("%.40q…: %v", c.text, rulesOf(ms))
+		}
+	}
+}
+
+func TestRegistryLogins(t *testing.T) {
+	std := func(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
+	for _, c := range []struct {
+		text string
+		want bool
+	}{
+		{`{"auths":{"registry.example.org":{"auth":"` + std("shop:Qw3rty!9z") + `"}}}`, true},
+		{`{\"auths\":{\"registry.example.org\":{\"auth\":\"` + std("shop:Qw3rty!9z") + `\"}}}`, true},
+		{`{"auth":"` + std("shop:${PASSWORD}") + `"}`, false},
+		{`{"auth":"` + std("no colon in it") + `"}`, false},
+		{`{"auth":"basic"}`, false},
+		{`{"auth":"requiredhere"}`, false},
+	} {
+		ms := Find(c.text, Options{Context: Config})
+		if got := len(ms) == 1 && ms[0].Rule == "registry-login"; got != c.want {
+			t.Errorf("%q: %v", c.text, rulesOf(ms))
+		}
+	}
+}
+
+// Numbers that start and check like a card's are none when they are longer
+// than its issuer's: a time in nanoseconds, an order's number.
+func TestCardLengths(t *testing.T) {
+	withCheck := func(s string) string {
+		for d := '0'; d <= '9'; d++ {
+			if luhn(s + string(d)) {
+				return s + string(d)
+			}
+		}
+		return s
+	}
+	for digits, want := range map[string]bool{
+		withCheck("411111111111111"): true, withCheck("545454545454545"): true, withCheck("37828224631000"): true, withCheck("979212345678901"): true,
+		withCheck("241234567890123"): true, withCheck("411111111111111111"): true,
+		withCheck("231234567890123456"): false, withCheck("5454545454545454"): false, withCheck("37828224631000123"): false, withCheck("4111111111111"): false,
+	} {
+		if got := len(Find("n="+digits, Options{Context: Data})) == 1; got != want {
+			t.Errorf("%s (%d): %v", digits, len(digits), got)
+		}
+	}
+}
+
+// A password in a CDATA section, as those with signs in them are written
+// in XML, is found, and all of it is hidden.
+func TestCDATA(t *testing.T) {
+	secret := "Giz<li&" + ".9]x"
+	for _, x := range []string{
+		"<ds>\n<user-name>app</user-name>\n<password><![CDATA[" + secret + "]]></password>\n<a>b</a></ds>",
+		"<password>\n  <![CDATA[" + secret + "]]>\n</password>",
+	} {
+		ms := Find(x, Options{Context: Config})
+		ms = slices.DeleteFunc(ms, func(m Match) bool { return m.Rule != "password" })
+		if len(ms) != 1 || ms[0].value != secret {
+			t.Errorf("%q: %+v", x, ms)
+		}
+	}
+	for _, x := range []string{"<description><![CDATA[" + secret + "]]></description>", "<password><![CDATA[${db.password}]]></password>", "<password><![CDATA[]]></password>",
+		"<password><![CDATA[" + secret + "]]></other>"} {
+		if ms := Find(x, Options{Context: Config}); len(ms) != 0 {
+			t.Errorf("%q: %+v", x, ms)
 		}
 	}
 }

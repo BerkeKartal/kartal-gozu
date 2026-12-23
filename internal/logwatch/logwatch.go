@@ -18,6 +18,7 @@ import (
 
 	"github.com/BerkeKartal/kartal-gozu/internal/alert"
 	"github.com/BerkeKartal/kartal-gozu/internal/datasource"
+	"github.com/BerkeKartal/kartal-gozu/internal/guard"
 	"github.com/BerkeKartal/kartal-gozu/internal/settings"
 )
 
@@ -160,7 +161,9 @@ func (m *Monitor) Round(ctx context.Context) {
 			defer wg.Done()
 			sem <- struct{}{}
 			defer func() { <-sem }()
-			results[i] = m.count(ctx, r, now)
+			if err := guard.Do(m.log, "counting a log rule", func() { results[i] = m.count(ctx, r, now) }); err != nil {
+				results[i] = Result{Time: now.UTC(), Error: err.Error()}
+			}
 		}()
 	}
 	wg.Wait()
@@ -179,14 +182,16 @@ func (m *Monitor) Round(ctx context.Context) {
 		}
 		detail := ""
 		switch {
+		case res.Count > r.Above:
+			// Also when a part of them could not be counted: there are at
+			// least so many.
+			detail = fmt.Sprintf("%d lines in the last %s, more than %d", res.Count, span(r.Window), r.Above)
+			found = append(found, alert.Alert{Severity: r.Severity, Object: r.Name, Detail: detail})
 		case res.Error != "":
 			unsure = append(unsure, r.Name)
 			if m.counted[r.ID] == r {
 				detail = m.firing[r.ID]
 			}
-		case res.Count > r.Above:
-			detail = fmt.Sprintf("%d lines in the last %s, more than %d", res.Count, span(r.Window), r.Above)
-			found = append(found, alert.Alert{Severity: r.Severity, Object: r.Name, Detail: detail})
 		}
 		counted[r.ID], last[r.ID] = r, res
 		if detail != "" {

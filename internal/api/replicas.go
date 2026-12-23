@@ -12,6 +12,7 @@ import (
 
 	"github.com/BerkeKartal/kartal-gozu/internal/alert"
 	"github.com/BerkeKartal/kartal-gozu/internal/dbtarget"
+	"github.com/BerkeKartal/kartal-gozu/internal/guard"
 	"github.com/BerkeKartal/kartal-gozu/internal/protocol"
 	"github.com/BerkeKartal/kartal-gozu/internal/settings"
 )
@@ -117,7 +118,8 @@ func (s *Server) scheduleReplicas(now time.Time) {
 		if on {
 			list = slices.DeleteFunc(m.List(ci.Name), func(d settings.Database) bool { return !watchesReplicas(d) })
 		}
-		ready := capable(ci, protocol.CapabilityDatabases) && s.status(ci) == statusOnline
+		online := ci.Snapshot != nil && s.status(ci) == statusOnline
+		ready := online && capable(ci, protocol.CapabilityDatabases)
 		s.replicas.mu.Lock()
 		if s.replicas.of == nil {
 			s.replicas.of = map[string]*replicaRound{}
@@ -127,7 +129,7 @@ func (s *Server) scheduleReplicas(now time.Time) {
 			r = &replicaRound{of: map[string]*replicaLook{}}
 			s.replicas.of[ci.Name] = r
 		}
-		end, look := false, false
+		end, look, unable := false, false, false
 		switch {
 		case r.running:
 		case len(list) == 0:
@@ -137,13 +139,30 @@ func (s *Server) scheduleReplicas(now time.Time) {
 		case ready && !now.Before(r.asked.Add(replicaLookEvery)):
 			look = true
 			r.running, r.quiet, r.asked = true, false, now
+		case online && !ready && !now.Before(r.asked.Add(replicaLookEvery)):
+			// The agent was set up to look at them once, or never was: no
+			// one would hear of a replica that is gone.
+			unable = true
+			r.quiet, r.asked = false, now
+			for _, d := range list {
+				r.took(d, nil, errNoDatabases, now)
+			}
 		}
 		s.replicas.mu.Unlock()
 		if end && s.cfg.Alerts != nil {
 			s.cfg.Alerts.ObserveReplicas(ci.Name, nil, nil, now)
 		}
+		if unable {
+			s.replicaAlerts(ci.Name, r, now)
+		}
 		if look {
-			go s.lookAtReplicas(ci.Name, r, list)
+			go func() {
+				if err := guard.Do(s.log, "looking at the databases' replicas", func() { s.lookAtReplicas(ci.Name, r, list) }); err != nil {
+					s.replicas.mu.Lock()
+					defer s.replicas.mu.Unlock()
+					r.running = false
+				}
+			}()
 		}
 	}
 }
@@ -156,29 +175,20 @@ func (s *Server) lookAtReplicas(cluster string, r *replicaRound, list []settings
 		wg.Add(1)
 		go func() {
 			defer func() { <-free; wg.Done() }()
-			res, err := s.askDatabase(context.Background(), d, protocol.DatabaseRequest{Op: protocol.DatabaseReplicationOp})
-			v := &protocol.DatabaseReplication{}
-			if err == nil {
-				if err = json.Unmarshal([]byte(res.Output), v); err != nil {
-					err = fmt.Errorf("the agent's answer cannot be read: %w", err)
-				}
-			}
-			if err == nil && d.LagSeconds > 0 && !v.SeesAll && len(v.Replicas) > 0 {
-				err = fmt.Errorf("the user %s may not see how far behind the replicas are: give it the role pg_monitor", d.User)
-			}
-			if _, _, copies := connected(v); err == nil && v.Replica && copies < d.Replicas {
-				err = errReplicaAsked
-			}
-			s.replicas.mu.Lock()
-			defer s.replicas.mu.Unlock()
-			r.took(d, v, err, s.now())
+			_ = guard.Do(s.log, "looking at a database's replicas", func() { s.lookAtReplica(r, d) })
 		}()
 	}
 	wg.Wait()
-
-	now := s.now()
 	s.replicas.mu.Lock()
 	r.running = false
+	s.replicas.mu.Unlock()
+	s.replicaAlerts(cluster, r, s.now())
+}
+
+// replicaAlerts raises alerts for what a cluster's databases last said of
+// their replicas, and forgets the databases that are watched no more.
+func (s *Server) replicaAlerts(cluster string, r *replicaRound, now time.Time) {
+	s.replicas.mu.Lock()
 	known := map[string]bool{}
 	var alerts []alert.Alert
 	var unknown []string
@@ -201,6 +211,25 @@ func (s *Server) lookAtReplicas(cluster string, r *replicaRound, list []settings
 	if s.cfg.Alerts != nil && s.moduleOn(ModuleDatabases) {
 		s.cfg.Alerts.ObserveReplicas(cluster, alerts, unknown, now)
 	}
+}
+
+func (s *Server) lookAtReplica(r *replicaRound, d settings.Database) {
+	res, err := s.askDatabase(context.Background(), d, protocol.DatabaseRequest{Op: protocol.DatabaseReplicationOp})
+	v := &protocol.DatabaseReplication{}
+	if err == nil {
+		if err = json.Unmarshal([]byte(res.Output), v); err != nil {
+			err = fmt.Errorf("the agent's answer cannot be read: %w", err)
+		}
+	}
+	if err == nil && d.LagSeconds > 0 && !v.SeesAll && len(v.Replicas) > 0 {
+		err = fmt.Errorf("the user %s may not see how far behind the replicas are: give it the role pg_monitor", d.User)
+	}
+	if _, _, copies := connected(v); err == nil && v.Replica && copies < d.Replicas {
+		err = errReplicaAsked
+	}
+	s.replicas.mu.Lock()
+	defer s.replicas.mu.Unlock()
+	r.took(d, v, err, s.now())
 }
 
 // took takes in what a database said, or did not.

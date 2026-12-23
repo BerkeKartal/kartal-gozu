@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"sync"
+	"unicode/utf8"
 
 	"github.com/BerkeKartal/kartal-gozu/internal/alert"
 )
@@ -88,8 +89,13 @@ func (m *Mail) View() View {
 	return v
 }
 
-// Change is an edit from the UI. A nil Password keeps the saved one; an
-// empty one removes it.
+// longer tells a text of more than most characters, as people count them:
+// ş and ğ are one each, though two bytes.
+func longer(s string, most int) bool { return utf8.RuneCountInString(s) > most }
+
+// Change is an edit from the UI. A nil Password keeps the saved one, unless
+// the server changed, to which it is not sent unless given again; an empty
+// one removes it.
 type Change struct {
 	Enabled  bool     `json:"enabled"`
 	Addr     string   `json:"addr"`
@@ -100,7 +106,7 @@ type Change struct {
 }
 
 // merged is what a change makes of saved settings.
-func merged(c Change, saved Email) Email {
+func merged(c Change, saved Email) (Email, error) {
 	e := Email{Enabled: c.Enabled, Addr: strings.TrimSpace(c.Addr), From: strings.TrimSpace(c.From),
 		Username: strings.TrimSpace(c.Username), Password: saved.Password}
 	for _, to := range c.To {
@@ -108,8 +114,10 @@ func merged(c Change, saved Email) Email {
 	}
 	if c.Password != nil {
 		e.Password = *c.Password
+	} else if saved.Password != "" && e.Addr != saved.Addr {
+		return e, &InvalidError{errors.New("the server changed: give the password again, as the saved one is not sent to a new server")}
 	}
-	return e
+	return e, nil
 }
 
 // Update checks, saves and applies a change; nothing changes if the change
@@ -121,7 +129,10 @@ func (m *Mail) Update(ctx context.Context, c Change) (View, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	all, err := m.keeper.Update(ctx, func(s *Settings) error {
-		e := merged(c, s.Email)
+		e, err := merged(c, s.Email)
+		if err != nil {
+			return err
+		}
 		if err := e.Check(); err != nil {
 			return &InvalidError{err}
 		}
@@ -140,7 +151,10 @@ func (m *Mail) Update(ctx context.Context, c Change) (View, error) {
 func (m *Mail) Test(ctx context.Context, c Change, publicURL string) error {
 	e := m.current()
 	if m.env == nil {
-		e = merged(c, e)
+		var err error
+		if e, err = merged(c, e); err != nil {
+			return err
+		}
 	}
 	e.Enabled = true // a test needs everything, whether or not it is on
 	if err := e.Check(); err != nil {

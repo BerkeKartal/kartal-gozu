@@ -376,7 +376,7 @@ func ParseUsers(raw string) (map[string]User, *Passwords, error) {
 			continue
 		}
 		name, rest, ok1 := strings.Cut(entry, ":")
-		grantText, token, ok2 := strings.Cut(rest, ":")
+		grantText, token, ok2 := cutGrant(rest)
 		name, token = strings.TrimSpace(name), strings.TrimSpace(token)
 		if !ok1 || !ok2 || name == "" || token == "" {
 			return nil, nil, fmt.Errorf("user entry %q must look like name:grant:token, such as ayse:admin:… or ali:operator@production/payments:…", redactEntry(entry))
@@ -408,6 +408,23 @@ func ParseUsers(raw string) (map[string]User, *Passwords, error) {
 		out[token] = NewUser(name, []Grant{g})
 	}
 	return out, passwords, nil
+}
+
+// cutGrant cuts a grant from the secret behind it: at the first colon that
+// is not one of a registry:project scope.
+func cutGrant(s string) (grant, secret string, ok bool) {
+	for i, c := range s {
+		if c != ':' {
+			continue
+		}
+		scope := strings.TrimSpace(s[strings.LastIndexAny(s[:i], "@+")+1 : i])
+		// A cluster called registry has nothing but the secret behind it.
+		if scope == "registry" && strings.Contains(s[:i], "@") && strings.Contains(s[i+1:], ":") {
+			continue
+		}
+		return s[:i], s[i+1:], true
+	}
+	return s, "", false
 }
 
 // redactEntry keeps a malformed entry's token out of error messages.

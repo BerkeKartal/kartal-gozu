@@ -2,12 +2,16 @@ package registry
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/BerkeKartal/kartal-gozu/internal/registry/manifest"
 	"github.com/BerkeKartal/kartal-gozu/internal/registry/meta"
+	"github.com/BerkeKartal/kartal-gozu/internal/scanner"
 )
 
 func setPolicy(t *testing.T, e *env, project, body string) {
@@ -186,5 +190,73 @@ func TestPolicyReadsTheVulnerabilitiesKept(t *testing.T) {
 	e.reg.forgetVulns(d)
 	if n := e.reg.Blocking(p, d); n != 2 {
 		t.Errorf("from the summary: %d", n)
+	}
+}
+
+// The IDs of an earlier scan do not stand in for those of a later one that
+// could not be kept: the report has them.
+func TestPolicyReadsNoOldVulnerabilities(t *testing.T) {
+	e, _ := newScanEnv(t)
+	d, _ := e.pushImage("shop/web", "1.0", e.token("ci", "repository:shop/web:pull,push"), "amd64")
+	scan := func() {
+		t.Helper()
+		if _, err := e.reg.QueueScan("shop/web", d, "root"); err != nil {
+			t.Fatal(err)
+		}
+		if sc := e.scanned(d); sc.Status != meta.ScanDone {
+			t.Fatalf("%+v", sc)
+		}
+	}
+	scan()
+	// An earlier scan found nothing, and there is no writing now.
+	if err := os.WriteFile(e.reg.refsPath(d), []byte("[]"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(e.reg.refsPath(d)+".tmp", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	scan()
+	if n := e.reg.Blocking(meta.Project{Name: "shop", BlockSeverity: "LOW", Allowlist: []string{"CVE-2020-1"}}, d); n != 2 {
+		t.Errorf("%d vulnerabilities stop its pulls, want 2", n)
+	}
+}
+
+// A list read while a scan replaces it is not kept.
+func TestPolicyKeepsNoListReadBefore(t *testing.T) {
+	e, _ := newScanEnv(t)
+	const digest = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	if err := os.MkdirAll(filepath.Dir(e.reg.refsPath(digest)), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	// A long list takes a while to read.
+	list := func(n int) []scanner.Vulnerability {
+		out := make([]scanner.Vulnerability, 400)
+		for i := range out {
+			out[i] = scanner.Vulnerability{ID: fmt.Sprintf("CVE-%d-%d", n, i), Severity: "HIGH"}
+		}
+		return out
+	}
+	for n := range 300 {
+		old := list(n)
+		if err := e.reg.writeVulnRefs(digest, old); err != nil {
+			t.Fatal(err)
+		}
+		e.reg.forgetVulns(digest)
+		var wg sync.WaitGroup
+		for range 4 {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				e.reg.vulnRefs(digest)
+			}()
+		}
+		if err := e.reg.writeVulnRefs(digest, old[:1]); err != nil {
+			t.Fatal(err)
+		}
+		e.reg.forgetVulns(digest)
+		wg.Wait()
+		if refs, _ := e.reg.vulnRefs(digest); len(refs) != 1 {
+			t.Fatalf("round %d: the policy goes by the list before, of %d", n, len(refs))
+		}
 	}
 }

@@ -39,6 +39,10 @@ type Cert struct {
 	NotAfter time.Time `json:"notAfter"`
 }
 
+// roots are the authorities certificates are verified against; nil means
+// the system's. Tests set it.
+var roots *x509.CertPool
+
 const (
 	maxRedirects = 5
 	// maxBody bounds what is searched for a check's text.
@@ -69,13 +73,23 @@ func Probe(ctx context.Context, c settings.Check) Result {
 			if c.Insecure {
 				return nil
 			}
-			opts := x509.VerifyOptions{DNSName: cs.ServerName, Intermediates: x509.NewCertPool()}
+			// An address without a name, https://192.0.2.7, has none here:
+			// whom the certificate is for is looked at below.
+			opts := x509.VerifyOptions{DNSName: cs.ServerName, Intermediates: x509.NewCertPool(), Roots: roots}
 			for _, ic := range cs.PeerCertificates[1:] {
 				opts.Intermediates.AddCert(ic)
 			}
 			_, err := cs.PeerCertificates[0].Verify(opts)
 			return err
 		},
+	}
+	// rightHost looks at whom the certificate of an address without a name
+	// is for: the connection's check knows the name alone.
+	rightHost := func(u *url.URL, cs *tls.ConnectionState) error {
+		if c.Insecure || cs == nil || net.ParseIP(u.Hostname()) == nil {
+			return nil
+		}
+		return cs.PeerCertificates[0].VerifyHostname(u.Hostname())
 	}
 	timeout := time.Duration(c.Timeout) * time.Second
 	client := &http.Client{
@@ -89,11 +103,11 @@ func Probe(ctx context.Context, c settings.Check) Result {
 			// what a new visitor gets.
 			DisableKeepAlives: true,
 		},
-		CheckRedirect: func(_ *http.Request, via []*http.Request) error {
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) > maxRedirects {
 				return fmt.Errorf("more than %d redirects", maxRedirects)
 			}
-			return nil
+			return rightHost(via[len(via)-1].URL, req.Response.TLS)
 		},
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.URL, nil)
@@ -115,6 +129,10 @@ func Probe(ctx context.Context, c settings.Check) Result {
 	}
 	defer resp.Body.Close()
 	res.Status = resp.StatusCode
+	if err := rightHost(resp.Request.URL, resp.TLS); err != nil {
+		res.Error = describe(err, timeout)
+		return res
+	}
 	switch {
 	case c.Status != 0 && resp.StatusCode != c.Status:
 		res.Error = fmt.Sprintf("answered %s, expected %d", resp.Status, c.Status)

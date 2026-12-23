@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/BerkeKartal/kartal-gozu/internal/backup"
+	"github.com/BerkeKartal/kartal-gozu/internal/guard"
 	"github.com/BerkeKartal/kartal-gozu/internal/kube"
 	"github.com/BerkeKartal/kartal-gozu/internal/protocol"
 )
@@ -199,7 +200,11 @@ func (e *Executor) backupSync(ctx context.Context, plans []protocol.BackupPlan) 
 			defer wg.Done()
 			slot <- struct{}{}
 			defer func() { <-slot }()
-			if err := e.ensureBackup(ctx, p, have); err != nil {
+			var err error
+			if caught := guard.Do(e.Log, "a backup's CronJob", func() { err = e.ensureBackup(ctx, p, have) }); caught != nil {
+				err = caught
+			}
+			if err != nil {
 				out.Plans[i].Error = err.Error()
 			}
 		}()

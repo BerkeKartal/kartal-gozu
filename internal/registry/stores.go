@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/BerkeKartal/kartal-gozu/internal/guard"
 	"github.com/BerkeKartal/kartal-gozu/internal/registry/blobstore"
 	"github.com/BerkeKartal/kartal-gozu/internal/registry/meta"
 )
@@ -130,8 +131,29 @@ func (s *Server) checkStores(ctx context.Context) {
 			problem = ns.err.Error()
 		default:
 			if p, ok := ns.store.(pinger); ok {
+				// One that hangs (a dead NFS server's) is asked once, not anew
+				// at every look: each would hold a thread for good.
+				s.storesMu.Lock()
+				hangs := s.pinging[ns.name]
+				s.pinging[ns.name] = true
+				s.storesMu.Unlock()
+				if hangs {
+					problem = "it has not answered since an earlier look"
+					break
+				}
 				done := make(chan error, 1)
-				go func() { done <- p.Ping() }()
+				go func() {
+					defer func() {
+						s.storesMu.Lock()
+						delete(s.pinging, ns.name)
+						s.storesMu.Unlock()
+					}()
+					var err error
+					if caught := guard.Do(s.cfg.Log, "looking at a store", func() { err = p.Ping() }); caught != nil {
+						err = caught
+					}
+					done <- err
+				}()
 				select {
 				case err := <-done:
 					if err != nil {
@@ -157,7 +179,7 @@ func (s *Server) watchStores(ctx context.Context) {
 	t := time.NewTicker(storeCheckEvery)
 	defer t.Stop()
 	for {
-		s.checkStores(ctx)
+		_ = guard.Do(s.cfg.Log, "looking at the stores", func() { s.checkStores(ctx) })
 		select {
 		case <-ctx.Done():
 			return
@@ -276,8 +298,32 @@ func (s *Server) store(in StoreInput, cur meta.BlobStore) (meta.BlobStore, strin
 	return bs, secret, nil
 }
 
+// within runs what waits for others (a bucket, a directory of another
+// machine) for as long as a call of the admin API may take. What has not
+// ended by then is left to itself.
+func (s *Server) within(what string, f func() error) error {
+	done := make(chan error, 1)
+	go func() {
+		var err error
+		if caught := guard.Do(s.cfg.Log, what, func() { err = f() }); caught != nil {
+			err = caught
+		}
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		return err
+	case <-time.After(s.patience):
+		return fmt.Errorf("it did not answer in %s", s.patience)
+	}
+}
+
 // TestStore tries a store out as its record says, before it is kept.
 func (s *Server) TestStore(bs meta.BlobStore, secret string) error {
+	return s.within("trying a blob store", func() error { return s.testStoreNow(bs, secret) })
+}
+
+func (s *Server) testStoreNow(bs meta.BlobStore, secret string) error {
 	if bs.Kind == "s3" {
 		staging := s.cfg.StagingDir
 		if staging == "" {
@@ -324,8 +370,22 @@ func (s *Server) PutStore(in StoreInput, name, by string) (meta.BlobStore, error
 	if bs.Kind == "s3" && secret == "" {
 		return bs, fmt.Errorf("%w: an S3 store needs its secret key", ErrStore)
 	}
-	if err := s.TestStore(bs, secret); err != nil {
-		return bs, fmt.Errorf("%w: it does not work: %v", ErrStore, err)
+	// One that cannot be kept says so as ErrStore; anything else is that it
+	// was not tried to the end.
+	err = s.within("trying a blob store", func() error {
+		if err := s.testStoreNow(bs, secret); err != nil {
+			return fmt.Errorf("%w: it does not work: %v", ErrStore, err)
+		}
+		if name != "" {
+			return s.keepsBlobs(cur, bs)
+		}
+		return nil
+	})
+	if err != nil {
+		if !errors.Is(err, ErrStore) {
+			err = fmt.Errorf("%w: it does not work: %v", ErrStore, err)
+		}
+		return bs, err
 	}
 	if name == "" {
 		bs.Created, bs.By = s.now().UTC(), by
@@ -336,6 +396,66 @@ func (s *Server) PutStore(in StoreInput, name, by string) (meta.BlobStore, error
 	s.dropStore(bs.Name)
 	return bs, nil
 }
+
+// keepsBlobs refuses to point a store its projects use at another place
+// that does not hold their blobs: every image in it would be gone at once.
+// A bucket whose endpoint got a new name, or a directory copied elsewhere,
+// holds them.
+func (s *Server) keepsBlobs(cur, bs meta.BlobStore) error {
+	place := func(x meta.BlobStore) string {
+		return strings.Join([]string{x.Path, strings.TrimSuffix(x.Endpoint, "/"), x.Bucket, strings.Trim(x.Prefix, "/")}, "\x00")
+	}
+	if place(cur) == place(bs) {
+		return nil
+	}
+	var st blobstore.Store
+	refuse := func(digest string) error {
+		return fmt.Errorf("%w: the projects' blobs are not in the new place (%s, for one): copy them there first, or move the projects to another store", ErrStore, digest)
+	}
+	looked, lost, missing := 0, 0, ""
+	for digest := range s.cfg.DB.BlobsInUseIn(nil, bs.Name) {
+		if st == nil {
+			var err error
+			if st, err = s.openStore(bs); err != nil {
+				return err
+			}
+		}
+		if _, err := st.Stat(digest); errors.Is(err, blobstore.ErrNotFound) {
+			// One that the old place lost already could not be copied, and must
+			// not keep the rest from moving.
+			if lost < storeSample && s.lostBlob(cur.Name, digest) {
+				lost, missing = lost+1, digest
+				continue
+			}
+			return refuse(digest)
+		} else if err != nil {
+			return fmt.Errorf("%w: looking for the projects' blobs in the new place: %v", ErrStore, err)
+		}
+		if looked++; looked == storeSample {
+			break
+		}
+	}
+	// Neither place has any: the old one is not there now (a disk that is
+	// not mounted), rather than all of them lost.
+	if looked == 0 && lost > 0 {
+		return refuse(missing)
+	}
+	return nil
+}
+
+// lostBlob tells whether a store itself says that it does not have a blob; one
+// that does not answer says nothing.
+func (s *Server) lostBlob(store, digest string) bool {
+	st, err := s.storeNamed(store)
+	if err != nil {
+		return false
+	}
+	_, err = st.Stat(digest)
+	return errors.Is(err, blobstore.ErrNotFound)
+}
+
+// storeSample is how many of a store's blobs are looked for in a new place.
+const storeSample = 20
 
 func storeError(w http.ResponseWriter, s *Server, what string, err error) {
 	switch {

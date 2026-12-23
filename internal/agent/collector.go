@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/BerkeKartal/kartal-gozu/internal/guard"
 	"github.com/BerkeKartal/kartal-gozu/internal/kube"
 	"github.com/BerkeKartal/kartal-gozu/internal/protocol"
 )
@@ -65,10 +66,14 @@ func (c *Collector) scopes() []string {
 // each lists one resource in every scope and converts the items.
 func each[K, P any](ctx context.Context, c *Collector, fail func(string, error), what, prefix, resource string, query url.Values, conv func(K) P) []P {
 	var out []P
-	for _, scope := range c.scopes() {
+	for i, scope := range c.scopes() {
 		items, err := kube.ListAll[K](ctx, c.Kube, prefix+scope+"/"+resource, query)
 		if err != nil {
-			fail(what, err)
+			list := what
+			if len(c.Namespaces) > 0 {
+				list = protocol.ListIn(what, c.Namespaces[i])
+			}
+			fail(list, err)
 			continue
 		}
 		for _, it := range items {
@@ -170,7 +175,9 @@ func (c *Collector) Collect(ctx context.Context) *protocol.Snapshot {
 		go func(task func()) {
 			defer wg.Done()
 			defer func() { <-sem }()
-			task()
+			if err := guard.Do(nil, protocol.PartPanicked, task); err != nil {
+				fail(protocol.PartPanicked, err)
+			}
 		}(task)
 	}
 	wg.Wait()
@@ -343,6 +350,17 @@ func images(t kube.PodTemplate) []string {
 	return out
 }
 
+// initImages are the images of the template's init containers.
+func initImages(t kube.PodTemplate) []string {
+	var out []string
+	for _, c := range t.Spec.InitContainers {
+		if c.Image != "" && !slices.Contains(out, c.Image) {
+			out = append(out, c.Image)
+		}
+	}
+	return out
+}
+
 // probes tells which probes each container of the template has.
 func probes(t kube.PodTemplate) []protocol.ContainerProbes {
 	out := make([]protocol.ContainerProbes, 0, len(t.Spec.Containers))
@@ -385,6 +403,7 @@ func replicatedWorkload(kind string, r kube.Replicated) protocol.Workload {
 		Ready:              r.Status.ReadyReplicas,
 		Updated:            r.Status.UpdatedReplicas,
 		Images:             images(r.Spec.Template),
+		InitImages:         initImages(r.Spec.Template),
 		Generation:         r.Metadata.Generation,
 		ObservedGeneration: r.Status.ObservedGeneration,
 		ManualRollout:      r.Spec.UpdateStrategy.Manual(),
@@ -405,6 +424,7 @@ func daemonSetWorkload(d kube.DaemonSet) protocol.Workload {
 		Ready:              d.Status.NumberReady,
 		Updated:            d.Status.UpdatedNumberScheduled,
 		Images:             images(d.Spec.Template),
+		InitImages:         initImages(d.Spec.Template),
 		Generation:         d.Metadata.Generation,
 		ObservedGeneration: d.Status.ObservedGeneration,
 		ManualRollout:      d.Spec.UpdateStrategy.Manual(),
@@ -512,7 +532,7 @@ func toNode(n kube.Node) protocol.Node {
 		switch {
 		case cond.Type == "Ready":
 			out.Ready = cond.Status == "True"
-		case cond.Status == "True":
+		case cond.Status == "True" && !goodCondition(cond.Type):
 			out.Pressure = append(out.Pressure, cond.Type)
 		}
 	}
@@ -525,6 +545,17 @@ func toNode(n kube.Node) protocol.Node {
 	}
 	return out
 }
+
+// goodCondition tells the conditions of a node that are good when they are
+// true, as most are not: that a server of k3s or RKE2 votes in etcd, and
+// that parts of a node are ready (KernelReady, NetworkingReady: EKS).
+func goodCondition(kind string) bool {
+	return kind == "EtcdIsVoter" || strings.HasSuffix(kind, "Ready")
+}
+
+// quiet are the reasons of containers that are well: one of them must not
+// hide what is wrong with another container of the pod.
+var quiet = map[string]bool{"": true, "Completed": true, "ContainerCreating": true, "PodInitializing": true}
 
 func stateReason(s kube.ContainerState) string {
 	if s.Waiting != nil {
@@ -579,7 +610,7 @@ func toPod(p kube.Pod) protocol.Pod {
 			out.Ready++
 		}
 		out.Restarts += cs.RestartCount
-		if r := stateReason(cs.State); r != "" && out.Reason == "" && p.Status.Phase != "Succeeded" {
+		if r := stateReason(cs.State); r != "" && (out.Reason == "" || (quiet[out.Reason] && !quiet[r])) && p.Status.Phase != "Succeeded" {
 			out.Reason = r
 		}
 	}
@@ -704,6 +735,9 @@ func toJob(j kube.Job) protocol.Job {
 			out.Condition = c.Type
 		}
 	}
+	if out.Condition == "" {
+		out.Images = append(images(j.Spec.Template), initImages(j.Spec.Template)...)
+	}
 	return out
 }
 
@@ -717,6 +751,7 @@ func toCronJob(cj kube.CronJob) protocol.CronJob {
 		LastSchedule: cj.Status.LastScheduleTime,
 		LastSuccess:  cj.Status.LastSuccessfulTime,
 		Images:       images(cj.Spec.JobTemplate.Spec.Template),
+		InitImages:   initImages(cj.Spec.JobTemplate.Spec.Template),
 	}
 }
 

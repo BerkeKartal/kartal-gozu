@@ -754,3 +754,30 @@ func TestWebhookTestOutlivesItsAsker(t *testing.T) {
 		t.Errorf("asked with a canceled context: %+v %v", d, err)
 	}
 }
+
+// The value of a header a webhook sends is not shown to who may change the
+// webhook; nor does it go to an address of their choosing.
+func TestWebhookSecretsStayWithTheirAddress(t *testing.T) {
+	e := hookEnv(t)
+	there, elsewhere := newSink(t, nil), newSink(t, nil)
+	w := e.hook("shop", WebhookInput{Name: "ci", URL: there.srv.URL + "/hook", Format: "kartal", Events: []string{HookPush},
+		Headers: []HeaderInput{{Name: "Authorization", Value: str("Bearer KEYSECRET")}}})
+	put := func(body string) answer {
+		return e.do("PUT", "/admin/v1/projects/shop/webhooks/"+w.ID, "admin-secret", []byte(body), UserHeader, "mert")
+	}
+	a := put(`{"name":"ci","format":"kartal","events":["PUSH_ARTIFACT"],"url":"` + elsewhere.srv.URL + `","headers":[{"name":"Authorization"}]}`)
+	if a.code != 400 || !strings.Contains(string(a.body), "address changed") {
+		t.Fatalf("a new address with the saved header: %d %s", a.code, a.body)
+	}
+	// The same address typed again is no change; nor is the header given
+	// again a problem, or left out.
+	for _, body := range []string{
+		`{"name":"ci","format":"kartal","events":["PUSH_ARTIFACT"],"url":"` + there.srv.URL + `/hook","headers":[{"name":"Authorization"}]}`,
+		`{"name":"ci","format":"kartal","events":["PUSH_ARTIFACT"],"url":"` + elsewhere.srv.URL + `","headers":[{"name":"Authorization","value":"Bearer NEW"}]}`,
+		`{"name":"ci","format":"kartal","events":["PUSH_ARTIFACT"],"url":"` + there.srv.URL + `"}`,
+	} {
+		if a := put(body); a.code != 200 {
+			t.Errorf("%s: %d %s", body, a.code, a.body)
+		}
+	}
+}

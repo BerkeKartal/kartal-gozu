@@ -6,13 +6,14 @@
 // lines and synced before it is applied, and the whole state is written to
 // a snapshot now and then, after which the log starts over. Opening reads
 // the snapshot and replays the log; a last line cut short by a crash is
-// dropped. Every line sets a value rather than adding to one, so a line
-// replayed twice (a crash between a snapshot and the log's truncation)
-// changes nothing.
+// dropped. A snapshot says which log it was made from, so that a crash
+// between it and the log's truncation does not apply the log twice.
 package meta
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -25,6 +26,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/BerkeKartal/kartal-gozu/internal/disk"
 	"github.com/BerkeKartal/kartal-gozu/internal/registry/manifest"
 	"github.com/BerkeKartal/kartal-gozu/internal/scanner"
 )
@@ -521,6 +523,28 @@ const keepEvents = 2000
 // snapshotEvery is how many log lines lead to a snapshot.
 const snapshotEvery = 1000
 
+// logMark tells a log by its first bytes: how many, and their SHA-256. A
+// registry that stops between writing a snapshot and starting the log over
+// finds the log it made the snapshot from, and must not apply it again: the
+// events would be there twice.
+type logMark struct {
+	Size int64  `json:"size"`
+	Sum  string `json:"sum"`
+}
+
+// in tells whether log begins with what the mark is of.
+func (m *logMark) in(log []byte) bool {
+	if m == nil || m.Size <= 0 || int64(len(log)) < m.Size {
+		return false
+	}
+	return blobSum(log[:m.Size]) == m.Sum
+}
+
+func blobSum(b []byte) string {
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
+}
+
 // entry is one line of the log.
 type entry struct {
 	Op       string           `json:"op"`
@@ -545,6 +569,8 @@ type entry struct {
 }
 
 type state struct {
+	// Log is the log the snapshot was made from, all of which it has.
+	Log       *logMark                 `json:"log,omitempty"`
 	Projects  []*Project               `json:"projects"`
 	Repos     []*Repository            `json:"repositories"`
 	Events    []Event                  `json:"events"`
@@ -606,6 +632,7 @@ func Open(dir string) (*DB, error) {
 	if err := os.MkdirAll(dir, 0o750); err != nil {
 		return nil, err
 	}
+	var have *logMark
 	d := &DB{dir: dir, now: time.Now, projects: map[string]*Project{}, repos: map[string]*Repository{}, pulled: map[[2]string]bool{},
 		schedules: map[string]Schedule{}, running: map[string]RunningImages{}, sources: map[string]Source{},
 		rules: map[string]ReplicationRule{}, scans: map[string]Scan{}, stores: map[string]BlobStore{}, webhooks: map[string]Webhook{}}
@@ -644,10 +671,11 @@ func Open(dir string) (*DB, error) {
 		for _, w := range s.Webhooks {
 			d.webhooks[w.ID] = w
 		}
+		have = s.Log
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
-	good, err := d.replay()
+	good, err := d.replay(have)
 	if err != nil {
 		return nil, err
 	}
@@ -685,8 +713,9 @@ func fill(r *Repository) {
 	}
 }
 
-// replay applies the log, and says where its last whole line ends.
-func (d *DB) replay() (int64, error) {
+// replay applies the log, but for what the snapshot has of it already, and
+// says where its last whole line ends.
+func (d *DB) replay(have *logMark) (int64, error) {
 	b, err := os.ReadFile(d.path("wal.jsonl"))
 	if errors.Is(err, os.ErrNotExist) {
 		return 0, nil
@@ -695,6 +724,10 @@ func (d *DB) replay() (int64, error) {
 		return 0, err
 	}
 	var good int64
+	if have.in(b) {
+		good = have.Size
+		b = b[good:]
+	}
 	for len(b) > 0 {
 		i := bytes.IndexByte(b, '\n')
 		if i < 0 {
@@ -705,6 +738,16 @@ func (d *DB) replay() (int64, error) {
 		var e entry
 		if err := json.Unmarshal(line, &e); err != nil {
 			if len(b) == i+1 {
+				break
+			}
+			if bytes.IndexByte(line, 0) >= 0 {
+				// Zeros are what a power cut leaves of a write that was not
+				// synced yet. Every change is, before anyone hears that it
+				// was made: these are the last one's, of which nobody did.
+				// Should they be a bad disk's, the rest is not lost.
+				if err := disk.Replace(d.path("wal.jsonl.damaged"), b, 0o640); err != nil {
+					return 0, err
+				}
 				break
 			}
 			return 0, fmt.Errorf("line %d of the log cannot be read: %w", d.lines+1, err)
@@ -897,6 +940,10 @@ func (d *DB) Healthy() error {
 // snapshot writes the state and starts the log over; the lock is held.
 func (d *DB) snapshot() error {
 	s := state{Events: d.events, Jobs: d.jobs, Running: d.running}
+	// What the log holds is all applied: every change is written, then made.
+	if log, err := os.ReadFile(d.path("wal.jsonl")); err == nil && d.size > 0 && int64(len(log)) >= d.size {
+		s.Log = &logMark{Size: d.size, Sum: blobSum(log[:d.size])}
+	}
 	for _, sc := range d.schedules {
 		s.Schedules = append(s.Schedules, sc)
 	}
@@ -933,28 +980,8 @@ func (d *DB) snapshot() error {
 	if err != nil {
 		return err
 	}
-	tmp := d.path("snapshot.json.tmp")
-	fh, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o640)
-	if err != nil {
+	if err := disk.Replace(d.path("snapshot.json"), b, 0o640); err != nil {
 		return err
-	}
-	if _, err := fh.Write(b); err != nil {
-		fh.Close()
-		return err
-	}
-	if err := fh.Sync(); err != nil {
-		fh.Close()
-		return err
-	}
-	if err := fh.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(tmp, d.path("snapshot.json")); err != nil {
-		return err
-	}
-	if dir, err := os.Open(d.dir); err == nil {
-		_ = dir.Sync()
-		dir.Close()
 	}
 	if err := d.wal.Truncate(0); err != nil {
 		return err

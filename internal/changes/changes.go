@@ -5,6 +5,7 @@
 package changes
 
 import (
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -46,49 +47,51 @@ type baseline struct {
 	workloads map[string][]protocol.Workload // by kind
 	nodes     []protocol.Node
 	cronJobs  []protocol.CronJob
+	// never are the lists that no snapshot had yet.
+	never protocol.Unread
 }
 
 func New() *Log { return &Log{last: map[string]*baseline{}} }
 
 var workloadKinds = map[string]string{"Deployment": "deployments", "StatefulSet": "statefulsets", "DaemonSet": "daemonsets"}
 
+// lists names the list each kind of object comes in.
+var lists = map[string]string{"Deployment": "deployments", "StatefulSet": "statefulsets", "DaemonSet": "daemonsets", "Node": "nodes", "CronJob": "cronjobs"}
+
 // Observe compares a cluster's snapshot with what it had before. The first
 // snapshot after a start only sets the baseline. A part the agent could not
 // collect this time (its list failed) is not compared: its objects did not
-// all disappear, and the part keeps its earlier baseline.
+// all disappear, and the part keeps its earlier baseline. One it could not
+// collect until now sets its baseline then.
 func (l *Log) Observe(cluster string, snap *protocol.Snapshot, now time.Time) {
-	failed := map[string]bool{}
-	for _, e := range snap.Errors {
-		what, _, _ := strings.Cut(e, ":")
-		failed[what] = true
-	}
 	next := &baseline{workloads: map[string][]protocol.Workload{}}
 	for _, w := range snap.Workloads {
 		next.workloads[w.Kind] = append(next.workloads[w.Kind], w)
 	}
-	next.nodes, next.cronJobs = snap.Nodes, snap.CronJobs
+	next.nodes, next.cronJobs, next.never = snap.Nodes, snap.CronJobs, snap.Errors
 
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	prev := l.last[cluster]
 	if prev != nil {
 		for kind, resource := range workloadKinds {
-			if failed[resource] {
-				next.workloads[kind] = prev.workloads[kind]
-			}
+			next.workloads[kind] = read(prev.workloads[kind], next.workloads[kind],
+				func(w protocol.Workload) bool { return snap.MissedIn(w.Namespace, resource) })
 		}
-		if failed["nodes"] {
+		if snap.Missed("nodes") {
 			next.nodes = prev.nodes
 		}
-		if failed["cronjobs"] {
-			next.cronJobs = prev.cronJobs
-		}
+		next.cronJobs = read(prev.cronJobs, next.cronJobs, func(c protocol.CronJob) bool { return snap.MissedIn(c.Namespace, "cronjobs") })
+		next.never = next.never.Still(prev.never)
 	}
 	l.last[cluster] = next
 	if prev == nil {
 		return
 	}
 	add := func(c Change) {
+		if c.What == "created" && prev.never.In(c.Namespace, lists[c.Kind]) {
+			return // it may have been there all along
+		}
 		c.Time, c.Cluster = now.UTC(), cluster
 		l.items = append(l.items, c)
 	}
@@ -100,6 +103,18 @@ func (l *Log) Observe(cluster string, snap *protocol.Snapshot, now time.Time) {
 	if len(l.items) > keep {
 		l.items = append([]Change(nil), l.items[len(l.items)-keep:]...)
 	}
+}
+
+// read are what a snapshot lists, with what was known before of what it
+// missed.
+func read[T any](before, now []T, missed func(T) bool) []T {
+	out := slices.DeleteFunc(slices.Clone(now), missed)
+	for _, x := range before {
+		if missed(x) {
+			out = append(out, x)
+		}
+	}
+	return out
 }
 
 // Recent returns the changes accept takes (nil: all), newest first, at most

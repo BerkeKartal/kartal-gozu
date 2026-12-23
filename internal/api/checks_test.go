@@ -67,7 +67,10 @@ func TestChecks(t *testing.T) {
 		t.Fatalf("list: %+v", list)
 	}
 	var st alert.State
-	json.Unmarshal(do(s, "GET", "/api/v1/alerts", viewerTok, "").Body.Bytes(), &st)
+	for i := 0; i < 200 && len(st.Active) == 0; i++ { // raised right after the result is kept
+		time.Sleep(10 * time.Millisecond)
+		json.Unmarshal(do(s, "GET", "/api/v1/alerts", viewerTok, "").Body.Bytes(), &st)
+	}
 	if len(st.Active) != 1 || st.Active[0].Kind != "URLDown" || st.Active[0].Cluster != "" {
 		t.Errorf("alerts: %+v", st.Active)
 	}

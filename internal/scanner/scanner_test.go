@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -15,6 +17,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 // The test binary plays Trivy when KARTAL_FAKE_TRIVY is set: it answers
@@ -63,6 +66,11 @@ func fakeTrivy(args []string) int {
 		return false
 	}
 	cache := flag("--cache-dir")
+	if at := os.Getenv("FAKE_TRIVY_LEAVE"); at != "" && has(at) {
+		// As when it is killed: what it was downloading stays.
+		os.WriteFile(filepath.Join(os.TempDir(), "javadb.tar.gz"), []byte("half"), 0o600)
+		return 1
+	}
 	fatal := func(msg string) int {
 		fmt.Fprintln(os.Stderr, "2026-11-26T10:00:00Z\tINFO\tsomething first")
 		fmt.Fprintln(os.Stderr, "2026-11-26T10:00:01Z\tFATAL\tFatal error\t"+msg)
@@ -87,6 +95,10 @@ func fakeTrivy(args []string) int {
 			return fatal("init error: DB error: failed to download vulnerability DB: OCI repository error: connection refused")
 		}
 		time.Sleep(50 * time.Millisecond)
+		if d := os.Getenv("FAKE_TRIVY_DB_SLEEP"); d != "" {
+			n, _ := time.ParseDuration(d)
+			time.Sleep(n)
+		}
 		os.MkdirAll(filepath.Join(cache, "db"), 0o755)
 		os.WriteFile(filepath.Join(cache, "db", "metadata.json"), []byte(`{"Version":2,"UpdatedAt":"2026-11-26T06:00:00Z","NextUpdate":"2026-11-27T06:00:00Z","DownloadedAt":"2026-11-26T09:00:00Z"}`), 0o644)
 	case has("--download-java-db-only"):
@@ -114,6 +126,9 @@ func fakeTrivy(args []string) int {
 		}
 		held.Close()
 		defer os.Remove(lock)
+		// As Trivy: it unpacks the layers among the temporary files.
+		layers, _ := os.MkdirTemp("", "fake-layers-")
+		defer os.RemoveAll(layers)
 		if d := os.Getenv("FAKE_TRIVY_SLEEP"); d != "" {
 			n, _ := time.ParseDuration(d)
 			time.Sleep(n)
@@ -595,5 +610,80 @@ func TestScanWithoutTheJavaDB(t *testing.T) {
 	}
 	if n := javas(); n != 2 {
 		t.Errorf("after an hour, the Java DB was asked for %d times", n)
+	}
+}
+
+// While its databases are being replaced, which takes minutes, the scanner
+// still says how it is: that it updates, and what it had.
+func TestStatusDuringAnUpdate(t *testing.T) {
+	svc, c, _ := fake(t, Config{}, "FAKE_TRIVY_DB_SLEEP=2s")
+	ctx := context.Background()
+	if _, err := c.Status(ctx); err != nil {
+		t.Fatal(err)
+	}
+	ended := make(chan error, 1)
+	go func() { ended <- svc.UpdateDB(ctx) }()
+	for deadline := time.Now().Add(5 * time.Second); svc.db.TryRLock(); time.Sleep(5 * time.Millisecond) {
+		svc.db.RUnlock()
+		if time.Now().After(deadline) {
+			t.Fatal("no update")
+		}
+	}
+	short, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	st, err := c.Status(short)
+	if err != nil || !st.Updating || st.Scanner != "Trivy 0.69.3" || st.Workers != 2 {
+		t.Errorf("during the update: %+v, %v", st, err)
+	}
+	if err := <-ended; err != nil {
+		t.Fatal(err)
+	}
+	if st, err := c.Status(ctx); err != nil || st.Updating || st.DB == nil {
+		t.Errorf("after it: %+v, %v", st, err)
+	}
+}
+
+// A Trivy ended at its timeout leaves the layers it unpacked: they go with
+// the scan, and what a crash left when the scanner starts again.
+func TestAScanLeavesNothingBehind(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("TMPDIR", tmp)
+	svc, c, _ := fake(t, Config{Timeout: 300 * time.Millisecond}, "FAKE_TRIVY_SLEEP=1m")
+	ctx := context.Background()
+	if err := svc.UpdateDB(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Scan(ctx, Request{Image: image}); err == nil || !strings.Contains(err.Error(), "not done in 300ms") {
+		t.Fatalf("the scan past its timeout: %v", err)
+	}
+	if left, _ := os.ReadDir(tmp); len(left) != 0 {
+		t.Errorf("the scan left %v", left)
+	}
+	// Nor does an update of the databases, near a gigabyte, that was ended.
+	for _, at := range []string{"--download-db-only", "--download-java-db-only"} {
+		bad, _, _ := fake(t, Config{}, "FAKE_TRIVY_LEAVE="+at)
+		if err := bad.UpdateDB(ctx); err == nil {
+			t.Fatal("the update worked")
+		}
+		if left, _ := os.ReadDir(tmp); len(left) != 0 {
+			t.Errorf("the update ended at %s left %v", at, left)
+		}
+	}
+	os.MkdirAll(filepath.Join(tmp, "kartal-scan-123", "fanal-1"), 0o700)
+	os.MkdirAll(filepath.Join(tmp, "another"), 0o700)
+	Sweep(slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if left, _ := os.ReadDir(tmp); len(left) != 1 || left[0].Name() != "another" {
+		t.Errorf("after a restart: %v", left)
+	}
+}
+
+func TestTextsAreCutBetweenCharacters(t *testing.T) {
+	for _, n := range []int{199, 200} {
+		if got := cut(strings.Repeat("a", n%2)+strings.Repeat("ş", 200), 200); !utf8.ValidString(got) || len(got) > 204 {
+			t.Errorf("%q", got)
+		}
+	}
+	if got := cut("kısa", 200); got != "kısa" {
+		t.Errorf("%q", got)
 	}
 }

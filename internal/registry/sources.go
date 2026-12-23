@@ -111,7 +111,8 @@ func sourceView(src meta.Source) SourceView {
 }
 
 // SourceInput is a source as an admin sets it. A password left out (nil)
-// stays as it was; an empty one is none.
+// stays as it was, unless the address changed: then it must be given
+// again; an empty one is none.
 type SourceInput struct {
 	ID         string  `json:"id,omitempty"`
 	Name       string  `json:"name"`
@@ -141,6 +142,9 @@ func (s *Server) source(in SourceInput, cur meta.Source) (meta.Source, error) {
 		return meta.Source{}, fmt.Errorf("%w: a Nexus source names its Docker repository", ErrSource)
 	case len(in.Username) > 256 || (in.Password != nil && len(*in.Password) > 4096) || len(in.CA) > 64<<10:
 		return meta.Source{}, fmt.Errorf("%w: the user name, password or CA is too long", ErrSource)
+	}
+	if in.Password == nil && cur.Secret != "" && in.URL != cur.URL {
+		return meta.Source{}, fmt.Errorf("%w: the address changed: give the password again, as the saved one is not sent to a new address", ErrSource)
 	}
 	src := cur
 	src.Name, src.Kind, src.URL, src.Username, src.CA, src.Insecure = in.Name, in.Kind, in.URL, strings.TrimSpace(in.Username), in.CA, in.Insecure
@@ -175,7 +179,7 @@ type SourceTest struct {
 // answers (Harbor's and Nexus's APIs, or the catalog).
 func (s *Server) TestSource(ctx context.Context, src meta.Source) SourceTest {
 	start := time.Now()
-	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, s.patience)
 	defer cancel()
 	out := SourceTest{}
 	rs, c, err := s.remoteSource(src)
@@ -191,10 +195,18 @@ func (s *Server) TestSource(ctx context.Context, src meta.Source) SourceTest {
 	}
 	out.OK = err == nil
 	if err != nil {
-		out.Error = err.Error()
+		out.Error = s.slow(ctx, err).Error()
 	}
 	out.Seconds = time.Since(start).Seconds()
 	return out
+}
+
+// slow says of a source that took too long that it did.
+func (s *Server) slow(ctx context.Context, err error) error {
+	if !errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return err
+	}
+	return fmt.Errorf("it did not answer in %s: %w", s.patience, err)
 }
 
 // ---------------------------------------------------------------- admin API
@@ -268,11 +280,11 @@ func (s *Server) Migrate(ctx context.Context, sourceID string, projects []string
 	if err != nil {
 		return nil, err
 	}
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	ctx, cancel := context.WithTimeout(ctx, s.patience)
 	defer cancel()
 	there, err := remote.Projects(ctx, rs, c)
 	if err != nil {
-		return nil, fmt.Errorf("listing %s: %w", src.Name, err)
+		return nil, fmt.Errorf("listing %s: %w", src.Name, s.slow(ctx, err))
 	}
 	public := map[string]bool{}
 	for _, p := range there {
@@ -462,11 +474,11 @@ func (s *Server) sourceProjects(w http.ResponseWriter, r *http.Request) {
 		adminError(w, http.StatusBadGateway, err.Error())
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
+	ctx, cancel := context.WithTimeout(r.Context(), s.patience)
 	defer cancel()
 	projects, err := remote.Projects(ctx, rs, c)
 	if err != nil {
-		adminError(w, http.StatusBadGateway, err.Error())
+		adminError(w, http.StatusBadGateway, "listing "+src.Name+": "+s.slow(ctx, err).Error())
 		return
 	}
 	if projects == nil {

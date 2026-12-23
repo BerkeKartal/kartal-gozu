@@ -432,6 +432,59 @@ func TestDrillStarts(t *testing.T) {
 	}
 }
 
+// A restore that is due and cannot even start, as when the agent may not
+// make Jobs, is told once that lasts, and ends when one was tried.
+func TestDrillThatCannotStart(t *testing.T) {
+	e := newDatabaseServer(t, true, allDB...)
+	at := time.Now()
+	var clock sync.Mutex
+	e.s.now = func() time.Time { clock.Lock(); defer clock.Unlock(); return at }
+	e.call("POST", dbsPath, adminTok, shopDB, 201, nil)
+	var refuse error
+	var drills []protocol.BackupResult
+	e.answer(func(cmd protocol.Command) (any, error) {
+		if cmd.Backup.Op != protocol.BackupSync {
+			return "started", refuse
+		}
+		return protocol.BackupStatus{Plans: []protocol.BackupState{{ID: cmd.Backup.Plans[0].ID, Runs: results(e.s.now(), "done"), Drills: drills}}}, nil
+	})
+	turn := func(after time.Duration, want ...string) {
+		t.Helper()
+		clock.Lock()
+		at = at.Add(after)
+		now := at
+		clock.Unlock()
+		if ci, _ := e.st.Cluster("demo"); ci.Snapshot != nil {
+			e.st.PutSnapshot("demo", ci.Snapshot, now)
+		}
+		e.turn(now)
+		// The restore is asked for after the look.
+		asked := len(drills) > 0
+		for i := 0; i < 400 && !asked; i++ {
+			time.Sleep(5 * time.Millisecond)
+			e.s.backups.mu.Lock()
+			noted := len(e.s.backups.get("demo").untried) > 0
+			e.s.backups.mu.Unlock()
+			asked = noted && slices.Contains(e.ops(), "drill shop")
+		}
+		if got := e.alertsNow(); !slices.Equal(got, want) {
+			t.Errorf("alerts: %q, want %q", got, want)
+		}
+	}
+	refuse = errors.New("the agent may not make Jobs")
+	from := at.UTC().Format("2006-01-02 15:04")
+	turn(0)
+	turn(10 * time.Minute)
+	turn(55*time.Minute, "RestoreFailed warning shop Database/shop: a restore cannot be tried since "+from+" UTC: the agent may not make Jobs")
+	var v databaseView
+	if e.call("GET", dbsPath+"/shop", adminTok, "", 200, &v); !strings.HasSuffix(v.Untried, "the agent may not make Jobs") {
+		t.Errorf("the page says %q", v.Untried)
+	}
+	// Tried by hand.
+	drills = results(at.Add(3*time.Hour), "done")
+	turn(4 * time.Hour)
+}
+
 // Settings that could not be read say nothing of what CronJobs there
 // should be.
 type brokenStore struct{ settings.Memory }
@@ -671,5 +724,77 @@ func TestRegistryModule(t *testing.T) {
 	keeper.SetModule(context.Background(), "registry", true)
 	if code, _ := e.call("GET", "/api/v1/registry/projects", bossTok, ""); code != 200 {
 		t.Errorf("switched on again: %d", code)
+	}
+}
+
+// Backups that can no longer be looked at are an alert themselves, once
+// that lasts: one that fails then is told by no one.
+func TestBackupsThatCannotBeLookedAt(t *testing.T) {
+	e := newDatabaseServer(t, true, allDB...)
+	at := time.Now()
+	var clock sync.Mutex
+	e.s.now = func() time.Time { clock.Lock(); defer clock.Unlock(); return at }
+	e.call("POST", dbsPath, adminTok, shopDB, 201, nil)
+	well := func(cmd protocol.Command) (any, error) {
+		return protocol.BackupStatus{Plans: []protocol.BackupState{{ID: cmd.Backup.Plans[0].ID, Runs: results(e.s.now(), "done"), Drills: results(e.s.now(), "done")}}}, nil
+	}
+	turn := func(after time.Duration, want ...string) {
+		t.Helper()
+		clock.Lock()
+		at = at.Add(after)
+		now := at
+		clock.Unlock()
+		// The agent goes on sending snapshots.
+		if ci, _ := e.st.Cluster("demo"); ci.Snapshot != nil {
+			e.st.PutSnapshot("demo", ci.Snapshot, now)
+		}
+		e.turn(now)
+		if got := e.alertsNow(); !slices.Equal(got, want) {
+			t.Errorf("alerts: %q, want %q", got, want)
+		}
+	}
+	broken := func(protocol.Command) (any, error) { return nil, errors.New("the agent may not list CronJobs") }
+	since := func() string { return at.UTC().Format("2006-01-02 15:04") + " UTC: " }
+
+	// From the start: no state of any backup is known.
+	e.answer(broken)
+	turn(0)
+	from := since()
+	turn(50 * time.Minute)
+	turn(10*time.Minute, "BackupLate warning shop Database/shop: the backups cannot be looked at since "+from+"the agent may not list CronJobs")
+	e.answer(well)
+	turn(5 * time.Minute)
+
+	// The agent was set up anew, without the backups.
+	e.st.PutSnapshot("demo", &protocol.Snapshot{Capabilities: []string{protocol.CapabilityDatabases}}, at)
+	turn(5 * time.Minute)
+	from = since()
+	blind := "the backups cannot be looked at since " + from + errNoBackups.Error()
+	turn(time.Hour, "BackupLate warning shop Database/shop: "+blind)
+	e.s.backups.mu.Lock()
+	last := e.s.backups.get("demo").last[e.keeper.Get().Databases[0].ID]
+	e.s.backups.mu.Unlock()
+	turn(26*time.Hour, "BackupLate critical shop Database/shop: the last backup is of "+last.UTC().Format("2006-01-02 15:04")+" UTC as far as is known; "+blind)
+
+	// A database that is not backed up needs no one to look.
+	e.call("PUT", dbsPath+"/shop", adminTok, strings.Replace(shopDB, `"enabled":true`, `"enabled":false`, 1), 200, nil)
+	turn(time.Hour)
+	turn(2 * time.Hour)
+}
+
+// The alerts kept over a restart are neither ended nor told anew by a
+// change made before the agent said how the backups are.
+func TestBackupAlertsAreKeptUntilTheFirstLook(t *testing.T) {
+	e := newDatabaseServer(t, true, allDB...)
+	e.answer(func(protocol.Command) (any, error) { return "", nil })
+	e.call("POST", dbsPath, adminTok, shopDB, 201, nil)
+	e.alerts.ObserveDatabases("demo", []alert.Alert{{Kind: alert.BackupFailed, Severity: "warning", Namespace: "shop", Object: "Database/shop", Detail: "dump: disk full"}}, nil, time.Now())
+	e.call("PUT", dbsPath+"/shop", adminTok, shopDB, 200, nil)
+	if got := e.alertsNow(); len(got) != 1 {
+		t.Errorf("alerts after a change before the first look: %q", got)
+	}
+	e.call("PUT", dbsPath+"/shop", adminTok, strings.Replace(shopDB, `"enabled":true`, `"enabled":false`, 1), 200, nil)
+	if got := e.alertsNow(); len(got) != 0 {
+		t.Errorf("alerts of a database whose backups are off: %q", got)
 	}
 }

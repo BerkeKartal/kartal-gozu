@@ -66,14 +66,14 @@ func (x Suppression) Validate(now time.Time) error {
 		if f.line {
 			bad, how = unicode.IsControl, "on one line"
 		}
-		if len(f.value) > f.most || strings.IndexFunc(f.value, bad) >= 0 {
+		if longer(f.value, f.most) || strings.IndexFunc(f.value, bad) >= 0 {
 			return fmt.Errorf("the %s may be up to %d characters, %s", f.name, f.most, how)
 		}
 		if f.pattern && strings.Contains(strings.TrimSuffix(f.value, "*"), "*") {
 			return fmt.Errorf("a * may only end the %s %q", f.name, f.value)
 		}
 	}
-	if x.Reason == "" || len(x.Reason) > 500 || strings.IndexFunc(x.Reason, unicode.IsControl) >= 0 {
+	if x.Reason == "" || longer(x.Reason, 500) || strings.IndexFunc(x.Reason, unicode.IsControl) >= 0 {
 		return errors.New("say why it is accepted, in up to 500 characters on one line")
 	}
 	if x.Until != nil && !x.Until.After(now) {

@@ -1,6 +1,10 @@
 package pg
 
-import "testing"
+import (
+	"math/rand/v2"
+	"strings"
+	"testing"
+)
 
 func TestMaskSQL(t *testing.T) {
 	for sql, want := range map[string]string{
@@ -46,6 +50,57 @@ func TestMaskSecrets(t *testing.T) {
 	} {
 		if got := MaskSecrets(sql); got != want {
 			t.Errorf("%q: %q, want %q", sql, got, want)
+		}
+	}
+}
+
+// What stands in a string or a comment is never in what is left, however
+// the statement is written.
+func TestMaskSQLLeavesNoValue(t *testing.T) {
+	r := rand.New(rand.NewPCG(1, 2))
+	pick := func(of ...string) string { return of[r.IntN(len(of))] }
+	const secret = "hunter"
+	inner := func(not string) string {
+		s := ""
+		for range 1 + r.IntN(4) {
+			s += pick(secret, " ", "x", `"`, "$", "--", ";", "$$", "$a$", "/*", "*/", "'", `\`)
+		}
+		return strings.NewReplacer(strings.Split(not, "|")...).Replace(s)
+	}
+	var comment func(depth int) string
+	comment = func(depth int) string {
+		s := "/*" + inner("/*||*/|") + " "
+		if depth > 0 && r.IntN(2) == 0 {
+			s += comment(depth-1) + inner("/*||*/|") + " "
+		}
+		return s + "*/"
+	}
+	for range 50_000 {
+		sql := ""
+		for range 1 + r.IntN(6) {
+			switch r.IntN(9) {
+			case 0:
+				sql += pick("", " ", "x ", "like", "date ", "t_e", "ilike") + "'" + inner("'|''") + "'"
+			case 1:
+				sql += pick(" ", "(", ",") + pick("e", "E") + "'" + inner(`'|\'|\|\\`) + "'"
+			case 2:
+				sql += pick(" ", "=", "(") + "$$" + inner("$|") + "$$"
+			case 3:
+				sql += pick(" ", "=", ",") + "$a_1$" + inner("$a|") + " $a_1$"
+			case 4:
+				sql += comment(3)
+			case 5:
+				sql += " --" + inner("|") + "\n"
+			case 6:
+				sql += pick(" ", ",") + `"Col` + pick("", "'", "--", "/*", "$$") + `"`
+			case 7:
+				sql += pick(" select ", " a$b ", " = $1 ", " 1.5e3 ", "::text", " <> ", "- ", " / ")
+			case 8:
+				sql += " b'01' x'ff' u&'" + inner("'|''") + "' "
+			}
+		}
+		if got := MaskSQL(sql); strings.Contains(got, secret) {
+			t.Fatalf("%s\nbecomes\n%s", sql, got)
 		}
 	}
 }

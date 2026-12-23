@@ -120,10 +120,10 @@ func TestSecretRules(t *testing.T) {
 <system.web><machineKey validationKey="` + key + key + `" decryptionKey="` + key + `" validation="HMACSHA256" /></system.web>
 </configuration>`, []string{"app-setting-secret=pay_" + smtp, "connection-string-password=" + pw, "machine-key=" + key, "machine-key=" + key + key}},
 		{"app/.env", "DB_PASSWORD=" + pw + "\nAPP_NAME=shop\nREDIS_TOKEN=$REDIS_TOKEN\nexport API_KEY=\"k3y-" + smtp + "\"\nSESSION_SECRET=\nDEBUG_TOKEN=true\n",
-			[]string{"env-secret=" + pw, "env-secret=k3y-" + smtp}},
+			[]string{"env-secret=\"k3y-" + smtp + "\"", "env-secret=" + pw}},
 		{"BOOT-INF/classes/application.properties", "spring.datasource.url=jdbc:sqlserver://db;databaseName=x\nspring.datasource.password=" + pw + "\nspring.mail.password=${MAIL_PASSWORD}\n",
 			[]string{"env-secret=" + pw}},
-		{"etc/app/config.yaml", "db:\n  host: db\n  password: \"" + pw + "\"\n  token: \"{{ .Values.token }}\"\n", []string{"env-secret=" + pw}},
+		{"etc/app/config.yaml", "db:\n  host: db\n  password: \"" + pw + "\"\n  token: \"{{ .Values.token }}\"\n", []string{"env-secret=\"" + pw + "\""}},
 		// What packages bring is theirs.
 		{"app/node_modules/some-lib/test/config.json", `{"password": "` + smtp + `"}`, nil},
 		{"usr/lib/python3/site-packages/x/settings.ini", "password = " + pw, nil},
@@ -220,13 +220,13 @@ func TestShownMatch(t *testing.T) {
 		`ConnectionStrings__Default=Server=10.20.30.40;Database=shop;User Id=shop;Password=**********`,
 		`{"user": "shop", "password": "**********"}`,
 	} {
-		if got := shownMatch(line); got != line {
+		if got := shownMatch("generic", line); got != line {
 			t.Errorf("%q: %q", line, got)
 		}
 	}
 	tok := "ghp_" + strings.Repeat("a1B2", 9)
 	for _, line := range []string{`password=***** token=` + tok, `password=***** other_password=` + "Hq7Lm3" + "Np9Rt2"} {
-		if got := shownMatch(line); got != "" {
+		if got := shownMatch("generic", line); got != "" {
 			t.Errorf("%q: %q", line, got)
 		}
 	}
@@ -270,7 +270,7 @@ k8s:
 db:
   password: "` + pw + `"
 `
-	if got := findAll(t, "BOOT-INF/classes/application.yaml", yaml); strings.Join(got, " ") != "env-secret="+pw {
+	if got := findAll(t, "BOOT-INF/classes/application.yaml", yaml); strings.Join(got, " ") != "env-secret=\""+pw+"\"" {
 		t.Errorf("%q", got)
 	}
 	props := "app.token.url=https://login.example.org/token\napp.secret.dir=/run/secrets\napp.password=" + pw + "\n"
@@ -363,5 +363,75 @@ func TestFrameworkFiles(t *testing.T) {
 	}
 	if got := findAll(t, "app/pubspec.yaml", "dependencies:\n  otp_password_input: ^1.0.0\n  secret_box: ~2.1.3\n"); len(got) != 0 {
 		t.Errorf("pubspec.yaml: %v", got)
+	}
+}
+
+// No part of a secret is left bare on the line a report shows: a value is
+// found whole, whatever it holds and however it is quoted.
+func TestSecretsAreMaskedWhole(t *testing.T) {
+	const rest = "kalan99" // how each value ends
+	for _, c := range []struct{ path, content string }{
+		{"app/.env", "DB_PASSWORD=Kartal#2024" + rest},
+		{"app/.env", `DB_PASSWORD="Kartal 2024 ` + rest + `"`},
+		{"app/.env", `DB_PASSWORD="abcdef\"` + rest + `" # old`},
+		{"app/.env", `DB_PASSWORD='abcdef''` + rest + `'`},
+		{"app/.env", `DB_PASSWORD='it'\''s ` + rest + `'`},
+		{"app/.env", `DB_PASSWORD=abcd'` + rest},
+		{"app/.env", `DB_PASSWORD="abcdef` + rest},
+		{"etc/app.yaml", "db:\n  password: abcd efgh " + rest + "\n  host: db"},
+		{"app/appsettings.json", `{"SmtpPassword": "abcdef\"` + rest + `", "Host": "mail"}`},
+		{"app/appsettings.json", `{"SmtpPassword": "abcdef\\` + rest + `", "Host": "mail"}`},
+		{"app/appsettings.json", `{"Db": "Server=db;Database=a;User Id=sa;Password=Ab1x{` + rest + `};Encrypt=True"}`},
+		{"app/appsettings.json", `{"Db": "Server=db;Database=a;User Id=sa;Password=Ab1x y>` + rest + `;Encrypt=True"}`},
+	} {
+		got := findAll(t, c.path, c.content)
+		if len(got) == 0 {
+			t.Errorf("%s: nothing found in %q", c.path, c.content)
+			continue
+		}
+		// As Trivy does: every find masked, the rest of its line shown.
+		line := c.content
+		for _, g := range got {
+			_, secret, _ := strings.Cut(g, "=")
+			line = strings.ReplaceAll(line, secret, strings.Repeat("*", len(secret)))
+		}
+		if strings.Contains(line, rest) {
+			t.Errorf("%q is shown as %q", c.content, line)
+		}
+	}
+	// What stands for a value kept elsewhere is none, nor a word with a
+	// comment after it.
+	for _, v := range []string{"!vault |", "!secret db_password", "*db-password", "arn:aws:secretsmanager:eu-west-1:1:secret:db", "op://shop/db/password",
+		"`cat /run/secrets/db`", "@Microsoft.KeyVault(SecretUri=https://shop.vault.example.org/secrets/db)", "true # asked for", `"none",`} {
+		if got := findAll(t, "etc/app.yaml", "db:\n  password: "+v+"\n"); len(got) != 0 {
+			t.Errorf("%q: %q", v, got)
+		}
+	}
+}
+
+// What a rule left of a secret after its part of it is not shown, in the
+// reports kept from before either.
+func TestHideRests(t *testing.T) {
+	for _, c := range []struct{ rule, line, want string }{
+		{"kartal-env-secret", "DB_PASSWORD=******#2024x", "DB_PASSWORD=*********…"},
+		{"kartal-env-secret", `DB_PASSWORD="****** 2024 gizli"`, `DB_PASSWORD="*********…`},
+		{"kartal-env-secret", `DB_PASSWORD="******"`, `DB_PASSWORD="******"`},
+		{"kartal-env-secret", "DB_PASSWORD=******", "DB_PASSWORD=******"},
+		{"kartal-json-secret", `{"smtpPassword": "*********"kalan99", "a": 1}`, `{"smtpPassword": "************…`},
+		{"kartal-json-secret", `{"smtpPassword": "*********", "host": "mail"}`, `{"smtpPassword": "*********", "host": "mail"}`},
+		{"kartal-connection-string-password", `"Server=db;Password=****{kalan99};Encrypt=True"`, `"Server=db;Password=*******…;Encrypt=True"`},
+		{"kartal-connection-string-password", `"Server=db;Password=****;Encrypt=True"`, `"Server=db;Password=****;Encrypt=True"`},
+		{"generic", "https://ci:*****@git.example.org/x?token=*****&y=1", "https://ci:*****@git.example.org/x?token=*****&y=1"},
+		{"generic", "a=***** b=*****kalan99", "a=***** b=********…"},
+		{"generic", "nothing masked", "nothing masked"},
+	} {
+		s := []Secret{{Rule: c.rule, Match: c.line}}
+		HideRests(s)
+		if s[0].Match != c.want {
+			t.Errorf("%s: %q is %q, want %q", c.rule, c.line, s[0].Match, c.want)
+		}
+		if HideRests(s); s[0].Match != c.want {
+			t.Errorf("%s: %q is %q the second time", c.rule, c.line, s[0].Match)
+		}
 	}
 }

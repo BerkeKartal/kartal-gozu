@@ -9,14 +9,17 @@ package alert
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	"github.com/BerkeKartal/kartal-gozu/internal/guard"
 	"github.com/BerkeKartal/kartal-gozu/internal/protocol"
 )
 
@@ -134,12 +137,26 @@ func (n Notification) Lines(limit int) []string {
 				out = append(out, fmt.Sprintf("%s … and %d more", prefix, len(list)-limit))
 				break
 			}
-			out = append(out, prefix+" "+a.Summary())
+			out = append(out, prefix+" "+oneLine(a.Summary()))
 		}
 	}
 	add("🔴", n.Firing)
 	add("✅", n.Resolved)
 	return out
+}
+
+// maxLine is how long a line of a notification may be, in characters: what
+// went wrong is told at the start. Teams takes no card over 28 KB and a
+// mail server no line over 998 bytes, and they would refuse all of it.
+const maxLine = 300
+
+// oneLine puts a text on one line, which is not too long.
+func oneLine(s string) string {
+	s = strings.Join(strings.Fields(s), " ")
+	if r := []rune(s); len(r) > maxLine {
+		return string(r[:maxLine]) + "…"
+	}
+	return s
 }
 
 type Notifier interface {
@@ -229,6 +246,8 @@ type Manager struct {
 	// changed says they are not as the file has them.
 	path    string
 	changed bool
+	// saving is held by the one Save that writes the file.
+	saving sync.Mutex
 	// holdUntil is until when the restored alerts nothing found again are
 	// kept (restoreHold).
 	holdUntil time.Time
@@ -236,6 +255,11 @@ type Manager struct {
 	// message never overtakes the message that announced it.
 	start  sync.Once
 	queues []chan Notification
+	// unsent counts what the queues and their senders have yet to deliver;
+	// stopping ends the senders' waits before another try (Drain).
+	unsent   atomic.Int64
+	stopping chan struct{}
+	stop     sync.Once
 }
 
 // Delivery records one notification attempt, for the UI.
@@ -254,7 +278,7 @@ const (
 
 func NewManager(after time.Duration, log *slog.Logger, notifiers ...Notifier) *Manager {
 	return &Manager{After: after, Notifiers: notifiers, Log: log, active: map[string]*Alert{},
-		Retry: []time.Duration{5 * time.Second, 30 * time.Second}}
+		Retry: []time.Duration{5 * time.Second, 30 * time.Second}, stopping: make(chan struct{})}
 }
 
 // Observe compares a cluster's snapshot with the alerts it had so far.
@@ -341,7 +365,54 @@ func (m *Manager) Observe(cluster string, snap *protocol.Snapshot, now time.Time
 			add(a)
 		}
 	}
-	m.update(cluster, found, func(a *Alert) bool { return !ownedElsewhere[a.Kind] }, true, now)
+	unsaid := unsaidBy(snap)
+	m.update(cluster, found, func(a *Alert) bool { return !ownedElsewhere[a.Kind] && !unsaid(a) }, true, now)
+}
+
+// unsaidBy tells which alerts a snapshot says nothing about: those of a
+// list that could not be read this time, or of a disk whose kubelet did not
+// answer. Such an alert stays as it was; taken for resolved, everyone would
+// be told that all is well just when the API server is in trouble too.
+func unsaidBy(snap *protocol.Snapshot) func(a *Alert) bool {
+	noStats := snap.Missed("volume stats")
+	// The kubelet of a node that is not ready is not even asked, and which
+	// volumes are on it is not known. Without the nodes none is asked.
+	allReady := !snap.Missed("nodes")
+	disks := map[string]bool{}
+	for _, n := range snap.Nodes {
+		allReady = allReady && n.Ready
+		if n.Disk == nil && (noStats || !n.Ready) {
+			disks[n.Name], disks[n.Name+" (images)"] = true, true
+		}
+	}
+	claims := map[string]bool{}
+	for _, v := range snap.VolumeClaims {
+		if v.CapacityBytes == 0 && (noStats || !allReady) {
+			claims[v.Namespace+"/"+v.Name] = true
+		}
+	}
+	return func(a *Alert) bool {
+		switch a.Kind {
+		case "NodeNotReady", "NodePressure":
+			return snap.Missed("nodes")
+		case "NodeDiskFilling":
+			return disks[a.Object] || snap.Missed("nodes")
+		case "PodFailing":
+			return snap.MissedIn(a.Namespace, "pods")
+		case "WorkloadDegraded":
+			kind, _, _ := strings.Cut(a.Object, "/")
+			return snap.MissedIn(a.Namespace, strings.ToLower(kind)+"s")
+		case "JobFailed":
+			return snap.MissedIn(a.Namespace, "jobs")
+		case "VolumeClaimUnbound":
+			return snap.MissedIn(a.Namespace, "persistentvolumeclaims")
+		case "VolumeFilling":
+			return claims[a.Namespace+"/"+a.Object] || snap.MissedIn(a.Namespace, "persistentvolumeclaims")
+		case "CertificateExpiring":
+			return snap.Missed("certificates")
+		}
+		return false
+	}
 }
 
 // ownedElsewhere are the kinds of a cluster's alerts that something other
@@ -553,14 +624,15 @@ func (m *Manager) ObserveAgentVersion(cluster, detail string, now time.Time) {
 const SecurityFinding = "SecurityFinding"
 
 // ObserveSecurity replaces a cluster's alerts of security scans with those
-// of its latest scan, which saw all there is.
-func (m *Manager) ObserveSecurity(cluster string, alerts []Alert, now time.Time) {
+// of its latest scan. seen tells the alerts of the objects it looked at; nil
+// says that it saw all there is.
+func (m *Manager) ObserveSecurity(cluster string, alerts []Alert, seen func(*Alert) bool, now time.Time) {
 	found := map[string]Alert{}
 	for _, a := range alerts {
 		a.Cluster, a.Kind = cluster, SecurityFinding
 		found[a.key()] = a
 	}
-	m.update(cluster, found, func(a *Alert) bool { return a.Kind == SecurityFinding }, true, now)
+	m.update(cluster, found, func(a *Alert) bool { return a.Kind == SecurityFinding && (seen == nil || seen(a)) }, true, now)
 }
 
 // AppFinding is the kind of alert for a web app that an app scan found
@@ -593,14 +665,18 @@ const (
 	RestoreFailed = "RestoreFailed"
 )
 
-// ObserveDatabases replaces a cluster's alerts about its databases.
-func (m *Manager) ObserveDatabases(cluster string, alerts []Alert, now time.Time) {
+// ObserveDatabases replaces a cluster's alerts about its databases, but
+// those of the objects that unknown names: how their backups are is not
+// known yet.
+func (m *Manager) ObserveDatabases(cluster string, alerts []Alert, unknown []string, now time.Time) {
 	found := map[string]Alert{}
 	for _, a := range alerts {
 		a.Cluster = cluster
 		found[a.key()] = a
 	}
-	m.update(cluster, found, func(a *Alert) bool { return a.Kind == BackupFailed || a.Kind == BackupLate || a.Kind == RestoreFailed }, true, now)
+	m.update(cluster, found, func(a *Alert) bool {
+		return (a.Kind == BackupFailed || a.Kind == BackupLate || a.Kind == RestoreFailed) && !slices.Contains(unknown, a.Object)
+	}, true, now)
 }
 
 // The kinds of the alerts about databases' replicas: one that is too far
@@ -791,7 +867,8 @@ func (m *Manager) notify(n Notification) {
 			m.queues = append(m.queues, q)
 			go func() {
 				for n := range q {
-					m.deliver(nt, n)
+					_ = guard.Do(m.Log, "sending a notification", func() { m.deliver(nt, n) })
+					m.unsent.Add(-1)
 				}
 			}()
 		}
@@ -800,13 +877,30 @@ func (m *Manager) notify(n Notification) {
 		if !enabled(m.Notifiers[i]) {
 			continue
 		}
+		m.unsent.Add(1)
 		select {
 		case q <- n:
 		default:
+			m.unsent.Add(-1)
 			if m.Log != nil {
 				m.Log.Warn("notification dropped: channel is not keeping up", "channel", m.Notifiers[i].Name())
 			}
 		}
+	}
+}
+
+// Drain waits up to so long for the notifications under way to be sent, for
+// a program about to end: their problems are kept as ones people were told
+// of, and nobody would tell them after the restart. One that failed is tried
+// again at once rather than after its wait.
+func (m *Manager) Drain(most time.Duration) {
+	m.stop.Do(func() { close(m.stopping) })
+	end := time.Now().Add(most)
+	for m.unsent.Load() > 0 && time.Now().Before(end) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if n := m.unsent.Load(); n > 0 && m.Log != nil {
+		m.Log.Warn("notifications could not be sent before the end", "count", n)
 	}
 }
 
@@ -819,13 +913,17 @@ func (m *Manager) deliver(nt Notifier, n Notification) {
 		ctx, cancel := context.WithTimeout(context.Background(), sendTimeout)
 		err = nt.Send(ctx, n)
 		cancel()
-		if err == nil || try >= len(m.Retry) {
+		var notAll *notAllError
+		if err == nil || try >= len(m.Retry) || errors.As(err, &notAll) {
 			break
 		}
 		if m.Log != nil {
 			m.Log.Warn("notification failed; it is sent again", "channel", nt.Name(), "in", m.Retry[try].String(), "err", err)
 		}
-		time.Sleep(m.Retry[try])
+		select {
+		case <-time.After(m.Retry[try]):
+		case <-m.stopping:
+		}
 	}
 	d := Delivery{Time: time.Now().UTC(), Channel: nt.Name(), Title: n.Title()}
 	if err != nil {
@@ -915,6 +1013,19 @@ func (m *Manager) State() State {
 		st.Deliveries = append(st.Deliveries, m.sent[i])
 	}
 	return st
+}
+
+// ClustersWith are the clusters that have alerts of a kind.
+func (m *Manager) ClustersWith(kind string) []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []string
+	for _, a := range m.active {
+		if a.Kind == kind && !slices.Contains(out, a.Cluster) {
+			out = append(out, a.Cluster)
+		}
+	}
+	return out
 }
 
 // ActiveCount is how many problems a cluster has right now, counting only

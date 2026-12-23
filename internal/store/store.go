@@ -21,8 +21,16 @@ type ClusterInfo struct {
 	Snapshot *protocol.Snapshot
 }
 
+// gone is how long after an agent was last there the commands it had taken
+// are given up, once another of the cluster asks for work: its pod was
+// replaced, or it crashed.
+const gone = time.Minute
+
 type cluster struct {
 	snapshot *protocol.Snapshot
+	// agents are when each of the cluster's agents, by what it calls itself
+	// since it started, was last there; one whose poll is held is until its end.
+	agents   map[string]time.Time
 	lastSeen time.Time
 	queue    []protocol.Command
 	// wake is closed (and replaced) whenever a command is queued, releasing
@@ -33,19 +41,22 @@ type cluster struct {
 type waiter struct {
 	cluster string
 	ch      chan protocol.Result
+	agent   string // that took the command, if it says who it is
 }
 
 type Store struct {
 	mu       sync.Mutex
 	clusters map[string]*cluster
 	waiters  map[string]waiter
+	// Now is the clock agents are missed by; a test may set another.
+	Now func() time.Time
 }
 
 // New creates a store that accepts data only for the given cluster names.
 func New(clusters ...string) *Store {
-	s := &Store{clusters: map[string]*cluster{}, waiters: map[string]waiter{}}
+	s := &Store{clusters: map[string]*cluster{}, waiters: map[string]waiter{}, Now: time.Now}
 	for _, name := range clusters {
-		s.clusters[name] = &cluster{wake: make(chan struct{})}
+		s.clusters[name] = &cluster{wake: make(chan struct{}), agents: map[string]time.Time{}}
 	}
 	return s
 }
@@ -124,9 +135,22 @@ func (s *Store) Enqueue(name string, cmd protocol.Command) (<-chan protocol.Resu
 // TakeCommands returns queued commands immediately, or waits up to wait for
 // one to arrive. It returns nil when nothing arrived in time.
 func (s *Store) TakeCommands(ctx context.Context, name string, wait time.Duration) ([]protocol.Command, error) {
+	return s.TakeCommandsAs(ctx, name, "", wait)
+}
+
+// TakeCommandsAs is TakeCommands for an agent that says which one it is,
+// so that what an earlier one of the cluster took and will never answer is
+// given up.
+func (s *Store) TakeCommandsAs(ctx context.Context, name, agent string, wait time.Duration) ([]protocol.Command, error) {
+	s.seen(name, agent, wait)
+	defer s.seen(name, agent, 0)
 	timer := time.NewTimer(wait)
 	defer timer.Stop()
 	for {
+		// One that hung up meanwhile must not take what the next one could.
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		s.mu.Lock()
 		c, ok := s.clusters[name]
 		if !ok {
@@ -136,6 +160,12 @@ func (s *Store) TakeCommands(ctx context.Context, name string, wait time.Duratio
 		if len(c.queue) > 0 {
 			cmds := c.queue
 			c.queue = nil
+			for _, cmd := range cmds {
+				if w, ok := s.waiters[cmd.ID]; ok {
+					w.agent = agent
+					s.waiters[cmd.ID] = w
+				}
+			}
 			s.mu.Unlock()
 			return cmds, nil
 		}
@@ -148,6 +178,34 @@ func (s *Store) TakeCommands(ctx context.Context, name string, wait time.Duratio
 			return nil, nil
 		case <-ctx.Done():
 			return nil, ctx.Err()
+		}
+	}
+}
+
+// seen notes that an agent of a cluster is there, and will be for the time
+// its poll is held; whoever waits for an answer of one that is not any more
+// is told so.
+func (s *Store) seen(name, agent string, held time.Duration) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c, ok := s.clusters[name]
+	if !ok {
+		return
+	}
+	now := s.Now()
+	if agent != "" {
+		c.agents[agent] = now.Add(held)
+	}
+	for other, last := range c.agents {
+		if other == agent || now.Sub(last) < gone {
+			continue
+		}
+		delete(c.agents, other)
+		for id, w := range s.waiters {
+			if w.cluster == name && w.agent == other {
+				delete(s.waiters, id)
+				w.ch <- protocol.Result{CommandID: id, Error: "the agent restarted before it answered; try again"}
+			}
 		}
 	}
 }

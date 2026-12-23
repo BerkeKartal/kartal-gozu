@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/BerkeKartal/kartal-gozu/internal/guard"
 	"github.com/BerkeKartal/kartal-gozu/internal/registry/blobstore"
 	"github.com/BerkeKartal/kartal-gozu/internal/registry/meta"
 )
@@ -123,7 +124,12 @@ func (s *Server) Move(ctx context.Context, project, to string, dryRun bool, by s
 			go func() {
 				defer wg.Done()
 				for d := range work {
-					n, copied, err := s.copyBlob(ctx, from, dest, d, dryRun, blobs[d])
+					var n int64
+					var copied bool
+					var err error
+					if caught := guard.Do(s.cfg.Log, "moving a blob", func() { n, copied, err = s.copyBlob(ctx, from, dest, d, dryRun, blobs[d]) }); caught != nil {
+						err = caught
+					}
 					mu.Lock()
 					switch {
 					case errors.Is(err, blobstore.ErrNotFound):

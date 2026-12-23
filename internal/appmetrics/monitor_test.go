@@ -6,6 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"math"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -359,5 +360,91 @@ func TestSameNameGetsANumber(t *testing.T) {
 	other, err := m.Add(ctx, settings.Watch{Name: "requests", Cluster: "prod", Namespace: "b", Target: "Deployment/web", Port: "9100", Metric: "up"})
 	if err != nil || other.Name != "requests" {
 		t.Errorf("another namespace: %q %v", other.Name, err)
+	}
+}
+
+// An alert read from the file after a restart, of a watch that is gone and
+// a cluster without others, ends: nothing else would ever look at it.
+func TestAlertOfAGoneWatchEnds(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "alerts.json")
+	start := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
+	before := alert.NewManager(0, nil)
+	if err := before.Restore(path, nil, start); err != nil {
+		t.Fatal(err)
+	}
+	before.ObserveMetrics("prod", []alert.Alert{{Severity: "warning", Namespace: "shop", Object: "Queue", Detail: "9 is above 5"}}, start)
+	if err := before.Save(); err != nil {
+		t.Fatal(err)
+	}
+	alerts := alert.NewManager(0, nil)
+	if err := alerts.Restore(path, nil, start); err != nil {
+		t.Fatal(err)
+	}
+	m := New(settings.NewKeeper(context.Background(), settings.Memory{}, nil), alerts, nil)
+	m.Now = func() time.Time { return start.Add(time.Hour) }
+	m.raise()
+	if n := alerts.ActiveCount("prod", nil); n != 0 {
+		t.Errorf("%d alerts are left", n)
+	}
+}
+
+// A pod that answers for the first time after days, as when the first
+// reading timed out, counted all of it since it started, not since the
+// last reading: that would be a burst that never was, and an alert.
+func TestPodThatAnswersLate(t *testing.T) {
+	ctx := context.Background()
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	m := New(settings.NewKeeper(ctx, settings.Memory{}, log), nil, log)
+	now := time.Date(2026, 10, 3, 12, 0, 0, 0, time.UTC)
+	start := now
+	m.Now = func() time.Time { return now }
+	f := &fakeCluster{}
+	m.Attach(func(string) ([]protocol.Pod, bool) {
+		pods := []protocol.Pod{
+			{Namespace: "a", Name: "web-1", Phase: "Running", Owner: "Deployment/web", StartedAt: start.Add(-1000 * time.Second)},
+			{Namespace: "a", Name: "web-2", Phase: "Running", Owner: "Deployment/web", StartedAt: start.Add(-9970 * time.Second)},
+		}
+		if now.Sub(start) >= time.Minute {
+			// A new one, up since the last reading.
+			pods = append(pods, protocol.Pod{Namespace: "a", Name: "web-3", Phase: "Running", Owner: "Deployment/web", StartedAt: now.Add(-3 * time.Second)})
+		}
+		return pods, true
+	}, f.ask)
+	if _, err := m.Add(ctx, settings.Watch{Name: "errors", Cluster: "prod", Namespace: "a", Target: "Deployment/web", Port: "9100",
+		Metric: "http_requests_total", Labels: map[string]string{"code": "500"}, Rate: true, Aggregate: "sum"}); err != nil {
+		t.Fatal(err)
+	}
+	last := func() float64 {
+		t.Helper()
+		m.Round(ctx)
+		s := m.List(func(settings.Watch) bool { return true }, 1)[0]
+		if s.Last == nil {
+			t.Fatalf("no point: %+v", s)
+		}
+		return s.Last.V
+	}
+	f.set(map[string][]protocol.Sample{"web-1": requests(0, 5)})
+	m.Round(ctx)
+	now = now.Add(30 * time.Second)
+	f.set(map[string][]protocol.Sample{"web-1": requests(0, 5), "web-2": requests(0, 20_000)})
+	if v := last(); math.Abs(v-2) > 1e-9 {
+		t.Errorf("a pod that made 20000 errors in 10000 seconds: %v a second", v)
+	}
+	// Then as any other; and what a new pod counts is new.
+	now = now.Add(30 * time.Second)
+	f.set(map[string][]protocol.Sample{"web-1": requests(0, 5), "web-2": requests(0, 20_030), "web-3": requests(0, 60)})
+	if v := last(); math.Abs(v-3) > 1e-9 {
+		t.Errorf("30 errors of an old pod and 60 of a new one in 30 seconds: %v a second", v)
+	}
+	// One that did not answer for a while: a label it has now for the first
+	// time appeared at some moment since it last did.
+	now = now.Add(30 * time.Second)
+	f.set(map[string][]protocol.Sample{"web-1": requests(0, 5), "web-2": requests(0, 20_030)})
+	last()
+	now = now.Add(30 * time.Second)
+	fresh := protocol.Sample{Name: "http_requests_total", Labels: map[string]string{"code": "500", "path": "/new"}, Value: 120}
+	f.set(map[string][]protocol.Sample{"web-1": requests(0, 5), "web-2": requests(0, 20_030), "web-3": append(requests(0, 60), fresh)})
+	if v := last(); math.Abs(v-2) > 1e-9 {
+		t.Errorf("120 errors within the 60 seconds since the pod last answered: %v a second", v)
 	}
 }

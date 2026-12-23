@@ -504,19 +504,7 @@ func firstWord(sql string) string {
 			}
 			sql = rest
 		case strings.HasPrefix(sql, "/*"):
-			// Comments nest in PostgreSQL.
-			depth, i := 1, 2
-			for depth > 0 && i < len(sql) {
-				switch {
-				case strings.HasPrefix(sql[i:], "/*"):
-					depth, i = depth+1, i+2
-				case strings.HasPrefix(sql[i:], "*/"):
-					depth, i = depth-1, i+2
-				default:
-					i++
-				}
-			}
-			sql = sql[i:]
+			sql = sql[pg.CommentLength(sql):]
 		default:
 			i := strings.IndexFunc(sql, func(r rune) bool { return (r < 'a' || r > 'z') && (r < 'A' || r > 'Z') && r != '_' })
 			if i < 0 {

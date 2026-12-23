@@ -324,7 +324,8 @@ func (s *Server) startUpload(w http.ResponseWriter, r *http.Request, g *grant, t
 			writeError(w, errorf(http.StatusBadRequest, "DIGEST_INVALID", "%q is not a sha256 digest", digest))
 			return
 		}
-		if _, err := st.Finish(id, digest); err != nil {
+		size, err := st.Finish(id, digest)
+		if err != nil {
 			st.Cancel(id)
 			s.forget(id)
 			if errors.Is(err, blobstore.ErrDigestMismatch) {
@@ -335,7 +336,6 @@ func (s *Server) startUpload(w http.ResponseWriter, r *http.Request, g *grant, t
 			return
 		}
 		s.forget(id)
-		size, _ := st.Stat(digest)
 		if err := s.cfg.DB.LinkBlob(t.name, digest, size); errors.Is(err, meta.ErrNoProject) {
 			writeError(w, noProject(t.name))
 			return
@@ -556,9 +556,10 @@ func (s *Server) storeManifest(repo, ref, contentType string, body []byte, user 
 		return "", nil, errorf(http.StatusInternalServerError, "UNKNOWN", "copying the manifest into the project's new blob store failed")
 	}
 	// An image pushed into a project that scans them is scanned, unless it
-	// was (pushed again, or by another tag); an index's images were each
-	// pushed before it.
-	if _, scanned := s.cfg.DB.Scan(digest); a.Kind == "image" && project.ScanOnPush && s.cfg.Scanner != nil && !scanned {
+	// was (pushed again, or by another tag) and the scan did not fail; an
+	// index's images were each pushed before it.
+	last, scanned := s.cfg.DB.Scan(digest)
+	if a.Kind == "image" && project.ScanOnPush && s.cfg.Scanner != nil && (!scanned || last.Status == meta.ScanFailed) {
 		if _, err := s.queue(repo, digest, user); err != nil {
 			s.cfg.Log.Warn("registry: queueing a scan", "repo", repo, "digest", digest, "err", err)
 		}
@@ -602,16 +603,16 @@ func (s *Server) tags(w http.ResponseWriter, r *http.Request, g *grant, t target
 		writeError(w, e)
 		return
 	}
-	limit := n
-	if limit > 0 {
-		limit++
-	}
-	tags, ok := s.cfg.DB.Tags(t.name, last, limit)
+	tags, ok := s.cfg.DB.Tags(t.name, last, max(n+1, 0))
 	if !ok {
 		writeError(w, errorf(http.StatusNotFound, "NAME_UNKNOWN", "%s is not there", t.name))
 		return
 	}
-	if n > 0 && len(tags) > n {
+	switch {
+	case n == 0:
+		// None were asked for: an empty list, without a next page.
+		tags = tags[:0]
+	case n > 0 && len(tags) > n:
 		tags = tags[:n]
 		next(w, "/v2/"+t.name+"/tags/list", n, tags[n-1])
 	}

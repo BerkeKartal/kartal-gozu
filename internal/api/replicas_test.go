@@ -232,3 +232,38 @@ func TestInShort(t *testing.T) {
 		}
 	}
 }
+
+// An agent that no longer looks at databases leaves no alert as it was: it
+// is said that they are not watched.
+func TestReplicasWithoutTheAgent(t *testing.T) {
+	e := newDatabaseServer(t, true, allDB...)
+	e.answer(func(c protocol.Command) (any, error) {
+		if c.Database == nil {
+			return protocol.BackupStatus{}, nil
+		}
+		return protocol.DatabaseReplication{SeesAll: true}, nil
+	})
+	e.call("POST", dbsPath, adminTok, strings.Replace(shopDB, `"console":true,`, `"console":true,"replicas":1,`, 1), 201, nil)
+	now := time.Now()
+	turn := func() []string {
+		e.replicaTurn(now)
+		now = now.Add(replicaLookEvery)
+		return slices.DeleteFunc(e.alertsNow(), func(a string) bool { return strings.HasPrefix(a, "Backup") })
+	}
+	turn()
+	missing := []string{"ReplicaMissing warning shop Database/shop: 0 of 1 replicas are connected"}
+	if got := turn(); !slices.Equal(got, missing) {
+		t.Fatalf("alerts: %q", got)
+	}
+	e.st.PutSnapshot("demo", &protocol.Snapshot{}, time.Now())
+	turn()
+	turn()
+	if got, want := turn(), []string{"DatabaseUnwatched warning shop Database/shop: " + errNoDatabases.Error()}; !slices.Contains(got, want[0]) {
+		t.Errorf("with an agent that does not look: %q, want %q", got, want)
+	}
+	e.st.PutSnapshot("demo", &protocol.Snapshot{Capabilities: allDB}, time.Now())
+	turn()
+	if got := turn(); !slices.Equal(got, missing) {
+		t.Errorf("looked at again: %q", got)
+	}
+}

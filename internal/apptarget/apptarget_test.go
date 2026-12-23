@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/BerkeKartal/kartal-gozu/internal/settings"
 )
@@ -87,5 +88,19 @@ func TestViewTellsWhenTokensEnd(t *testing.T) {
 	b, _ := json.Marshal(v)
 	if s := string(b); strings.Contains(s, jwt) || strings.Contains(s, "key-0123456789") || !strings.Contains(s, `"expires":"2026-12-20T09:05:00Z"`) {
 		t.Errorf("view %s", s)
+	}
+}
+
+// A long path in Turkish is not cut inside a letter: an acceptance is saved
+// as JSON, where half a letter comes back as another.
+func TestObjectIsCutBetweenLetters(t *testing.T) {
+	for n := range 3 {
+		o := Object(settings.AppTarget{Name: "shop"}, "/"+strings.Repeat("a", n)+strings.Repeat("ş", 200))
+		if len(o) > 290 || len(o) < 287 || !utf8.ValidString(o) {
+			t.Errorf("%d bytes, whole letters: %v", len(o), utf8.ValidString(o))
+		}
+	}
+	if o := Object(settings.AppTarget{Name: "shop"}, "/orders"); o != "App/shop/orders" {
+		t.Error(o)
 	}
 }

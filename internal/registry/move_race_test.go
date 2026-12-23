@@ -98,7 +98,7 @@ func TestWritesAcrossAMovesEnd(t *testing.T) {
 	// A blob pushed whole: the move ends after its store said where it is.
 	content := []byte("a layer pushed whole as the move ended")
 	cd := blobstore.Digest(content)
-	h.arm("stat", move)
+	h.arm("finish", move)
 	if a := e.do("POST", "/v2/shop/web/blobs/uploads/?digest="+url.QueryEscape(cd), ci, content); a.code != 201 {
 		t.Fatalf("a blob whole: %d %s", a.code, a.body)
 	}

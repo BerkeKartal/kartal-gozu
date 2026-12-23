@@ -20,6 +20,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/BerkeKartal/kartal-gozu/internal/disk"
 	"github.com/BerkeKartal/kartal-gozu/internal/protocol"
 )
 
@@ -112,6 +113,8 @@ type Store struct {
 	mu   sync.Mutex
 	data map[string]map[string]*workload // cluster → namespace/Kind/name
 	path string
+	// saving is held by the one Save that writes the file.
+	saving sync.Mutex
 }
 
 // New returns an empty store, kept in memory only.
@@ -149,17 +152,15 @@ func (s *Store) Save() error {
 	if s.path == "" {
 		return nil
 	}
+	s.saving.Lock()
+	defer s.saving.Unlock()
 	s.mu.Lock()
 	b, err := json.Marshal(s.data)
 	s.mu.Unlock()
 	if err != nil {
 		return err
 	}
-	tmp := s.path + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, filepath.Clean(s.path))
+	return disk.Replace(filepath.Clean(s.path), b, 0o600)
 }
 
 // Key names a workload: namespace/Kind/name.

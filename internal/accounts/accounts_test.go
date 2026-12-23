@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/BerkeKartal/kartal-gozu/internal/auth"
@@ -255,5 +256,41 @@ func TestWithGroups(t *testing.T) {
 	if len(f) != 2 || f[0].Name != "bot" || len(f[0].Groups) != 0 || f[0].Password ||
 		f[1].Name != "zeynep" || len(f[1].Groups) != 1 || !f[1].Password {
 		t.Errorf("fixed: %+v", f)
+	}
+}
+
+// A password changed while the current one is being checked is not the one
+// that was checked: of two changes at once, one counts.
+func TestOwnPasswordChangedMeanwhile(t *testing.T) {
+	ctx := context.Background()
+	m := New(settings.NewKeeper(ctx, settings.Memory{}, nil), nil)
+	if _, err := m.Add(ctx, UserInput{Name: "ali", Grants: []string{"viewer"}, Password: "ilk-parola-11"}, "admin"); err != nil {
+		t.Fatal(err)
+	}
+	next := []string{"ikinci-parola-22", "ucuncu-parola-33"}
+	errs := make([]error, len(next))
+	var wg sync.WaitGroup
+	for i := range next {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			errs[i] = m.ChangeOwn(ctx, "ali", "ilk-parola-11", next[i])
+		}()
+	}
+	wg.Wait()
+	done := 0
+	for i, err := range errs {
+		_, in := m.Login(ctx, "ali", next[i])
+		if (err == nil) != (in == nil) {
+			t.Errorf("change %d said %v, and signing in with it %v", i, err, in)
+		}
+		if err == nil {
+			done++
+		} else if !errors.Is(err, ErrWrongPassword) {
+			t.Errorf("change %d: %v", i, err)
+		}
+	}
+	if done != 1 {
+		t.Errorf("%d of the two changes were made", done)
 	}
 }

@@ -105,7 +105,7 @@ func (c *Client) Do(ctx context.Context, method, rawURL, scope string, header ht
 		if attempt > 0 {
 			select {
 			case <-ctx.Done():
-				return nil, ctx.Err()
+				return nil, gaveUp(ctx, lastErr)
 			case <-time.After(time.Duration(attempt) * time.Second):
 			}
 		}
@@ -116,7 +116,7 @@ func (c *Client) Do(ctx context.Context, method, rawURL, scope string, header ht
 				return nil, f.error
 			}
 			if ctx.Err() != nil {
-				return nil, ctx.Err()
+				return nil, gaveUp(ctx, lastErr)
 			}
 			lastErr = err
 			continue
@@ -129,6 +129,15 @@ func (c *Client) Do(ctx context.Context, method, rawURL, scope string, header ht
 		return resp, nil
 	}
 	return nil, lastErr
+}
+
+// gaveUp is why a request was not tried again, with what went wrong the time
+// before: an address nothing answers at says more than that time ran out.
+func gaveUp(ctx context.Context, before error) error {
+	if before == nil {
+		return ctx.Err()
+	}
+	return fmt.Errorf("%w (before that: %w)", ctx.Err(), before)
 }
 
 func (c *Client) signed(ctx context.Context, method, rawURL, scope string, header http.Header) (*http.Response, error) {
@@ -467,7 +476,7 @@ func (c *Client) getJSON(ctx context.Context, rawURL string, v any) (http.Header
 		if attempt > 0 {
 			select {
 			case <-ctx.Done():
-				return nil, ctx.Err()
+				return nil, gaveUp(ctx, lastErr)
 			case <-time.After(time.Duration(attempt) * time.Second):
 			}
 		}
@@ -483,7 +492,7 @@ func (c *Client) getJSON(ctx context.Context, rawURL string, v any) (http.Header
 		resp, err := c.http.Do(req)
 		if err != nil {
 			if ctx.Err() != nil {
-				return nil, ctx.Err()
+				return nil, gaveUp(ctx, lastErr)
 			}
 			lastErr = err
 			continue

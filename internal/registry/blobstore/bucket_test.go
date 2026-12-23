@@ -358,3 +358,20 @@ func TestBucketWithoutRules(t *testing.T) {
 		t.Errorf("%v, asked %d times", err, asked.Load())
 	}
 }
+
+// A file of a size that is not said cannot be handed on: its reader would
+// be told of -1 bytes.
+func TestBucketFileOfUnknownSize(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("ETag", `"x"`)
+		w.Header().Set("Transfer-Encoding", "chunked")
+	}))
+	defer srv.Close()
+	b, err := NewBucket(S3Config{Endpoint: srv.URL, Bucket: "kartal", AccessKey: "a", SecretKey: "b", PathStyle: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f, err := b.Stat(context.Background(), "f"); err == nil || !strings.Contains(err.Error(), "how large") {
+		t.Errorf("%+v %v", f, err)
+	}
+}

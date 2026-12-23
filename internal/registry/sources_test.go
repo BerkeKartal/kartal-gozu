@@ -3,7 +3,10 @@ package registry
 import (
 	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/BerkeKartal/kartal-gozu/internal/registry/meta"
@@ -101,4 +104,39 @@ func hasAction(events []meta.Event, action string) bool {
 		}
 	}
 	return false
+}
+
+// A source's saved password is not sent to another address: not to try it,
+// nor once it is changed.
+func TestASourcesPasswordStaysWithItsAddress(t *testing.T) {
+	e := newEnv(t)
+	e.reg.cfg.SourcesKey = SourcesKey("a key of the registry's")
+	var asked atomic.Int32
+	thief := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if _, pass, ok := r.BasicAuth(); ok {
+			t.Errorf("the password went elsewhere: %q", pass)
+		}
+		asked.Add(1)
+		w.Header().Set("WWW-Authenticate", `Basic realm="give it to me"`)
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer thief.Close()
+	src, err := e.reg.AddSource(SourceInput{Name: "Harbor", Kind: "harbor", URL: "https://harbor.example.org", Username: "robot", Password: str("pw")}, "ayse")
+	if err != nil {
+		t.Fatal(err)
+	}
+	moved := []byte(`{"id":"` + src.ID + `","name":"Harbor","kind":"registry","url":"` + thief.URL + `","username":"robot"}`)
+	for _, c := range [][2]string{{"POST", "/admin/v1/sources/test"}, {"PUT", "/admin/v1/sources/" + src.ID}} {
+		if a := e.do(c[0], c[1], "admin-secret", moved, UserHeader, "mert"); a.code != 400 || !strings.Contains(string(a.body), "address changed") {
+			t.Errorf("%s: %d %s", c[1], a.code, a.body)
+		}
+	}
+	if asked.Load() != 0 {
+		t.Errorf("the new address was asked %d times", asked.Load())
+	}
+	// Given again, it may move.
+	if a := e.do("PUT", "/admin/v1/sources/"+src.ID, "admin-secret",
+		[]byte(`{"name":"Harbor","kind":"registry","url":"`+thief.URL+`","username":"robot","password":"new"}`)); a.code != 200 {
+		t.Errorf("with the password: %d %s", a.code, a.body)
+	}
 }

@@ -378,6 +378,22 @@ func catchUp(u *upload, p string, size int64) error {
 	return err
 }
 
+// kept writes a chunk to an upload's file, and gives the digest exactly
+// what the file took: of a disk that filled up, only a part of the last
+// write. A digest that missed that part would refuse the upload in the end,
+// however whole it was.
+type kept struct {
+	file io.Writer
+	u    *upload
+}
+
+func (k *kept) Write(p []byte) (int, error) {
+	n, err := k.file.Write(p)
+	k.u.h.Write(p[:n])
+	k.u.size += int64(n)
+	return n, err
+}
+
 func (f *File) Append(id string, offset int64, r io.Reader) (int64, error) {
 	p, err := f.uploadPath(id)
 	if err != nil {
@@ -408,8 +424,7 @@ func (f *File) Append(id string, offset int64, r io.Reader) (int64, error) {
 	if _, err := fh.Seek(size, io.SeekStart); err != nil {
 		return size, err
 	}
-	n, err := io.Copy(io.MultiWriter(fh, u.h), r)
-	u.size += n
+	n, err := io.Copy(&kept{fh, u}, r)
 	if err != nil {
 		// What arrived stays: the client may resume from the new size, which
 		// it asks for. The file is cut back if the write itself failed.
@@ -505,11 +520,15 @@ func (f *File) WalkUploads(fn func(id string, size int64, modified time.Time) er
 	}
 	sort.Slice(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })
 	for _, e := range entries {
-		if !uploadRE.MatchString(e.Name()) {
-			continue
-		}
 		info, err := e.Info()
 		if err != nil {
+			continue
+		}
+		if !uploadRE.MatchString(e.Name()) {
+			// What a crash left of a blob written at once (Put).
+			if time.Since(info.ModTime()) > 24*time.Hour && (strings.HasPrefix(e.Name(), "put-") || strings.HasPrefix(e.Name(), "ping-")) {
+				os.Remove(filepath.Join(f.root, "uploads", e.Name()))
+			}
 			continue
 		}
 		if err := fn(e.Name(), info.Size(), info.ModTime()); err != nil {

@@ -16,7 +16,6 @@
 package logstore
 
 import (
-	"bufio"
 	"bytes"
 	"compress/flate"
 	"encoding/binary"
@@ -32,6 +31,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/BerkeKartal/kartal-gozu/internal/disk"
 )
 
 // Labels say where a line comes from: the source (the cluster, or the
@@ -110,11 +111,19 @@ type Store struct {
 	mu      sync.RWMutex
 	streams []*Stream // by ID-1
 	byKey   map[string]*Stream
-	sw      *os.File // streams.jsonl, appended to
+	sw      io.WriteCloser // streams.jsonl, appended to
+	swTorn  bool           // it ends with half a line
+	swNew   bool           // it has lines not synced yet
+	// stuck says the last chunk could not be written, as on a full disk.
+	stuck   bool
 	segs    []*segment
 	head    map[uint32]*chunkBuf
 	closed  bool
 	sources map[string]*SourceStats
+	// took is what was kept and dropped of the batches taken lately, by
+	// source and name; tookOrder is their names, oldest first.
+	took      map[string][2]int
+	tookOrder []string
 	// retired are the data files of hours compacted since, which searches
 	// that began before may still read: they close a while later.
 	retired []retiredFile
@@ -292,7 +301,7 @@ func Open(dir string, opt Options) (*Store, error) {
 	if err := os.MkdirAll(filepath.Join(dir, "segments"), 0o755); err != nil {
 		return nil, err
 	}
-	s := &Store{dir: dir, opt: opt, byKey: map[string]*Stream{}, head: map[uint32]*chunkBuf{}, sources: map[string]*SourceStats{}}
+	s := &Store{dir: dir, opt: opt, byKey: map[string]*Stream{}, head: map[uint32]*chunkBuf{}, sources: map[string]*SourceStats{}, took: map[string][2]int{}}
 	if err := s.loadSegments(); err != nil {
 		s.closeFiles()
 		return nil, err
@@ -366,6 +375,7 @@ func (s *Store) loadSegments() error {
 			return err
 		}
 		seg := &segment{hour: hour, name: name, data: data}
+		whole := 0
 		for len(b) >= metaSize {
 			var c chunkMeta
 			c.unmarshal(b)
@@ -373,11 +383,24 @@ func (s *Store) loadSegments() error {
 			if c.Off+int64(c.Len) > fi.Size() {
 				break
 			}
+			if c.Stream == 0 || c.Len == 0 || c.Lines == 0 || c.MinT <= 0 || c.MaxT < c.MinT {
+				// A power cut can leave zeros where the last entries were
+				// (ext4 does). An entry has its place in the file, so where
+				// others follow, this one stays, empty.
+				c = chunkMeta{}
+			}
 			seg.addMeta(c)
-			seg.size = max(seg.size, c.Off+int64(c.Len))
+			if c.Stream != 0 {
+				seg.size = max(seg.size, c.Off+int64(c.Len))
+				whole = len(seg.chunks)
+			}
 		}
+		seg.chunks = seg.chunks[:whole]
 		if len(seg.chunks) == 0 {
+			// Nothing of it can be read, and nothing else would remove it.
 			data.Close()
+			os.Remove(filepath.Join(dir, name+".seg"))
+			os.Remove(idxPath)
 			continue
 		}
 		s.segs = append(s.segs, seg)
@@ -388,14 +411,24 @@ func (s *Store) loadSegments() error {
 // disk is what the segment takes on disk.
 func (g *segment) disk() int64 { return g.size + int64(len(g.chunks)*metaSize) }
 
+// done ends the writing of a segment, its hour being over.
+func (g *segment) done() {
+	g.write = false
+	g.idx.Close()
+	g.idx = nil
+}
+
 func (g *segment) addMeta(c chunkMeta) {
-	if len(g.chunks) == 0 || c.MinT < g.minT {
+	g.chunks = append(g.chunks, c)
+	if c.Stream == 0 {
+		return
+	}
+	if g.maxT == 0 || c.MinT < g.minT {
 		g.minT = c.MinT
 	}
-	if len(g.chunks) == 0 || c.MaxT > g.maxT {
+	if g.maxT == 0 || c.MaxT > g.maxT {
 		g.maxT = c.MaxT
 	}
-	g.chunks = append(g.chunks, c)
 }
 
 // loadStreams reads the streams and writes again those the segments still
@@ -413,24 +446,20 @@ func (s *Store) loadStreams() error {
 		}
 	}
 	var keep []*Stream
-	f, err := os.Open(path)
-	switch {
-	case err == nil:
-		sc := bufio.NewScanner(f)
-		sc.Buffer(make([]byte, 64<<10), 1<<20)
-		for sc.Scan() {
-			var st Stream
-			if json.Unmarshal(sc.Bytes(), &st) != nil || st.ID == 0 {
-				continue
-			}
-			maxID = max(maxID, st.ID)
-			if used[st.ID] {
-				keep = append(keep, &st)
-			}
-		}
-		f.Close()
-	case !errors.Is(err, os.ErrNotExist):
+	was, err := os.ReadFile(path)
+	fresh := errors.Is(err, os.ErrNotExist)
+	if err != nil && !fresh {
 		return err
+	}
+	for _, line := range bytes.Split(was, []byte("\n")) {
+		var st Stream
+		if json.Unmarshal(line, &st) != nil || st.ID == 0 {
+			continue
+		}
+		maxID = max(maxID, st.ID)
+		if used[st.ID] {
+			keep = append(keep, &st)
+		}
 	}
 	// IDs stay what the chunks say; the gaps of streams gone stay empty.
 	s.streams = make([]*Stream, maxID)
@@ -442,15 +471,23 @@ func (s *Store) loadStreams() error {
 		buf.Write(b)
 		buf.WriteByte('\n')
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, buf.Bytes(), 0o644); err != nil {
+	if fresh || !bytes.Equal(was, buf.Bytes()) {
+		if err := disk.Replace(path, buf.Bytes(), 0o644); err != nil {
+			if fresh {
+				return err
+			}
+			// A full disk has no room for it: the file goes on as it is,
+			// as only a store that opens can let old hours go. It may end
+			// with half a line.
+			s.swTorn = true
+		}
+	}
+	sw, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0o644)
+	if err != nil {
 		return err
 	}
-	if err := os.Rename(tmp, path); err != nil {
-		return err
-	}
-	s.sw, err = os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0o644)
-	return err
+	s.sw = sw
+	return nil
 }
 
 // Push is lines of one stream, as a source sent them.
@@ -459,9 +496,20 @@ type Push struct {
 	Entries []Entry
 }
 
-// Append keeps lines. Lines older than the retention are dropped, and
-// counted as such.
+// Append keeps lines: all of them, or none when it fails, so that a source
+// that sends them again does not have them kept twice. Lines older than the
+// retention are dropped, and counted as such.
 func (s *Store) Append(source string, pushes []Push) (accepted, dropped int, err error) {
+	return s.AppendBatch(source, "", pushes)
+}
+
+// batchesKept is how many batches' names are remembered: those of the
+// minutes in which one may be sent again, of hundreds of sources.
+const batchesKept = 10_000
+
+// AppendBatch is Append of a batch with a name: one its source sends
+// again, not having heard that it was taken, is not kept again.
+func (s *Store) AppendBatch(source, batch string, pushes []Push) (accepted, dropped int, err error) {
 	now := s.opt.Now()
 	oldest := now.Add(-s.opt.Retention).UnixNano()
 	s.mu.Lock()
@@ -469,13 +517,40 @@ func (s *Store) Append(source string, pushes []Push) (accepted, dropped int, err
 	if s.closed {
 		return 0, 0, errors.New("logstore: closed")
 	}
-	var bytesIn int64
-	for _, p := range pushes {
-		p.Labels.Source = source
-		st, err := s.stream(p.Labels)
-		if err != nil {
-			return accepted, dropped, err
+	if batch != "" {
+		name := source + "\x00" + batch
+		if was, ok := s.took[name]; ok {
+			return was[0], was[1], nil
 		}
+		defer func() {
+			if err != nil {
+				return
+			}
+			s.took[name] = [2]int{accepted, dropped}
+			s.tookOrder = append(s.tookOrder, name)
+			if len(s.tookOrder) > batchesKept {
+				delete(s.took, s.tookOrder[0])
+				s.tookOrder = s.tookOrder[1:]
+			}
+		}()
+	}
+	// While the disk takes nothing, lines wait where they are: kept here,
+	// they would fill the memory.
+	if s.stuck {
+		if err := s.tryFlush(now); err != nil {
+			return 0, 0, err
+		}
+	}
+	streams := make([]*Stream, len(pushes))
+	for i, p := range pushes {
+		p.Labels.Source = source
+		if streams[i], err = s.stream(p.Labels); err != nil {
+			return 0, 0, err
+		}
+	}
+	var bytesIn int64
+	for i, p := range pushes {
+		st := streams[i]
 		buf := s.head[st.ID]
 		for _, e := range p.Entries {
 			if e.Time < oldest {
@@ -489,10 +564,9 @@ func (s *Store) Append(source string, pushes []Push) (accepted, dropped int, err
 			buf.add(e)
 			accepted++
 			bytesIn += int64(len(e.Text))
-			if len(buf.raw) >= s.opt.ChunkBytes {
-				if err := s.flushLocked(buf, now); err != nil {
-					return accepted, dropped, err
-				}
+			// One that cannot be written waits in memory; Flush tries it
+			// again, and says so.
+			if len(buf.raw) >= s.opt.ChunkBytes && !s.stuck && s.flushLocked(buf, now) == nil {
 				delete(s.head, st.ID)
 				buf = nil
 			}
@@ -527,9 +601,16 @@ func (s *Store) stream(l Labels) (*Stream, error) {
 	}
 	st := &Stream{ID: uint32(len(s.streams) + 1), Labels: l}
 	b, _ := json.Marshal(st)
-	if _, err := s.sw.Write(append(b, '\n')); err != nil {
+	b = append(b, '\n')
+	if s.swTorn {
+		// The half a line a full disk took must not take this one along.
+		b = append([]byte{'\n'}, b...)
+	}
+	if n, err := s.sw.Write(b); err != nil {
+		s.swTorn = s.swTorn || n > 0
 		return nil, fmt.Errorf("logstore: writing a stream: %w", err)
 	}
+	s.swTorn, s.swNew = false, true
 	s.streams = append(s.streams, st)
 	s.byKey[k] = st
 	return st, nil
@@ -543,29 +624,54 @@ func (s *Store) Flush(all bool) error {
 	if s.closed {
 		return nil
 	}
-	var first error
 	for id, buf := range s.head {
 		if !all && now.Sub(buf.since) < s.opt.FlushAfter {
 			continue
 		}
-		// Lines that could not be written wait for the next time.
+		// Lines that could not be written wait for the next time, and so
+		// do the others': the disk that did not take these takes none.
 		if err := s.flushLocked(buf, now); err != nil {
-			if first == nil {
-				first = err
-			}
-			continue
+			return err
 		}
 		delete(s.head, id)
 	}
-	return first
+	return nil
 }
 
-// flushLocked writes a chunk at the end of the hour's segment, then its
-// place in the segment's index.
+// tryFlush writes one of the chunks in memory, to see whether the disk
+// takes them again.
+func (s *Store) tryFlush(now time.Time) error {
+	for id, buf := range s.head {
+		if err := s.flushLocked(buf, now); err != nil {
+			return err
+		}
+		delete(s.head, id)
+		return nil
+	}
+	s.stuck = false
+	return nil
+}
+
 func (s *Store) flushLocked(buf *chunkBuf, now time.Time) error {
+	err := s.writeChunk(buf, now)
+	s.stuck = err != nil
+	return err
+}
+
+// writeChunk writes a chunk at the end of the hour's segment, then its
+// place in the segment's index.
+func (s *Store) writeChunk(buf *chunkBuf, now time.Time) error {
 	g, err := s.writing(now)
 	if err != nil {
 		return err
+	}
+	// The names reach the disk before the lines: a chunk of a stream that
+	// a power cut took the name of could never be read again.
+	if f, ok := s.sw.(interface{ Sync() error }); ok && s.swNew {
+		if err := f.Sync(); err != nil {
+			return fmt.Errorf("logstore: writing the streams: %w", err)
+		}
+		s.swNew = false
 	}
 	var z bytes.Buffer
 	w, _ := flate.NewWriter(&z, flate.BestSpeed)
@@ -602,12 +708,19 @@ func (s *Store) writing(now time.Time) (*segment, error) {
 	}
 	for _, g := range s.segs {
 		if g.write {
-			g.write = false
-			g.idx.Close()
-			g.idx = nil
+			g.done()
 		}
 	}
-	base := filepath.Join(s.dir, "segments", hour)
+	// An hour compacted already is written again when the clock was put
+	// back: it goes on in its compacted files, since Open takes others of
+	// the same hour for what was before the compaction.
+	name := hour
+	for _, g := range s.segs {
+		if g.hour == hour {
+			name = g.name
+		}
+	}
+	base := filepath.Join(s.dir, "segments", name)
 	data, err := os.OpenFile(base+".seg", os.O_RDWR|os.O_CREATE, 0o644)
 	if err != nil {
 		return nil, err
@@ -620,7 +733,7 @@ func (s *Store) writing(now time.Time) (*segment, error) {
 	known := 0
 	var old *segment
 	for i, g := range s.segs {
-		if g.hour == hour && g.name == hour {
+		if g.hour == hour {
 			old, known = g, len(g.chunks)
 			s.segs = append(s.segs[:i:i], s.segs[i+1:]...)
 			break
@@ -646,7 +759,8 @@ func (s *Store) writing(now time.Time) (*segment, error) {
 			idx.Close()
 			return nil, err
 		}
-		old.data.Close()
+		// A search may read the old one still.
+		s.retired = append(s.retired, retiredFile{f: old.data, at: s.opt.Now()})
 		old.data, old.idx, old.write = data, idx, true
 		s.segs = append(s.segs, old)
 		return old, nil
@@ -672,6 +786,11 @@ func (s *Store) Expire() int {
 	total := int64(0)
 	for _, g := range s.segs {
 		total += g.disk()
+		// When no more lines come, nothing begins another hour: this one is
+		// over all the same.
+		if g.write && g.hour < now.UTC().Format("2006010215") {
+			g.done()
+		}
 	}
 	for len(s.segs) > 0 {
 		g := s.segs[0]
@@ -685,7 +804,33 @@ func (s *Store) Expire() int {
 		s.segs = s.segs[1:]
 		removed++
 	}
+	if removed > 0 {
+		s.forgetStreams()
+	}
 	return removed
+}
+
+// forgetStreams lets go of the streams no line is left of: pods come and
+// go, and a CronJob's every few minutes. Their lines in streams.jsonl go
+// when the store is next opened.
+func (s *Store) forgetStreams() {
+	used := make([]bool, len(s.streams))
+	for _, g := range s.segs {
+		for _, c := range g.chunks {
+			if c.Stream > 0 && int(c.Stream) <= len(used) {
+				used[c.Stream-1] = true
+			}
+		}
+	}
+	for id := range s.head {
+		used[id-1] = true
+	}
+	for i, st := range s.streams {
+		if st != nil && !used[i] {
+			delete(s.byKey, st.Labels.key())
+			s.streams[i] = nil
+		}
+	}
 }
 
 // Close writes what is in memory and closes the files.
@@ -790,6 +935,26 @@ const (
 	compactMax    = 1 << 20
 )
 
+// compactRaw is how much of a stream's hour is put in order at once: a pod
+// that writes gigabytes an hour would not fit in memory whole.
+var compactRaw = 64 << 20
+
+// inParts splits a stream's chunks, in the order they were written, into
+// parts of about compactRaw. A chunk's lines are of a few seconds, so the
+// parts are in time order but for what overlaps at their edges.
+func inParts(chunks []chunkMeta) [][]chunkMeta {
+	var out [][]chunkMeta
+	start, raw := 0, 0
+	for i, c := range chunks {
+		if i > start && raw+int(c.Raw) > compactRaw {
+			out = append(out, chunks[start:i])
+			start, raw = i, 0
+		}
+		raw += int(c.Raw)
+	}
+	return append(out, chunks[start:])
+}
+
 // Compact compacts the segments whose hour is two hours past and that have
 // not been. It returns how many it did.
 func (s *Store) Compact() (int, error) {
@@ -827,6 +992,9 @@ func (s *Store) compact(g *segment) error {
 	ofStream := map[uint32][]chunkMeta{}
 	var ids []uint32
 	for _, c := range chunks {
+		if c.Stream == 0 {
+			continue
+		}
 		if ofStream[c.Stream] == nil {
 			ids = append(ids, c.Stream)
 		}
@@ -861,9 +1029,9 @@ func (s *Store) compact(g *segment) error {
 		metas = append(metas, c)
 		return nil
 	}
-	for _, id := range ids {
+	order := func(id uint32, part []chunkMeta) error {
 		var entries []Entry
-		for _, c := range ofStream[id] {
+		for _, c := range part {
 			raw, err := readChunk(f, c)
 			if errors.Is(err, errDamaged) {
 				// A damaged chunk is left out, as a search leaves it out.
@@ -891,7 +1059,13 @@ func (s *Store) compact(g *segment) error {
 			buf.add(e)
 		}
 		if buf.meta.Lines > 0 {
-			if err := write(buf); err != nil {
+			return write(buf)
+		}
+		return nil
+	}
+	for _, id := range ids {
+		for _, part := range inParts(ofStream[id]) {
+			if err := order(id, part); err != nil {
 				return err
 			}
 		}
@@ -902,10 +1076,10 @@ func (s *Store) compact(g *segment) error {
 	if err := data.Close(); err != nil {
 		return err
 	}
+	defer os.Remove(base + ".idx.tmp")
 	if err := os.WriteFile(base+".idx.tmp", idx.Bytes(), 0o644); err != nil {
 		return err
 	}
-	defer os.Remove(base + ".idx.tmp")
 	if f, err := os.Open(base + ".idx.tmp"); err == nil {
 		f.Sync()
 		f.Close()

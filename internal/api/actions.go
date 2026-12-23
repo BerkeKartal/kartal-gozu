@@ -6,10 +6,12 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/BerkeKartal/kartal-gozu/internal/alert"
 	"github.com/BerkeKartal/kartal-gozu/internal/auth"
@@ -77,17 +79,43 @@ type AuditEntry struct {
 type auditLog struct {
 	mu      sync.Mutex
 	entries []AuditEntry
+	refused int
 }
 
 func newAuditLog() *auditLog { return &auditLog{} }
+
+// keepRefused is how many of the entries may be sign-ins that failed: who
+// guesses passwords needs no account, and could otherwise push everything
+// people did out of the list.
+const keepRefused = keepAudit / 4
+
+func (e AuditEntry) refused() bool { return e.Action == "sign-in" && !e.OK }
 
 func (a *auditLog) add(e AuditEntry) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.entries = append(a.entries, e)
-	if len(a.entries) > keepAudit {
-		a.entries = a.entries[len(a.entries)-keepAudit:]
+	if e.refused() {
+		if a.refused++; a.refused > keepRefused {
+			i := slices.IndexFunc(a.entries, AuditEntry.refused)
+			a.entries = slices.Delete(a.entries, i, i+1)
+			a.refused--
+		}
 	}
+	for len(a.entries) > keepAudit {
+		if a.entries[0].refused() {
+			a.refused--
+		}
+		a.entries = a.entries[1:]
+	}
+}
+
+// cut shortens s to at most n characters.
+func cut(s string, n int) string {
+	if utf8.RuneCountInString(s) <= n {
+		return s
+	}
+	return string([]rune(s)[:n]) + "…"
 }
 
 func (a *auditLog) newestFirst() []AuditEntry {
@@ -359,9 +387,7 @@ func describeExec(container string, argv []string) string {
 			text = strings.Join(lines[1:len(lines)-3], "; ")
 		}
 	}
-	if len(text) > 500 {
-		text = text[:500] + "…"
-	}
+	text = cut(text, 500)
 	if container != "" {
 		return "[" + container + "] " + text
 	}

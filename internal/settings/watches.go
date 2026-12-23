@@ -82,7 +82,7 @@ func (w *Watch) Normalize() error {
 
 // Validate tells what is wrong with a watch, if anything.
 func (w Watch) Validate() error {
-	if w.Name == "" || len(w.Name) > 100 || strings.IndexFunc(w.Name, unicode.IsControl) >= 0 {
+	if w.Name == "" || longer(w.Name, 100) || strings.IndexFunc(w.Name, unicode.IsControl) >= 0 {
 		return errors.New("the name must be 1 to 100 characters on one line")
 	}
 	if w.Cluster == "" || len(w.Cluster) > 100 || strings.ContainsAny(w.Cluster, "/%") || strings.IndexFunc(w.Cluster, unicode.IsControl) >= 0 {
@@ -108,7 +108,7 @@ func (w Watch) Validate() error {
 		if !promtext.ValidLabel(k) {
 			return fmt.Errorf("%q is not a label name", k)
 		}
-		if len(v) > 200 {
+		if longer(v, 200) {
 			return fmt.Errorf("the value of label %s is longer than 200 characters", k)
 		}
 	}

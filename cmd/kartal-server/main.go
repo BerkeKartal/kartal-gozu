@@ -32,6 +32,7 @@ import (
 	"github.com/BerkeKartal/kartal-gozu/internal/dashboard"
 	"github.com/BerkeKartal/kartal-gozu/internal/datasource"
 	"github.com/BerkeKartal/kartal-gozu/internal/dbtarget"
+	"github.com/BerkeKartal/kartal-gozu/internal/guard"
 	"github.com/BerkeKartal/kartal-gozu/internal/kube"
 	"github.com/BerkeKartal/kartal-gozu/internal/ldap"
 	"github.com/BerkeKartal/kartal-gozu/internal/logging"
@@ -313,12 +314,18 @@ func run(log *slog.Logger) error {
 	logRules.Start(ctx)
 	if collector != nil {
 		// Samples still in memory are written every minute, and on the way out.
-		go collector.DB().Run(ctx, time.Minute)
+		go collector.DB().Run(ctx, time.Minute, func(err error) {
+			log.Warn("the metric store could not be written; a crash now would lose the samples since", "err", err)
+		})
 		defer collector.DB().Close()
 		// Days that earlier versions wrote in chunks of a minute are
 		// written again in full ones.
 		go func() {
-			days, err := collector.DB().Compact()
+			var days []string
+			var err error
+			if caught := guard.Do(log, "compacting the metric store", func() { days, err = collector.DB().Compact() }); caught != nil {
+				err = caught
+			}
 			if len(days) > 0 {
 				log.Info("metric store compacted", "days", days)
 			}
@@ -339,9 +346,11 @@ func run(log *slog.Logger) error {
 			case <-ctx.Done():
 				return
 			case <-t.C:
-				if err := alerts.Save(); err != nil {
-					log.Warn("saving the alerts", "err", err)
-				}
+				_ = guard.Do(log, "saving the alerts", func() {
+					if err := alerts.Save(); err != nil {
+						log.Warn("saving the alerts", "err", err)
+					}
+				})
 			}
 		}
 	}()
@@ -349,6 +358,7 @@ func run(log *slog.Logger) error {
 		if err := alerts.Save(); err != nil {
 			log.Warn("saving the alerts", "err", err)
 		}
+		alerts.Drain(5 * time.Second)
 	}()
 	// The workloads' usage is written every ten minutes, and on the way out.
 	go func() {
@@ -359,9 +369,11 @@ func run(log *slog.Logger) error {
 			case <-ctx.Done():
 				return
 			case <-t.C:
-				if err := usage.Save(); err != nil {
-					log.Warn("saving the workloads' usage", "err", err)
-				}
+				_ = guard.Do(log, "saving the workloads' usage", func() {
+					if err := usage.Save(); err != nil {
+						log.Warn("saving the workloads' usage", "err", err)
+					}
+				})
 			}
 		}
 	}()
@@ -376,8 +388,9 @@ func run(log *slog.Logger) error {
 		Handler:           handler,
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       time.Minute,
-		// Long-polls and command round trips must fit inside the write timeout.
-		WriteTimeout: pollWait + cmdTimeout + 15*time.Second,
+		// Long-polls, command round trips and what the registry asks of others
+		// must fit inside the write timeout.
+		WriteTimeout: max(pollWait+cmdTimeout, api.MaxRegistryWait) + 15*time.Second,
 		IdleTimeout:  2 * time.Minute,
 		// Cancelling request contexts on shutdown releases held long-polls at once.
 		BaseContext: func(net.Listener) context.Context { return ctx },

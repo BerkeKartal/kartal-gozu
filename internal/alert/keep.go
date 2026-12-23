@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+
+	"github.com/BerkeKartal/kartal-gozu/internal/disk"
 )
 
 // restoreHold is how long after a restart an alert read from the file is
@@ -62,6 +64,8 @@ func (m *Manager) Restore(path string, known func(cluster string) bool, now time
 // Save writes the alerts to their file, whole or not at all, when they
 // changed since it was last written. Without a file it does nothing.
 func (m *Manager) Save() error {
+	m.saving.Lock()
+	defer m.saving.Unlock()
 	m.mu.Lock()
 	if m.path == "" || !m.changed {
 		m.mu.Unlock()
@@ -77,10 +81,7 @@ func (m *Manager) Save() error {
 	m.changed = false
 	m.mu.Unlock()
 	if err == nil {
-		tmp := path + ".tmp"
-		if err = os.WriteFile(tmp, b, 0o600); err == nil {
-			err = os.Rename(tmp, filepath.Clean(path))
-		}
+		err = disk.Replace(filepath.Clean(path), b, 0o600)
 	}
 	if err != nil {
 		// Not written: the next Save tries again.

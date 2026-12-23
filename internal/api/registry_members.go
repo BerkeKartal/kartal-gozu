@@ -214,12 +214,13 @@ func (s *Server) registryMembers(w http.ResponseWriter, r *http.Request) {
 // takes it away with none, then ends the sessions it changes and notes it.
 func (s *Server) setMember(w http.ResponseWriter, r *http.Request, kind, name string, role auth.Role) {
 	u := userOf(r)
-	project, ok := s.memberProject(w, r)
-	if !ok {
+	// First: whether there is a project of a name is not for everyone.
+	if !mayManageMembers(u, r.PathValue("name")) {
+		writeError(w, http.StatusForbidden, "only the project's admins, and the admins of everything, change its members")
 		return
 	}
-	if !mayManageMembers(u, project) {
-		writeError(w, http.StatusForbidden, "only the project's admins, and the admins of everything, change its members")
+	project, ok := s.memberProject(w, r)
+	if !ok {
 		return
 	}
 	m := s.accounts(w)
@@ -233,17 +234,18 @@ func (s *Server) setMember(w http.ResponseWriter, r *http.Request, kind, name st
 	switch kind {
 	case "user":
 		var e accounts.Entry
+		before, _ := m.Find(name)
 		e, err = m.SetUserProjectRole(ctx, name, project, role, u.Name)
 		object = "user/" + name
 		if err == nil {
-			s.signOut(e.Name)
+			s.signOutChanged(before, e)
 		}
 	case "group":
 		var before, after accounts.GroupEntry
 		before, after, err = m.SetGroupProjectRole(ctx, name, project, role, u.Name)
 		object = "group/" + name
 		if err == nil {
-			s.signOutGroups(before, after)
+			s.signOutGroupChanged(before, after)
 		}
 	default:
 		writeError(w, http.StatusBadRequest, "a member here is a user or a group of the UI")

@@ -164,8 +164,15 @@ func (e *Engine) RangeExpr(ctx context.Context, expr Expr, start, end, step int6
 		res.Warnings = append(res.Warnings, w)
 	}
 	sort.Strings(res.Warnings)
+	if n := len(res.Warnings) - maxWarnings; n > 0 {
+		res.Warnings = append(res.Warnings[:maxWarnings], fmt.Sprintf("and %d more warnings", n))
+	}
 	return res, nil
 }
+
+// maxWarnings bounds the warnings of an answer: there may be one for each
+// of thousands of series.
+const maxWarnings = 20
 
 func anyOK(ok []bool) bool {
 	for _, b := range ok {
@@ -581,7 +588,9 @@ func (ev *evaluator) call(c *Call) (any, error) {
 			if len(params) > 0 {
 				to = params[0][i]
 			}
-			return math.Floor(x/to+0.5) * to, true
+			// By the inverse, as in Prometheus: 3 times 0.1 is not 0.3.
+			inverse := 1 / to
+			return math.Floor(x*inverse+0.5) / inverse, true
 		}
 	case "clamp":
 		f = func(x float64, i int) (float64, bool) {
@@ -800,7 +809,7 @@ func (ev *evaluator) dateFunction(c *Call) (vector, error) {
 			if !s.ok[i] {
 				continue
 			}
-			t := time.Unix(int64(s.v[i]), 0).UTC()
+			t := time.Unix(int64(math.Floor(s.v[i])), 0).UTC()
 			switch c.Func.name {
 			case "minute":
 				s.v[i] = float64(t.Minute())
@@ -892,14 +901,14 @@ func (ev *evaluator) aggregate(a *Aggregate) (vector, error) {
 			ss.ok[i] = true
 			switch a.Op {
 			case "sum", "avg":
-				s := 0.0
+				var s sum
 				for _, x := range vals {
-					s += x
+					s.add(x)
 				}
+				ss.v[i] = s.total()
 				if a.Op == "avg" {
-					s /= float64(len(vals))
+					ss.v[i] /= float64(len(vals))
 				}
-				ss.v[i] = s
 			case "min", "max":
 				r := vals[0]
 				for _, x := range vals[1:] {

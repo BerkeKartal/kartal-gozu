@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/BerkeKartal/kartal-gozu/internal/cron"
+	"github.com/BerkeKartal/kartal-gozu/internal/guard"
 	"github.com/BerkeKartal/kartal-gozu/internal/registry/meta"
 )
 
@@ -94,7 +95,7 @@ func (s *Server) Start(ctx context.Context) {
 		t := time.NewTicker(30 * time.Second)
 		defer t.Stop()
 		for ctx.Err() == nil {
-			s.RunDue()
+			_ = guard.Do(s.cfg.Log, "the schedules", s.RunDue)
 			select {
 			case <-ctx.Done():
 			case <-t.C:
@@ -131,13 +132,27 @@ func (s *Server) NextRun(sc meta.Schedule) time.Time {
 	return c.Next(from, s.zone())
 }
 
+// held tells whether what a schedule runs has to wait: a dry run of it, or
+// a run of one project, is under way, and is not what the schedule is for.
+func (s *Server) held(j meta.Job) bool {
+	s.jobMu.Lock()
+	id, ok := s.running[runKey(j)]
+	s.jobMu.Unlock()
+	if !ok {
+		return false
+	}
+	now, ok := s.cfg.DB.Job(id)
+	return ok && (now.DryRun || now.Project != j.Project)
+}
+
 // RunDue starts the jobs whose schedules are due. A registry that was down
-// when one was runs it once when it is back.
+// when one was runs it once when it is back, and one that is held runs once
+// what holds it is over.
 func (s *Server) RunDue() {
 	now := s.now()
 	for _, sc := range s.cfg.DB.Schedules() {
 		next := s.NextRun(sc)
-		if next.IsZero() || next.After(now) || (sc.Kind == JobScan && s.cfg.Scanner == nil) {
+		if next.IsZero() || next.After(now) || (sc.Kind == JobScan && s.cfg.Scanner == nil) || s.held(meta.Job{Kind: sc.Kind}) {
 			continue
 		}
 		if err := s.cfg.DB.MarkScheduled(sc.Kind, now); err != nil {
@@ -151,7 +166,7 @@ func (s *Server) RunDue() {
 	// And the replication rules on schedules of their own.
 	for _, r := range s.cfg.DB.Rules() {
 		next := s.NextRuleRun(r)
-		if next.IsZero() || next.After(now) {
+		if next.IsZero() || next.After(now) || s.held(meta.Job{Kind: JobReplication, Project: r.Project, Rule: r.ID}) {
 			continue
 		}
 		if err := s.cfg.DB.MarkRuleRun(r.ID, now); err != nil {
@@ -315,6 +330,34 @@ func (s *Server) runJob(ctx context.Context, j meta.Job) {
 	defer end()
 	var report any
 	var err error
+	if caught := guard.Do(s.cfg.Log, "job "+j.Kind, func() { report, err = s.work(ctx, &j) }); caught != nil {
+		err = caught
+	}
+	if b, merr := json.Marshal(report); merr == nil {
+		j.Report = b
+	}
+	now := s.now().UTC()
+	j.Finished, j.Status = &now, meta.JobDone
+	if err != nil {
+		s.jobMu.Lock()
+		by, stopped := s.cancelledBy[j.ID]
+		s.jobMu.Unlock()
+		if stopped && errors.Is(err, context.Canceled) {
+			err = fmt.Errorf("stopped by %s", by)
+		}
+		j.Status, j.Error = meta.JobFailed, err.Error()
+		s.cfg.Log.Warn("registry: a job failed", "job", j.ID, "kind", j.Kind, "err", err)
+	}
+	end()
+	if err := s.cfg.DB.PutJob(j); err != nil {
+		s.cfg.Log.Warn("registry: recording a job", "job", j.ID, "err", err)
+	}
+	_ = guard.Do(s.cfg.Log, "a job's webhooks", func() { s.hookJob(j) })
+}
+
+// work does what a job is for: its report, with j's summary and what is
+// alarming about it.
+func (s *Server) work(ctx context.Context, j *meta.Job) (report any, err error) {
 	switch j.Kind {
 	case JobGC:
 		var rep GCReport
@@ -325,7 +368,18 @@ func (s *Server) runJob(ctx context.Context, j meta.Job) {
 		rep, err = s.Verify(ctx, j.By)
 		report, j.Summary = rep, rep.String()
 		if err == nil && !rep.OK() {
-			j.Alarm = fmt.Sprintf("%d corrupt and %d missing blobs", len(rep.Corrupt), len(rep.Missing))
+			var alarms []string
+			if len(rep.Corrupt)+len(rep.Missing) > 0 {
+				alarms = append(alarms, fmt.Sprintf("%d corrupt and %d missing blobs", len(rep.Corrupt), len(rep.Missing)))
+			}
+			if len(rep.Failed) > 0 {
+				alarms = append(alarms, "could not be checked: "+strings.Join(rep.Failed, "; "))
+			}
+			// With nothing found, it is the check that failed: no blob is
+			// known to be damaged.
+			if j.Alarm = strings.Join(alarms, "; "); len(rep.Corrupt)+len(rep.Missing) == 0 {
+				j.Alarm, err = "", errors.New(j.Alarm)
+			}
 		}
 	case JobRetention:
 		var rep RetentionReport
@@ -347,8 +401,8 @@ func (s *Server) runJob(ctx context.Context, j meta.Job) {
 			}
 		}
 		if turn {
+			defer func() { <-s.replicating }()
 			rep, err = s.Replicate(ctx, j.Rule, j.DryRun, j.By, func(p meta.JobProgress) { s.setProgress(j.ID, p) })
-			<-s.replicating
 		}
 		report, j.Summary = rep, rep.String()
 		if err == nil && rep.Failed > 0 {
@@ -376,24 +430,5 @@ func (s *Server) runJob(ctx context.Context, j meta.Job) {
 			j.Alarm = strings.Join(alarms, "; ")
 		}
 	}
-	if b, merr := json.Marshal(report); merr == nil {
-		j.Report = b
-	}
-	now := s.now().UTC()
-	j.Finished, j.Status = &now, meta.JobDone
-	if err != nil {
-		s.jobMu.Lock()
-		by, stopped := s.cancelledBy[j.ID]
-		s.jobMu.Unlock()
-		if stopped && errors.Is(err, context.Canceled) {
-			err = fmt.Errorf("stopped by %s", by)
-		}
-		j.Status, j.Error = meta.JobFailed, err.Error()
-		s.cfg.Log.Warn("registry: a job failed", "job", j.ID, "kind", j.Kind, "err", err)
-	}
-	end()
-	if err := s.cfg.DB.PutJob(j); err != nil {
-		s.cfg.Log.Warn("registry: recording a job", "job", j.ID, "err", err)
-	}
-	s.hookJob(j)
+	return report, err
 }

@@ -86,6 +86,7 @@ func TestRollout(t *testing.T) {
 	failed := &protocol.Snapshot{Errors: []string{"deployments: forbidden"}}
 	step(21*time.Minute, snap([]protocol.Workload{web("web:4", 8, 8, 4, 0, 4)}))
 	step(22*time.Minute, failed)
+	step(22*time.Minute, &protocol.Snapshot{Errors: []string{protocol.PartPanicked + ": it failed unexpectedly"}})
 	if r = tr.Recent(nil, 1); r[0].State != "progressing" {
 		t.Fatalf("a failed list: %+v", r[0])
 	}
@@ -100,5 +101,43 @@ func TestRollout(t *testing.T) {
 	}
 	if got := tr.Recent(nil, 3); len(got) != 3 || got[0].ID < got[1].ID {
 		t.Errorf("newest first, at most the limit: %+v", got)
+	}
+}
+
+// What could not be listed when the server started does not roll out once
+// it is; and a namespace that cannot be listed keeps no other's rollouts
+// from ending.
+func TestListsThatFail(t *testing.T) {
+	at := time.Date(2026, 10, 1, 10, 0, 0, 0, time.UTC)
+	for _, e := range []string{"deployments: not now", "deployments in shop: not now", protocol.PartPanicked + ": it failed unexpectedly"} {
+		tr := New()
+		tr.Observe("prod", &protocol.Snapshot{Errors: []string{e}}, at)
+		tr.Observe("prod", snap([]protocol.Workload{web("web:1", 3, 3, 2, 2, 1)}), at)
+		if got := tr.Recent(nil, 10); len(got) != 0 {
+			t.Errorf("after %q: %+v", e, got)
+		}
+		// From then on, what appears is new, also after the list fails again.
+		tr.Observe("prod", &protocol.Snapshot{Errors: []string{e}}, at)
+		later := web("later:1", 1, 1, 1, 0, 0)
+		later.Name = "later"
+		tr.Observe("prod", snap([]protocol.Workload{web("web:1", 3, 3, 2, 2, 1), later}), at)
+		if got := tr.Recent(nil, 10); len(got) != 1 || got[0].Name != "later" {
+			t.Errorf("one created later, after %q: %+v", e, got)
+		}
+	}
+	tr := New()
+	api := web("api:1", 1, 1, 1, 1, 1)
+	api.Namespace, api.Name = "other", "api"
+	tr.Observe("prod", snap([]protocol.Workload{web("web:1", 3, 3, 2, 2, 2), api}), at)
+	api.Images, api.Ready = []string{"api:2"}, 0
+	tr.Observe("prod", snap([]protocol.Workload{web("web:2", 4, 4, 2, 1, 1), api}), at)
+	gone := &protocol.Snapshot{Errors: []string{"deployments in shop: forbidden"}}
+	tr.Observe("prod", gone, at)
+	state := map[string]string{}
+	for _, r := range tr.Recent(nil, 10) {
+		state[r.Name] = r.State
+	}
+	if state["web"] != "progressing" || state["api"] != "deleted" {
+		t.Errorf("while shop cannot be listed: %v", state)
 	}
 }

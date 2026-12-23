@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -275,8 +276,25 @@ func (s *Server) Verify(ctx context.Context, user string) (VerifyReport, error) 
 			continue
 		}
 		for _, dg := range used {
-			if _, err := ns.store.Stat(dg); errors.Is(err, blobstore.ErrNotFound) {
+			if err := ctx.Err(); err != nil {
+				return rep, err
+			}
+			_, err := ns.store.Stat(dg)
+			if errors.Is(err, blobstore.ErrNotFound) {
 				rep.Missing = append(rep.Missing, repo+"@"+dg)
+				continue
+			}
+			if err != nil {
+				// A store that does not answer does not say what it has;
+				// each of its blobs would wait for it in vain.
+				ns.err = err
+				stores[ns.name] = ns
+				is := func(name string) bool { return name == ns.name }
+				rep.Stores, rep.NotRead = slices.DeleteFunc(rep.Stores, is), slices.DeleteFunc(rep.NotRead, is)
+				if !slices.ContainsFunc(rep.Failed, func(f string) bool { return strings.HasPrefix(f, ns.name+": ") }) {
+					rep.Failed = append(rep.Failed, ns.name+": "+err.Error())
+				}
+				break
 			}
 		}
 	}

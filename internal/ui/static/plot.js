@@ -120,6 +120,10 @@ export function plot({ series, start, step, count, height = 300, format = String
   if (hi === lo) {
     hi += Math.abs(hi) || 1;
     if (mode === 'lines' && lo !== 0) lo -= Math.abs(lo);
+  } else if (hi < lo) {
+    // All of it is beyond the axis' set end: an empty axis from there.
+    if (yMaxSet != null && yMinSet == null) lo = hi - (Math.abs(hi) || 1);
+    else hi = lo + (Math.abs(lo) || 1);
   }
   const ystep = niceStep(hi - lo, 5);
   const top = yMaxSet != null ? hi : Math.ceil(hi / ystep - 1e-9) * ystep;
@@ -129,7 +133,9 @@ export function plot({ series, start, step, count, height = 300, format = String
 
   const g = svg('svg', { viewBox: `0 0 ${W} ${height}`, preserveAspectRatio: 'none', class: 'plot-svg' });
   const yAxis = div('plot-y');
-  for (let v = bottom; v <= top + ystep / 2; v += ystep) {
+  // Counted, not added up: a small step on a large number may be lost.
+  for (let k = 0; k <= Math.min(50, Math.round((top - bottom) / ystep)); k++) {
+    const v = bottom + k * ystep;
     const yy = y(v);
     g.append(svg('line', { x1: 0, x2: W, y1: yy, y2: yy, class: Math.abs(v) < ystep / 1e6 ? 'plot-zero' : 'plot-grid', 'vector-effect': 'non-scaling-stroke' }));
     const label = div('plot-ylabel', format(Math.abs(v) < ystep / 1e6 ? 0 : v));

@@ -6,6 +6,8 @@ package dbtarget
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"regexp"
@@ -76,10 +78,17 @@ func Target(d settings.Database) protocol.DatabaseTarget {
 var notInDir = regexp.MustCompile(`[^A-Za-z0-9_-]+`)
 
 // Dir is the bucket's directory of a database's backups, below the prefix.
+// Two clusters never share one, also when their names differ only in what a
+// directory's cannot have, such as prod.eu and prod-eu: the backups of one
+// would be deleted, and tried, as the other's.
 func Dir(d settings.Database) string {
 	cluster := strings.Trim(notInDir.ReplaceAllString(d.Cluster, "-"), "-")
 	if cluster == "" {
 		cluster = "cluster"
+	}
+	if cluster != d.Cluster {
+		sum := sha256.Sum256([]byte(d.Cluster))
+		cluster += "-" + hex.EncodeToString(sum[:4])
 	}
 	return cluster + "/" + d.Name
 }
@@ -204,12 +213,15 @@ func (m *Manager) Change(ctx context.Context, cluster, id string, d settings.Dat
 	if err := Normalize(&d); err != nil {
 		return d, invalid(err)
 	}
-	// Another database, or one whose backups were off, is given a day to
-	// have its first one.
+	// Another database, one whose backups were off, or one backed up at
+	// another time is given a day to have its next one: moved from the
+	// afternoon to a morning that is over, that is later than a day after
+	// the last.
 	d.Backup.Since = old.Backup.Since
 	if !d.Backup.Enabled {
 		d.Backup.Since = time.Time{}
-	} else if !old.Backup.Enabled || old.Backup.Since.IsZero() || Address(d) != Address(old) {
+	} else if !old.Backup.Enabled || old.Backup.Since.IsZero() || Address(d) != Address(old) ||
+		d.Backup.Hour != old.Backup.Hour || d.Backup.Minute != old.Backup.Minute || d.Backup.TimeZone != old.Backup.TimeZone {
 		d.Backup.Since = d.At
 	}
 	_, err := m.keeper.Update(ctx, func(s *settings.Settings) error {

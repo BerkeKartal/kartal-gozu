@@ -25,6 +25,7 @@ import (
 
 	"github.com/BerkeKartal/kartal-gozu/internal/auth"
 	"github.com/BerkeKartal/kartal-gozu/internal/config"
+	"github.com/BerkeKartal/kartal-gozu/internal/guard"
 	"github.com/BerkeKartal/kartal-gozu/internal/logging"
 	"github.com/BerkeKartal/kartal-gozu/internal/scanner"
 )
@@ -63,6 +64,7 @@ func run(log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
+	scanner.Sweep(log)
 	svc := scanner.New(scanner.Config{
 		Trivy:            config.String("KARTAL_SCANNER_TRIVY", "trivy"),
 		CacheDir:         config.String("KARTAL_SCANNER_CACHE_DIR", "/var/cache/trivy"),
@@ -90,7 +92,11 @@ func run(log *slog.Logger) error {
 	// scan.
 	if st.DB == nil {
 		go func() {
-			if err := svc.UpdateDB(ctx); err != nil {
+			var err error
+			if caught := guard.Do(log, "getting the vulnerability databases", func() { err = svc.UpdateDB(ctx) }); caught != nil {
+				err = caught
+			}
+			if err != nil {
 				log.Warn("getting the vulnerability databases", "err", err)
 			}
 		}()

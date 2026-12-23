@@ -16,6 +16,7 @@ import (
 	"github.com/BerkeKartal/kartal-gozu/internal/auth"
 	"github.com/BerkeKartal/kartal-gozu/internal/buckets"
 	"github.com/BerkeKartal/kartal-gozu/internal/dbtarget"
+	"github.com/BerkeKartal/kartal-gozu/internal/guard"
 	"github.com/BerkeKartal/kartal-gozu/internal/protocol"
 	"github.com/BerkeKartal/kartal-gozu/internal/settings"
 	"github.com/BerkeKartal/kartal-gozu/internal/store"
@@ -185,6 +186,14 @@ func (l *bucketLook) due(now time.Time) bool {
 	return !now.Before(l.asked.Add(measureEvery))
 }
 
+// before tells whether a bucket's turn is before another's.
+func (l *bucketLook) before(o *bucketLook) bool {
+	if l.soon != o.soon {
+		return l.soon
+	}
+	return l.asked.Before(o.asked)
+}
+
 // scheduleBuckets has the buckets counted when it is time to, in the
 // background, one of a cluster's at a time.
 func (s *Server) scheduleBuckets(now time.Time) {
@@ -201,7 +210,7 @@ func (s *Server) scheduleBuckets(now time.Time) {
 			l := s.bucketLooks.look(b.Bucket)
 			busy = busy || l.running
 			// What was asked for first, then what waited the longest.
-			if l.due(now) && (next == nil || l.soon && !s.bucketLooks.look(next.Bucket).soon) {
+			if l.due(now) && (next == nil || l.before(s.bucketLooks.look(next.Bucket))) {
 				next = &b
 			}
 		}
@@ -213,7 +222,13 @@ func (s *Server) scheduleBuckets(now time.Time) {
 		}
 		s.bucketLooks.mu.Unlock()
 		if ready {
-			go s.measureBucket(next.Bucket, l)
+			go func() {
+				if err := guard.Do(s.log, "counting a bucket's files", func() { s.measureBucket(next.Bucket, l) }); err != nil {
+					s.bucketLooks.mu.Lock()
+					defer s.bucketLooks.mu.Unlock()
+					l.running, l.err = false, err.Error()
+				}
+			}()
 		}
 	}
 	s.bucketLooks.mu.Lock()

@@ -25,6 +25,7 @@ type securityAPI struct {
 	lists  map[string][]string
 	gets   map[string]string
 	forbid func(path string) bool
+	busy   func(path string) bool
 
 	mu    sync.Mutex
 	asked []string // path?query
@@ -45,6 +46,10 @@ func (a *securityAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if a.forbid != nil && a.forbid(p) {
 		status(http.StatusForbidden, "Forbidden")
+		return
+	}
+	if a.busy != nil && a.busy(p) {
+		status(http.StatusInternalServerError, "InternalError")
 		return
 	}
 	// Secrets are listed by their names alone, never with their data.
@@ -342,6 +347,33 @@ func TestSecurityScanWithoutNamespaces(t *testing.T) {
 	want := "namespaces: Pod Security levels, and the ConfigMaps of namespaces without pods: the agent may not read them"
 	if !slices.Contains(rep.Skipped, want) {
 		t.Errorf("skipped %q", rep.Skipped)
+	}
+}
+
+// What the agent may not read at all is left out of every scan; what the
+// API server did not give this time makes the report an incomplete one.
+func TestSecurityScanIncomplete(t *testing.T) {
+	for _, c := range []struct {
+		name         string
+		forbid, busy string
+		incomplete   bool
+		says         string
+	}{
+		{"all read", "", "", false, ""},
+		{"never read", "/configmaps", "", false, "ConfigMaps: the agent may not read them"},
+		{"not this time", "", "/configmaps", true, "ConfigMaps: "},
+		{"not this time, the names of Secrets", "", "/secrets", true, "the Secrets' names"},
+		{"not this time, who may do what", "", "/clusterrolebindings", true, "ClusterRoleBindings"},
+	} {
+		api := securityCluster()
+		at := func(end string) func(string) bool {
+			return func(p string) bool { return end != "" && strings.HasSuffix(p, end) }
+		}
+		api.forbid, api.busy = at(c.forbid), at(c.busy)
+		rep := securityScan(t, api, &Executor{AllowSecurity: true})
+		if rep.Incomplete != c.incomplete || c.says != "" && !strings.Contains(strings.Join(rep.Skipped, "\n"), c.says) {
+			t.Errorf("%s: incomplete %v, skipped %q", c.name, rep.Incomplete, rep.Skipped)
+		}
 	}
 }
 

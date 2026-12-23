@@ -52,13 +52,13 @@ func (r *LogRule) Normalize() error {
 func (r LogRule) Validate() error {
 	control := func(s string) bool { return strings.IndexFunc(s, unicode.IsControl) >= 0 }
 	switch {
-	case r.Name == "" || len(r.Name) > 100 || control(r.Name):
+	case r.Name == "" || longer(r.Name, 100) || control(r.Name):
 		return errors.New("the name must be 1 to 100 characters on one line")
 	case r.Source == "" || len(r.Source) > 64:
 		return errors.New("choose the Elasticsearch data source to count in")
 	case r.Index != "" && (len(r.Index) > 255 || !indexPattern.MatchString(r.Index)):
 		return fmt.Errorf("%q is not an index pattern", r.Index)
-	case r.Query == "" || r.Query == "*" || len(r.Query) > 2000 || control(r.Query):
+	case r.Query == "" || r.Query == "*" || longer(r.Query, 2000) || control(r.Query):
 		return errors.New("give the query that picks the lines, such as log.level:ERROR, in up to 2000 characters on one line")
 	case r.Window < 60 || r.Window > 86400:
 		return errors.New("count over the last 60 to 86400 seconds")

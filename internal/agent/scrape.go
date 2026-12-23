@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/BerkeKartal/kartal-gozu/internal/guard"
 	"github.com/BerkeKartal/kartal-gozu/internal/kube"
 	"github.com/BerkeKartal/kartal-gozu/internal/promtext"
 	"github.com/BerkeKartal/kartal-gozu/internal/protocol"
@@ -83,7 +84,10 @@ func proxyPath(ns, pod, port, path string) string {
 // comes back: the agent must not become a way to read any page a pod
 // serves, so neither a page in another format nor an error page the pod
 // answered with is repeated.
-func (e *Executor) readMetrics(ctx context.Context, ns, pod, port, path string, most int) ([]protocol.MetricFamily, bool, error) {
+func (e *Executor) readMetrics(ctx context.Context, ns, pod, port, path string, most int) (fams []protocol.MetricFamily, truncated bool, err error) {
+	// What a pod answers is anything at all, and pods are read apart from
+	// the command, where nothing else would catch it.
+	defer guard.Catch(e.Log, "reading a pod's metrics", &err)
 	ctx, cancel := context.WithTimeout(ctx, scrapeTimeout)
 	defer cancel()
 	body, err := e.Kube.GetBody(ctx, proxyPath(ns, pod, port, path), acceptText, maxScrapeBytes)
@@ -96,7 +100,7 @@ func (e *Executor) readMetrics(ctx context.Context, ns, pod, port, path string, 
 		}
 		return nil, false, err
 	}
-	fams, truncated, err := promtext.Parse(bytes.NewReader(body), most)
+	fams, truncated, err = promtext.Parse(bytes.NewReader(body), most)
 	if err != nil {
 		return nil, false, fmt.Errorf("%s:%s%s: %w", pod, port, path, err)
 	}

@@ -73,20 +73,24 @@ func Secret(key string) (string, error) {
 const minTokenLength = 16
 
 // AgentTokens parses "cluster=token" entries separated by commas or newlines
-// into a token -> cluster map.
+// into a token -> cluster map. An entry it cannot read is told by where it
+// is in the list, never by its text: that is a token, and errors are logged.
 func AgentTokens(raw string) (map[string]string, []string, error) {
 	tokens := map[string]string{}
 	var clusters []string
 	seen := map[string]bool{}
+	n := 0
 	for _, entry := range strings.FieldsFunc(raw, func(r rune) bool { return r == ',' || r == '\n' }) {
 		entry = strings.TrimSpace(entry)
 		if entry == "" || strings.HasPrefix(entry, "#") {
 			continue
 		}
+		n++
 		cluster, token, ok := strings.Cut(entry, "=")
 		cluster, token = strings.TrimSpace(cluster), strings.TrimSpace(token)
-		if !ok || cluster == "" || token == "" {
-			return nil, nil, fmt.Errorf("agent token entry %q must look like cluster=token", entry)
+		// A token alone may end in "=" itself, as base64 does.
+		if !ok || cluster == "" || strings.Trim(token, "=") == "" {
+			return nil, nil, fmt.Errorf("agent token entry %d must look like cluster=token", n)
 		}
 		if len(token) < minTokenLength {
 			return nil, nil, fmt.Errorf("token for cluster %q is shorter than %d characters", cluster, minTokenLength)
@@ -111,7 +115,7 @@ func Number(key string, def, lo, hi float64) (float64, error) {
 		return def, nil
 	}
 	n, err := strconv.ParseFloat(v, 64)
-	if err != nil || n < lo || n > hi {
+	if err != nil || !(n >= lo && n <= hi) { // NaN is no number either
 		return 0, fmt.Errorf("%s: %q is not a number from %g to %g", key, v, lo, hi)
 	}
 	return n, nil

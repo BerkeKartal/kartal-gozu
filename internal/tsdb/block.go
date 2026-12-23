@@ -2,16 +2,20 @@ package tsdb
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/binary"
 	"errors"
 	"fmt"
 	"hash/crc32"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
+
+	"github.com/BerkeKartal/kartal-gozu/internal/disk"
 )
 
 // A day of samples lives in a directory named after it (UTC):
@@ -169,7 +173,10 @@ func (d *dayData) points(refs []chunkRef, from, to int64, out []Point) ([]Point,
 	return out, nil
 }
 
-// read decodes a chunk; the record's magic and checksum must match.
+// read decodes a chunk. Nothing of one whose magic or checksum does not
+// match can be read, now or later: it is left out, or one bad spot of the
+// disk would fail every query of its time, and keep its day from being
+// deleted from.
 func (d *dayData) read(ref chunkRef, out []Point) ([]Point, error) {
 	buf := make([]byte, recordHeader+int(ref.length))
 	if err := d.chunks.readAt(buf, ref.off-recordHeader); err != nil {
@@ -177,7 +184,7 @@ func (d *dayData) read(ref chunkRef, out []Point) ([]Point, error) {
 	}
 	data := buf[recordHeader:]
 	if binary.LittleEndian.Uint16(buf) != recordMagic || crc32.ChecksumIEEE(data) != binary.LittleEndian.Uint32(buf[28:]) {
-		return out, fmt.Errorf("%s: %w", d.day, errChunk)
+		return out, nil
 	}
 	return decode(data, int(ref.count), out)
 }
@@ -256,16 +263,17 @@ func writeRecord(w io.Writer, id uint32, minT, maxT int64, count int, data []byt
 	return err
 }
 
-// readSeries reads a day's series file. A half-written last line, left
-// by a crash, is dropped. The same names and values, which most series
-// share, are kept once.
-func readSeries(path string) ([]blockSeries, error) {
+// readSeries reads a day's series file, and returns how much of it is
+// whole: a line that a crash left half written, or a power cut as zeros,
+// ends it, with all that follows. The same names and values, which most
+// series share, are kept once.
+func readSeries(path string) ([]blockSeries, int64, error) {
 	f, err := os.Open(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
+		return nil, 0, nil
 	}
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	defer f.Close()
 	strs := map[string]string{}
@@ -277,11 +285,15 @@ func readSeries(path string) ([]blockSeries, error) {
 		return s
 	}
 	var out []blockSeries
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 64<<10), 1<<20)
-	for sc.Scan() {
-		parts := strings.SplitN(sc.Text(), "\t", 3)
-		if len(parts) != 3 {
+	var whole int64
+	r := bufio.NewReaderSize(f, 64<<10)
+	for {
+		line, err := r.ReadString('\n')
+		if err != nil && err != io.EOF {
+			return nil, 0, err
+		}
+		parts := strings.SplitN(line, "\t", 3)
+		if err == io.EOF || len(parts) != 3 {
 			break
 		}
 		id, err := strconv.Atoi(parts[0])
@@ -296,47 +308,69 @@ func readSeries(path string) ([]blockSeries, error) {
 			ls[i] = Label{intern(ls[i].Name), intern(ls[i].Value)}
 		}
 		out = append(out, blockSeries{labels: ls, typ: intern(parts[1])})
+		whole += int64(len(line))
 	}
-	return out, sc.Err()
+	return out, whole, nil
 }
 
+// noSeries is the series of a chunk whose own is not known.
+const noSeries = math.MaxUint32
+
 // scanChunks finds the chunks in a day's chunks file and returns how much
-// of it is whole; a record cut short by a crash ends the scan.
-func scanChunks(path string, series []blockSeries) (int64, error) {
+// of it is whole: what a crash cut short, or a power cut left as zeros,
+// ends it. A damaged chunk with good ones after it is left out. orphans
+// are where the chunks of series the series file does not have begin.
+func scanChunks(path string, series []blockSeries) (whole int64, orphans []int64, err error) {
 	f, err := os.Open(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return 0, nil
+		return 0, nil, nil
 	}
 	if err != nil {
-		return 0, err
+		return 0, nil, err
 	}
 	defer f.Close()
 	r := bufio.NewReaderSize(f, 1<<16)
 	var off int64
 	var h [recordHeader]byte
+	var data bytes.Buffer
 	for {
 		if _, err := io.ReadFull(r, h[:]); err != nil {
-			return off, nil
+			return whole, orphans, cutShort(err)
 		}
 		if binary.LittleEndian.Uint16(h[0:]) != recordMagic {
-			return off, nil
+			return whole, orphans, nil
 		}
 		id := binary.LittleEndian.Uint32(h[2:])
 		length := binary.LittleEndian.Uint32(h[24:])
-		if _, err := r.Discard(int(length)); err != nil {
-			return off, nil
+		data.Reset()
+		if _, err := io.CopyN(&data, r, int64(length)); err != nil {
+			return whole, orphans, cutShort(err)
 		}
-		if int(id) < len(series) {
-			series[id].chunks = append(series[id].chunks, chunkRef{
-				off:    off + recordHeader,
-				length: length,
-				minT:   int64(binary.LittleEndian.Uint64(h[6:])),
-				maxT:   int64(binary.LittleEndian.Uint64(h[14:])),
-				count:  binary.LittleEndian.Uint16(h[22:]),
-			})
+		if crc32.ChecksumIEEE(data.Bytes()) == binary.LittleEndian.Uint32(h[28:]) {
+			switch {
+			case int(id) < len(series):
+				series[id].chunks = append(series[id].chunks, chunkRef{
+					off:    off + recordHeader,
+					length: length,
+					minT:   int64(binary.LittleEndian.Uint64(h[6:])),
+					maxT:   int64(binary.LittleEndian.Uint64(h[14:])),
+					count:  binary.LittleEndian.Uint16(h[22:]),
+				})
+			case id != noSeries:
+				orphans = append(orphans, off)
+			}
+			whole = off + recordHeader + int64(length)
 		}
 		off += recordHeader + int64(length)
 	}
+}
+
+// cutShort is the error of a read, but for a file that ended.
+func cutShort(err error) error {
+	if err == io.EOF || err == io.ErrUnexpectedEOF {
+		return nil
+	}
+	return err
 }
 
 // openChunk is a chunk not yet full, as the open file keeps it.
@@ -456,14 +490,14 @@ func readIndex(dir string, n int) ([]int64, error) {
 // a crash or a deletion left, gets one made from its chunks; where that
 // cannot be written, the refs stay in memory.
 func loadBlock(dir, day string) (*block, error) {
-	series, err := readSeries(filepath.Join(dir, seriesFile))
+	series, _, err := readSeries(filepath.Join(dir, seriesFile))
 	if err != nil {
 		return nil, err
 	}
 	if refAt, err := readIndex(dir, len(series)); err == nil {
 		return newBlock(dir, day, series, refAt), nil
 	}
-	if _, err := scanChunks(filepath.Join(dir, chunksFile), series); err != nil {
+	if _, _, err := scanChunks(filepath.Join(dir, chunksFile), series); err != nil {
 		return nil, err
 	}
 	refAt, err := writeIndex(dir, series)
@@ -605,6 +639,8 @@ func swapDay(dir, tmp string) error {
 		os.Rename(old, dir)
 		return err
 	}
+	// The new day has the name before the old one goes.
+	disk.SyncDir(filepath.Dir(dir))
 	return os.RemoveAll(old)
 }
 

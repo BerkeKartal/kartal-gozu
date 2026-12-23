@@ -230,6 +230,16 @@ func (m *Manager) Has(name string) bool {
 	return ok
 }
 
+// Find is the UI's user of a name.
+func (m *Manager) Find(name string) (Entry, bool) {
+	s := m.keeper.Get()
+	i, ok := find(s.Users, name)
+	if !ok {
+		return Entry{}, false
+	}
+	return entryOf(s, s.Users[i]), true
+}
+
 // Count is how many users the UI has.
 func (m *Manager) Count() int { return len(m.keeper.Get().Users) }
 
@@ -737,10 +747,29 @@ func (m *Manager) ChangeOwn(ctx context.Context, name, current, next string) err
 	if !ok {
 		return ErrNotFound
 	}
-	if !auth.CheckPassword(users[i].Hash, current) {
+	was := users[i]
+	if !auth.CheckPassword(was.Hash, current) {
 		return ErrWrongPassword
 	}
-	_, err := m.Update(ctx, users[i].Name, UserInput{Password: next}, users[i].Name)
+	h, err := hash(next)
+	if err != nil {
+		return err
+	}
+	_, err = m.keeper.Update(ctx, func(s *settings.Settings) error {
+		i, ok := find(s.Users, was.Name)
+		if !ok {
+			return ErrNotFound
+		}
+		u := s.Users[i]
+		// An admin gave them another one while this one was checked.
+		if u.Hash != was.Hash {
+			return ErrWrongPassword
+		}
+		u.Hash = h
+		u.Changed, u.ChangedBy = m.now().UTC(), u.Name
+		s.Users[i] = u
+		return nil
+	})
 	return err
 }
 

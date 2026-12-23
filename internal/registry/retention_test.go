@@ -279,3 +279,34 @@ func TestRetentionOfAnIndexByItsTag(t *testing.T) {
 		t.Errorf("left: %+v", arts)
 	}
 }
+
+// A cluster that could not list all it runs keeps what it said last,
+// besides what it says now.
+func TestRetentionWithHalfAWord(t *testing.T) {
+	e := newEnv(t)
+	src := &images{}
+	e.reg.cfg.Running = src
+	ci := e.token("ci", "repository:shop/web:pull,push,delete")
+	var digests []string
+	for i, tag := range []string{"1.0", "1.1", "1.2", "1.3"} {
+		at := time.Now().Add(time.Duration(i-5) * 24 * time.Hour)
+		e.db.SetClock(func() time.Time { return at })
+		d, _ := e.pushImage("shop/web", tag, ci, []string{"amd64", "arm64", "s390x", "ppc64le"}[i])
+		digests = append(digests, d)
+	}
+	e.db.SetClock(time.Now)
+	keep1 := []meta.RetentionRule{{Tags: "**", Keep: KeepLatestPushed, Count: 1}}
+	if _, err := e.db.UpdateProject("shop", meta.ProjectChange{Retention: &keep1}, "root"); err != nil {
+		t.Fatal(err)
+	}
+	src.clusters = []ClusterImages{{Name: "production", Known: true, Digests: []string{digests[0]}}}
+	if _, err := e.reg.Retention(context.Background(), "", true, "root"); err != nil {
+		t.Fatal(err)
+	}
+	// 1.2 was rolled out since, and the pods cannot be listed tonight.
+	src.clusters = []ClusterImages{{Name: "production", Refs: []string{"shop/web:1.2"}}}
+	rep, err := e.reg.Retention(context.Background(), "", false, "root")
+	if err != nil || rep.Deleted != 1 || rep.Removed[0].Digest != digests[1] || rep.Protected != 2 {
+		t.Errorf("%+v %v", rep, err)
+	}
+}

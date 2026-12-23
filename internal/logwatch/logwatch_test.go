@@ -171,3 +171,27 @@ func TestSpan(t *testing.T) {
 		}
 	}
 }
+
+// Lines that could be counted only in part raise an alert when they are
+// too many as it is, and never end one.
+func TestCountedInPart(t *testing.T) {
+	m, alerts, es, _ := setup(t)
+	ctx := context.Background()
+	if _, err := m.Add(ctx, settings.LogRule{Name: "Errors", Source: es, Query: "log.level:ERROR", Above: 10}); err != nil {
+		t.Fatal(err)
+	}
+	for i, x := range []struct {
+		n      int64
+		err    error
+		firing bool
+	}{{3, errors.New("2 of 5 shards did not answer"), false}, {11, errors.New("2 of 5 shards did not answer"), true},
+		{3, errors.New("2 of 5 shards did not answer"), true}, {0, errors.New("away"), true}, {3, nil, false}} {
+		m.Count = func(context.Context, settings.DataSource, settings.LogRule, time.Time, time.Time) (int64, error) {
+			return x.n, x.err
+		}
+		m.Round(ctx)
+		if got := len(logAlerts(alerts)) == 1; got != x.firing {
+			t.Errorf("round %d: firing %v", i, got)
+		}
+	}
+}

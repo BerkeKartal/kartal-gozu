@@ -32,6 +32,7 @@ import (
 	"github.com/BerkeKartal/kartal-gozu/internal/dashboard"
 	"github.com/BerkeKartal/kartal-gozu/internal/datasource"
 	"github.com/BerkeKartal/kartal-gozu/internal/dbtarget"
+	"github.com/BerkeKartal/kartal-gozu/internal/guard"
 	"github.com/BerkeKartal/kartal-gozu/internal/history"
 	"github.com/BerkeKartal/kartal-gozu/internal/httpx"
 	"github.com/BerkeKartal/kartal-gozu/internal/logwatch"
@@ -141,7 +142,7 @@ type Config struct {
 	RegistryURL    string
 	RegistrySecret string
 	RegistryPublic string
-	// RegistryHTTP calls the registry; a client with a timeout when nil.
+	// RegistryHTTP calls the registry; http.DefaultClient when nil.
 	RegistryHTTP *http.Client
 	// LogsURL is the log store's admin API (kartal-logs' :8089, inside
 	// the cluster), and LogsSecret the secret both share; without them
@@ -338,25 +339,37 @@ func (s *Server) Watch(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-s.backups.wake:
-			s.scheduleBackups(s.now())
+			_ = guard.Do(s.log, "the backups' schedule", func() { s.scheduleBackups(s.now()) })
 			continue
 		case <-t.C:
 		}
-		s.scheduleSecurity(s.now())
-		s.scheduleApps(s.now())
-		s.scheduleBackups(s.now())
-		s.scheduleBuckets(s.now())
-		s.scheduleReplicas(s.now())
-		if s.cfg.Alerts == nil {
-			continue
+		s.lookAt(s.scheduleSecurity, s.scheduleApps, s.scheduleBackups, s.scheduleBuckets, s.scheduleReplicas, s.watchAgents)
+	}
+}
+
+// lookAt does parts of the periodic work, each by itself: one that fails
+// does not keep the others from their turn.
+func (s *Server) lookAt(parts ...func(now time.Time)) {
+	for _, look := range parts {
+		_ = guard.Do(s.log, "the server's periodic work", func() { look(s.now()) })
+	}
+}
+
+// watchAgents tells the alert manager which agents have gone silent, and
+// which run another version than the server.
+func (s *Server) watchAgents(now time.Time) {
+	if s.cfg.Alerts == nil {
+		return
+	}
+	for _, ci := range s.st.Clusters() {
+		if st := s.status(ci); st != statusNever {
+			s.cfg.Alerts.AgentStatus(ci.Name, st == statusOnline, ci.LastSeen, now)
 		}
-		now := s.now()
-		for _, ci := range s.st.Clusters() {
-			if st := s.status(ci); st != statusNever {
-				s.cfg.Alerts.AgentStatus(ci.Name, st == statusOnline, ci.LastSeen, now)
-			}
-			s.watchVersions(ci, now)
-		}
+		s.watchVersions(ci, now)
+	}
+	if s.cfg.RegistryURL == "" {
+		// None any more, though alerts of it may be left from before.
+		s.cfg.Alerts.ObserveRegistry(nil, now)
 	}
 }
 
@@ -682,11 +695,19 @@ func (s *Server) commands(w http.ResponseWriter, r *http.Request, cluster string
 		wait = min(time.Duration(secs)*time.Second, s.cfg.MaxPollWait)
 	}
 	s.st.Touch(cluster, s.now())
-	cmds, err := s.st.TakeCommands(r.Context(), cluster, wait)
+	agent := r.Header.Get(protocol.AgentHeader)
+	if len(agent) > 64 {
+		agent = agent[:64]
+	}
+	cmds, err := s.st.TakeCommandsAs(r.Context(), cluster, agent, wait)
 	if err != nil {
 		if r.Context().Err() == nil {
 			writeError(w, http.StatusNotFound, err.Error())
+			return
 		}
+		// The agent hung up, or the server stops: for one still there, there
+		// is nothing to do.
+		w.WriteHeader(http.StatusNoContent)
 		return
 	}
 	s.st.Touch(cluster, s.now())

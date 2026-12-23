@@ -4,9 +4,11 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -275,9 +277,72 @@ func TestRiskyVerbs(t *testing.T) {
 		"/jobs/5/run": true, "/mail/sendNow": true, "/users/7/enable": true, "/api/account/lock": true,
 		"/orders/3/pay": true, "/settings/update?x=1": true, "/api/runtime": false, "/blocks": false,
 		"/closed-issues": false, "/updates": false, "/products": false,
+		// Run together in lower case, as older apps write them.
+		"/deleteuser?id=5": true, "/admin/userdelete.php?id=5": true, "/forcelogout": true, "/APIDelete": true, "/removeitem": true,
+		"/sendmail": true, "/cancelorder/3": true, "/approverequest?id=1": true, "/actuator/heapdump": true,
+		"/orders/deleted": false, "/removed": false, "/publishers": false, "/cancellations": false, "/confirmation": false,
+		"/dropdown": false, "/presets": false, "/skills": false, "/senders": false, "/deployments": false, "/important": false,
+		"/restarts": false, "/activation": false, "/transferred": false, "/actuator/health": false,
+		// And in Turkish.
+		"/Kullanici/Sil/5": true, "/kullanici/sil?id=5": true, "/Hesap/Çıkış": true, "/HESAP/ÇIKIŞ": true, "/cikis": true,
+		"/siparis/iptalEt": true, "/siparisiptal": true, "/talep/onayla/7": true, "/Rapor/Gönder": true, "/ayar/güncelle": true,
+		"/OTURUMU-KAPAT": true, "/İptal": true,
+		"/silver": false, "/silinenler": false, "/iptaller": false, "/gonderiler": false, "/fasil": false, "/urunler": false,
 	} {
 		if got := risky(addr); got != want {
 			t.Errorf("risky(%q) = %v, want %v", addr, got, want)
+		}
+	}
+}
+
+// A token whose exp is null does not say when it ends; it did not end in
+// 1970.
+func TestTokenWithoutAnEnd(t *testing.T) {
+	enc := base64.RawURLEncoding.EncodeToString
+	tok := enc([]byte(`{"alg":"RS256"}`)) + "." + enc([]byte(`{"sub":"ayse","exp":null}`)) + ".c2ln"
+	if at, ok := TokenExpiry("Bearer " + tok); ok {
+		t.Errorf("it ends at %v", at)
+	}
+}
+
+// The files the scan looks for are ones it may ask for: a word added to
+// those not asked for must not take one of them away.
+func TestProbesAreInScope(t *testing.T) {
+	base, _ := url.Parse("https://app.example.com/")
+	s := &scanner{base: base}
+	for _, p := range probes {
+		if !s.inScope(s.at(p.path)) {
+			t.Errorf("%s is never asked for", p.path)
+		}
+	}
+	for _, d := range append([]string{"robots.txt", "sitemap.xml"}, apiDocs...) {
+		if !s.inScope(s.at(d)) {
+			t.Errorf("%s is never asked for", d)
+		}
+	}
+}
+
+// A token given for a user is in no report, nor as a link holds it.
+func TestTokenInALink(t *testing.T) {
+	const tok = "s3cr3t+Token/With=Signs"
+	rep := scanOf(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		switch r.URL.Path {
+		case "/":
+			fmt.Fprintf(w, `<!doctype html><a href="/view?t=%s&x=1">v</a>`, url.QueryEscape(tok))
+		case "/view":
+			fmt.Fprint(w, "<!doctype html>\nTraceback (most recent call last):\n")
+		default:
+			http.NotFound(w, r)
+		}
+	}), Options{MaxRequests: 150, Identities: []protocol.AppIdentity{{Name: "ayse", Header: "Authorization", Value: "Bearer " + tok}}})
+	if f, ok := findingOf(rep, "app-error-details"); !ok || !strings.Contains(f.Path, "/view?t=[token]") {
+		t.Errorf("app-error-details = %+v, %v", f, ok)
+	}
+	b, _ := json.Marshal(rep)
+	for _, form := range []string{tok, url.QueryEscape(tok), url.PathEscape(tok)} {
+		if strings.Contains(string(b), form) {
+			t.Errorf("the report holds the token as %q", form)
 		}
 	}
 }

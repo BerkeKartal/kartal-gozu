@@ -1,16 +1,19 @@
 package logstore
 
 import (
+	"cmp"
 	"container/heap"
 	"context"
 	"errors"
 	"fmt"
 	"os"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // Scope is a part of the store a search may see: a source, or one
@@ -129,12 +132,17 @@ const (
 	maxScan        = 4 << 30
 	maxFacetValues = 50
 	searchTimeout  = 25 * time.Second
+	// lookUp is after how many lines of a chunk a search looks whether its
+	// time is over: one chunk may hold hundreds of thousands.
+	lookUp = 512
 )
 
 // candidate is a chunk a search may read: written (file) or in memory
 // (raw), and how its stream stands with the filters: fail is -1 when it
 // passes all, the field it alone fails, or -2.
 type candidate struct {
+	// n is its place in what was written.
+	n      int
 	meta   chunkMeta
 	file   *os.File
 	raw    []byte
@@ -164,11 +172,13 @@ func (s *Store) plan(q Query) (*plan, error) {
 	if p.to <= 0 {
 		p.to = now.UnixNano()
 	}
-	if oldest := now.Add(-s.opt.Retention).UnixNano(); p.from < oldest {
-		p.from = oldest
-	}
 	if p.from > p.to {
 		return nil, errors.New("the search ends before it starts")
+	}
+	// A time the store keeps no lines of any more has none; it is no
+	// mistake to ask.
+	if oldest := now.Add(-s.opt.Retention).UnixNano(); p.from < oldest {
+		p.from = min(oldest, p.to)
 	}
 	for name, values := range q.Filters {
 		i := indexOf(Fields, name)
@@ -247,7 +257,7 @@ func (s *Store) candidates(q Query, p *plan, facets bool) []candidate {
 		if fail == -2 || (fail >= 0 && !facets) {
 			return
 		}
-		out = append(out, candidate{meta: c, file: f, raw: raw, labels: st.Labels, fail: fail})
+		out = append(out, candidate{n: len(out), meta: c, file: f, raw: raw, labels: st.Labels, fail: fail})
 	}
 	for _, g := range s.segs {
 		if g.maxT < p.from || g.minT > p.to {
@@ -259,7 +269,8 @@ func (s *Store) candidates(q Query, p *plan, facets bool) []candidate {
 	}
 	for _, b := range s.head {
 		if b.meta.Lines > 0 {
-			consider(b.meta, nil, append([]byte(nil), b.raw...))
+			// Lines are only ever added after these.
+			consider(b.meta, nil, b.raw[:len(b.raw):len(b.raw)])
 		}
 	}
 	return out
@@ -272,27 +283,42 @@ func (c *candidate) read() ([]byte, error) {
 	return readChunk(c.file, c.meta)
 }
 
+// placed is a line with its place in what was written: its chunk's, and its
+// own in it. That orders the lines of the same moment, as those of a file
+// that names whole seconds.
+type placed struct {
+	Line
+	chunk, n int
+}
+
+func inOrder(a, b placed) int {
+	return cmp.Or(cmp.Compare(a.Time, b.Time), cmp.Compare(a.chunk, b.chunk), cmp.Compare(a.n, b.n))
+}
+
 // lineHeap keeps the lines to answer with: those nearest the start of the
 // order, the one farthest of them on top.
 type lineHeap struct {
-	lines []Line
+	lines []placed
 	asc   bool
 }
 
-func (h *lineHeap) Len() int { return len(h.lines) }
-func (h *lineHeap) Less(i, j int) bool {
-	if h.asc {
-		return h.lines[i].Time > h.lines[j].Time
-	}
-	return h.lines[i].Time < h.lines[j].Time
-}
-func (h *lineHeap) Swap(i, j int) { h.lines[i], h.lines[j] = h.lines[j], h.lines[i] }
-func (h *lineHeap) Push(x any)    { h.lines = append(h.lines, x.(Line)) }
+func (h *lineHeap) Len() int           { return len(h.lines) }
+func (h *lineHeap) Less(i, j int) bool { return h.before(h.lines[j], h.lines[i]) }
+func (h *lineHeap) Swap(i, j int)      { h.lines[i], h.lines[j] = h.lines[j], h.lines[i] }
+func (h *lineHeap) Push(x any)         { h.lines = append(h.lines, x.(placed)) }
 func (h *lineHeap) Pop() any {
 	n := len(h.lines) - 1
 	x := h.lines[n]
 	h.lines = h.lines[:n]
 	return x
+}
+
+// before tells whether a line comes before another in the answer.
+func (h *lineHeap) before(a, b placed) bool {
+	if h.asc {
+		return inOrder(a, b) < 0
+	}
+	return inOrder(a, b) > 0
 }
 
 // beyond tells whether a time is past the farthest line kept.
@@ -453,7 +479,12 @@ func (s *Store) Search(ctx context.Context, q Query) (*Result, error) {
 			continue
 		}
 		res.Scanned += int64(len(raw))
+		n := 0
 		decode(raw, func(e Entry) bool {
+			if n++; n%lookUp == 0 && ctx.Err() != nil {
+				res.Truncated, stopped = true, true
+				return false
+			}
 			if e.Time < p.from || e.Time > p.to || !p.m.match(e.Text) {
 				return true
 			}
@@ -480,11 +511,11 @@ func (s *Store) Search(ctx context.Context, q Query) (*Result, error) {
 				}
 			}
 			if ok && c.fail == -1 {
-				line := Line{Stream: c.meta.Stream, Time: e.Time, Level: e.Level, Stderr: e.Stderr, Text: cut(e.Text, maxShownLine)}
+				line := placed{Line{Stream: c.meta.Stream, Time: e.Time, Level: e.Level, Stderr: e.Stderr, Text: cut(e.Text, maxShownLine)}, c.n, n}
 				switch {
 				case kept.Len() < limit:
 					heap.Push(kept, line)
-				case !kept.beyond(e.Time):
+				case kept.before(line, kept.lines[0]):
 					kept.lines[0] = line
 					heap.Fix(kept, 0)
 				}
@@ -492,15 +523,10 @@ func (s *Store) Search(ctx context.Context, q Query) (*Result, error) {
 			return true
 		})
 	}
-	res.Lines = kept.lines
-	sort.SliceStable(res.Lines, func(i, j int) bool {
-		if q.Asc {
-			return res.Lines[i].Time < res.Lines[j].Time
-		}
-		return res.Lines[i].Time > res.Lines[j].Time
-	})
-	if res.Lines == nil {
-		res.Lines = []Line{}
+	sort.Slice(kept.lines, func(i, j int) bool { return kept.before(kept.lines[i], kept.lines[j]) })
+	res.Lines = make([]Line, len(kept.lines))
+	for i, l := range kept.lines {
+		res.Lines[i] = l.Line
 	}
 	s.labelLines(res)
 	if facets != nil {
@@ -614,28 +640,57 @@ func (s *Store) Context(q ContextQuery) (*ContextResult, error) {
 	}
 	window, at := int64(time.Hour), int64(q.Time)
 	p := &plan{from: at - window, to: at + window, filters: make([]map[string]bool, len(Fields))}
-	cands := s.candidates(Query{Everything: true}, p, false)
-	var lines []Line
-	for i := range cands {
+	cands := slices.DeleteFunc(s.candidates(Query{Everything: true}, p, false), func(c candidate) bool { return c.meta.Stream != q.Stream })
+	// The chunks nearest the time first, each line with its place in what
+	// was written, which orders those of the same moment. Only the lines
+	// to answer with are held: a pod may write gigabytes an hour.
+	sorted := func(l []placed) { slices.SortFunc(l, inOrder) }
+	order := make([]int, len(cands))
+	for i := range order {
+		order[i] = i
+	}
+	away := func(c chunkMeta) int64 { return max(c.MinT-at, at-c.MaxT, 0) }
+	slices.SortStableFunc(order, func(a, b int) int { return cmp.Compare(away(cands[a].meta), away(cands[b].meta)) })
+	var earlier, same, later []placed
+	for _, i := range order {
 		c := &cands[i]
-		if c.meta.Stream != q.Stream {
+		if c.meta.MaxT < at && len(earlier) == before && c.meta.MaxT < earlier[0].Time ||
+			c.meta.MinT > at && len(later) == after && c.meta.MinT > later[after-1].Time {
 			continue
 		}
 		raw, err := c.read()
 		if err != nil {
 			continue
 		}
+		n := 0
 		decode(raw, func(e Entry) bool {
-			if e.Time >= p.from && e.Time <= p.to {
-				lines = append(lines, Line{Stream: q.Stream, Time: e.Time, Level: e.Level, Stderr: e.Stderr, Text: cut(e.Text, maxShownLine)})
+			n++
+			if e.Time < p.from || e.Time > p.to {
+				return true
+			}
+			l := placed{Line{Stream: q.Stream, Time: e.Time, Level: e.Level, Stderr: e.Stderr, Text: cut(e.Text, maxShownLine)}, i, n}
+			switch {
+			case e.Time < at:
+				earlier = append(earlier, l)
+			case e.Time > at:
+				later = append(later, l)
+			case len(same) < maxLimit:
+				same = append(same, l)
 			}
 			return true
 		})
+		sorted(earlier)
+		sorted(later)
+		earlier = slices.Clone(earlier[max(0, len(earlier)-before):])
+		later = slices.Clone(later[:min(len(later), after)])
 	}
-	sort.SliceStable(lines, func(i, j int) bool { return lines[i].Time < lines[j].Time })
-	lo := sort.Search(len(lines), func(i int) bool { return lines[i].Time >= at })
-	hi := sort.Search(len(lines), func(i int) bool { return lines[i].Time > at })
-	out := append([]Line{}, lines[max(0, lo-before):min(len(lines), hi+after)]...)
+	sorted(same)
+	out := make([]Line, 0, len(earlier)+len(same)+len(later))
+	for _, part := range [][]placed{earlier, same, later} {
+		for _, l := range part {
+			out = append(out, l.Line)
+		}
+	}
 	return &ContextResult{Labels: labels, Lines: out}, nil
 }
 
@@ -706,7 +761,12 @@ func (s *Store) Patterns(ctx context.Context, q Query) (*PatternResult, error) {
 		if where == "" {
 			where = c.labels.Host
 		}
+		n := 0
 		decode(raw, func(e Entry) bool {
+			if n++; n%lookUp == 0 && ctx.Err() != nil {
+				res.Truncated = true
+				return false
+			}
 			if e.Time < p.from || e.Time > p.to || (p.levels != nil && !p.levels[e.Level]) || !p.m.match(e.Text) {
 				return true
 			}
@@ -802,17 +862,24 @@ func template(text string) string {
 		// The first line of a stack trace says what it is.
 		t = t[:i]
 	}
-	if len(t) > 400 {
-		t = t[:400]
-	}
+	t = start(t, 400)
 	t = variable.ReplaceAllStringFunc(t, func(m string) string {
 		if m[0] == '"' || m[0] == '\'' {
 			return `"…"`
 		}
 		return "#"
 	})
-	if len(t) > 200 {
-		t = t[:200]
+	return start(t, 200)
+}
+
+// start is the first n bytes of a text at most, without half a character
+// at its end.
+func start(t string, n int) string {
+	if len(t) <= n {
+		return t
 	}
-	return t
+	for n > 0 && !utf8.RuneStart(t[n]) {
+		n--
+	}
+	return t[:n]
 }

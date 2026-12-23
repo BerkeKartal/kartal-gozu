@@ -9,14 +9,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
-	"net/http"
 	"net/mail"
 	"os"
-	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 
+	"github.com/BerkeKartal/kartal-gozu/internal/disk"
 	"github.com/BerkeKartal/kartal-gozu/internal/kube"
 )
 
@@ -52,6 +53,53 @@ type Settings struct {
 	Modules   Modules    `json:"modules,omitempty"`
 	Databases []Database `json:"databases,omitempty"`
 	Buckets   []Bucket   `json:"buckets,omitempty"`
+
+	// later are the parts this version does not know: a later one saved
+	// them, before the server went back to this. They are kept for it.
+	later map[string]json.RawMessage
+}
+
+// known are the names of the parts this version knows.
+var known = func() map[string]bool {
+	out := map[string]bool{}
+	for t, i := reflect.TypeFor[Settings](), 0; i < t.NumField(); i++ {
+		if name, _, _ := strings.Cut(t.Field(i).Tag.Get("json"), ","); name != "" {
+			out[name] = true
+		}
+	}
+	return out
+}()
+
+// UnmarshalJSON reads settings, and keeps what it does not know of them.
+func (s *Settings) UnmarshalJSON(b []byte) error {
+	type plain Settings
+	if err := json.Unmarshal(b, (*plain)(s)); err != nil {
+		return err
+	}
+	var all map[string]json.RawMessage
+	if err := json.Unmarshal(b, &all); err != nil {
+		return err
+	}
+	maps.DeleteFunc(all, func(name string, _ json.RawMessage) bool { return known[name] })
+	s.later = nil
+	if len(all) > 0 {
+		s.later = all
+	}
+	return nil
+}
+
+// MarshalJSON writes settings, with what a later version had saved.
+func (s Settings) MarshalJSON() ([]byte, error) {
+	type plain Settings
+	b, err := json.Marshal(plain(s))
+	if err != nil || len(s.later) == 0 {
+		return b, err
+	}
+	more, err := json.Marshal(s.later)
+	if err != nil {
+		return nil, err
+	}
+	return append(append(b[:len(b)-1], ','), more[1:]...), nil
 }
 
 // maxRecipients keeps a mistake from mailing a whole address book.
@@ -141,24 +189,7 @@ func (f File) Save(_ context.Context, s Settings) error {
 	if err != nil {
 		return err
 	}
-	// Written aside and renamed, so a crash never leaves half a file.
-	tmp, err := os.CreateTemp(filepath.Dir(f.Path), ".settings-*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(tmp.Name())
-	if err := tmp.Chmod(0o600); err != nil {
-		tmp.Close()
-		return err
-	}
-	if _, err := tmp.Write(b); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	return os.Rename(tmp.Name(), f.Path)
+	return disk.Replace(f.Path, b, 0o600)
 }
 
 // secretKey is where the settings sit in the Secret.
@@ -208,8 +239,10 @@ func (s Secret) Save(ctx context.Context, st Settings) error {
 	if err != nil {
 		return err
 	}
-	patch, _ := json.Marshal(map[string]any{"data": map[string]string{secretKey: base64.StdEncoding.EncodeToString(b)}})
-	if _, err := s.Kube.Send(ctx, http.MethodPatch, s.path(), "application/merge-patch+json", patch, 1<<20); err != nil {
+	// The answer, the Secret as it is now, is not read: it is larger than
+	// the settings, and too large an answer is no failed save.
+	patch := map[string]any{"data": map[string]string{secretKey: base64.StdEncoding.EncodeToString(b)}}
+	if err := s.Kube.Patch(ctx, s.path(), "application/merge-patch+json", patch); err != nil {
 		if kube.IsNotFound(err) {
 			return fmt.Errorf("%s does not exist; create it (deploy/server/settings-secret.yaml)", s.Where())
 		}

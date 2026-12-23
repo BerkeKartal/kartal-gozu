@@ -101,10 +101,12 @@ func appendLimited(buf, data []byte, limit int, truncated *bool) []byte {
 	return append(buf, data...)
 }
 
-// exitCode reads the status message of the exec stream.
+// exitCode reads the status message of the exec stream. The API server
+// always sends one, of success too: without it the connection was closed on
+// the way, and nobody knows how the command ended.
 func exitCode(status []byte) (int, error) {
 	if len(status) == 0 {
-		return 0, nil
+		return -1, errors.New("exec stream: closed before it said how the command ended")
 	}
 	var st struct {
 		Status  string `json:"status"`

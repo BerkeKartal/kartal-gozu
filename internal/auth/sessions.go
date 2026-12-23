@@ -29,6 +29,8 @@ type Sessions struct {
 	now func() time.Time
 	mu  sync.Mutex
 	all map[string]session
+	// signing are the sign-ins under way; see SigningIn.
+	signing map[*SignIn]struct{}
 }
 
 type session struct {
@@ -63,8 +65,80 @@ func NewSessions(ttl time.Duration) *Sessions {
 	return &Sessions{ttl: ttl, now: time.Now, all: map[string]session{}}
 }
 
+// SignIn is a sign-in under way: from before the password is checked, which
+// takes a while, until there is a session. A user whose sessions are ended
+// meanwhile, as their account was disabled or their role changed, must not
+// get one from what was read before.
+type SignIn struct {
+	s     *Sessions
+	ended []func(User) bool
+}
+
+// SigningIn is called before a name and password are checked; Done is
+// called once the sign-in is over, whatever came of it.
+func (s *Sessions) SigningIn() *SignIn {
+	in := &SignIn{s: s}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.signing == nil {
+		s.signing = map[*SignIn]struct{}{}
+	}
+	s.signing[in] = struct{}{}
+	return in
+}
+
+// Create starts a session for u, unless theirs were ended since the
+// sign-in began or was last refused one: the password must then be checked
+// again.
+func (in *SignIn) Create(u User) (token string, expires time.Time, ok bool) {
+	in.s.mu.Lock()
+	defer in.s.mu.Unlock()
+	ended := in.ended
+	in.ended = nil
+	for _, of := range ended {
+		if of(u) {
+			return "", time.Time{}, false
+		}
+	}
+	token, expires = in.s.create(u)
+	return token, expires, true
+}
+
+// Done ends the sign-in.
+func (in *SignIn) Done() {
+	in.s.mu.Lock()
+	defer in.s.mu.Unlock()
+	delete(in.s.signing, in)
+}
+
+// end signs out the sessions f picks, but the one of keep, and notes it for
+// the sign-ins under way; the lock is held.
+func (s *Sessions) end(f func(User) bool, keep string) int {
+	for in := range s.signing {
+		in.ended = append(in.ended, f)
+	}
+	n := 0
+	for t, ses := range s.all {
+		if t != keep && f(ses.user) {
+			delete(s.all, t)
+			n++
+		}
+	}
+	return n
+}
+
+func named(name string) func(User) bool {
+	return func(u User) bool { return strings.EqualFold(u.Name, name) }
+}
+
 // Create starts a session for u.
 func (s *Sessions) Create(u User) (string, time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.create(u)
+}
+
+func (s *Sessions) create(u User) (string, time.Time) {
 	b := make([]byte, 32)
 	if _, err := rand.Read(b); err != nil {
 		panic(err)
@@ -72,16 +146,29 @@ func (s *Sessions) Create(u User) (string, time.Time) {
 	token := sessionPrefix + hex.EncodeToString(b)
 	now := s.now()
 	expires := now.Add(s.ttl)
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	var own []string
 	for t, ses := range s.all {
-		if now.After(ses.expires) {
+		switch {
+		case now.After(ses.expires):
+			delete(s.all, t)
+		case strings.EqualFold(ses.user.Name, u.Name):
+			own = append(own, t)
+		}
+	}
+	if over := len(own) - maxUserSessions + 1; over > 0 {
+		sort.Slice(own, func(i, j int) bool { return s.all[own[i]].created.Before(s.all[own[j]].created) })
+		for _, t := range own[:over] {
 			delete(s.all, t)
 		}
 	}
 	s.all[token] = session{user: u, created: now, expires: expires}
 	return token, expires
 }
+
+// maxUserSessions is how many sessions a user may have: a script that
+// signs in for every call it makes ends its oldest ones, rather than
+// filling the server's memory and the admins' list until they expire.
+const maxUserSessions = 100
 
 // List returns the live sessions, the newest first.
 func (s *Sessions) List() []SessionInfo {
@@ -127,14 +214,7 @@ func (s *Sessions) EndID(id string) (string, bool) {
 func (s *Sessions) EndWhere(f func(User) bool) int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	n := 0
-	for t, ses := range s.all {
-		if f(ses.user) {
-			delete(s.all, t)
-			n++
-		}
-	}
-	return n
+	return s.end(f, "")
 }
 
 // Lookup returns the user of a live session. A token is 256 random bits,
@@ -167,14 +247,7 @@ func (s *Sessions) End(token string) bool {
 func (s *Sessions) EndUser(name string) int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	n := 0
-	for t, ses := range s.all {
-		if strings.EqualFold(ses.user.Name, name) {
-			delete(s.all, t)
-			n++
-		}
-	}
-	return n
+	return s.end(named(name), "")
 }
 
 // EndOthers signs a user's sessions out but the one of keep, as when they
@@ -182,12 +255,5 @@ func (s *Sessions) EndUser(name string) int {
 func (s *Sessions) EndOthers(name, keep string) int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	n := 0
-	for t, ses := range s.all {
-		if t != keep && strings.EqualFold(ses.user.Name, name) {
-			delete(s.all, t)
-			n++
-		}
-	}
-	return n
+	return s.end(named(name), keep)
 }

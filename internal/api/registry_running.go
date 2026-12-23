@@ -230,7 +230,7 @@ func (s *Server) registryRunningVulnerable(w http.ResponseWriter, r *http.Reques
 // vulnerableRunningAlerts are the images with critical vulnerabilities
 // their projects do not allow that some workload runs: one alert an
 // image, saying where.
-func (s *Server) vulnerableRunningAlerts(ctx context.Context) ([]alert.Alert, error) {
+func (s *Server) vulnerableRunningAlerts(ctx context.Context) ([]runningAlert, error) {
 	rows, err := s.runningVulnerable(ctx, nil, "kartal-server")
 	if err != nil {
 		s.log.Warn("asking the registry about running images", "err", err)
@@ -238,7 +238,8 @@ func (s *Server) vulnerableRunningAlerts(ctx context.Context) ([]alert.Alert, er
 	}
 	type found struct {
 		critical int
-		places   []string
+		where    []string
+		places   []place
 	}
 	byImage := map[string]*found{}
 	var order []string
@@ -251,21 +252,22 @@ func (s *Server) vulnerableRunningAlerts(ctx context.Context) ([]alert.Alert, er
 			byImage[key] = &found{critical: r.Critical}
 			order = append(order, key)
 		}
-		byImage[key].places = append(byImage[key].places, r.Cluster+"/"+r.Namespace+" "+r.Workload)
+		byImage[key].where = append(byImage[key].where, r.Cluster+"/"+r.Namespace+" "+r.Workload)
+		byImage[key].places = append(byImage[key].places, place{r.Cluster, r.Namespace})
 	}
-	var out []alert.Alert
+	var out []runningAlert
 	for _, key := range order {
 		f := byImage[key]
-		where := f.places
+		where := f.where
 		more := ""
 		if len(where) > 5 {
 			more = fmt.Sprintf(" and %d more", len(where)-5)
 			where = where[:5]
 		}
 		repo, digest, _ := strings.Cut(key, "@")
-		out = append(out, alert.Alert{Kind: alert.RegistryVulnerableRunning, Severity: "warning",
+		out = append(out, runningAlert{places: f.places, Alert: alert.Alert{Kind: alert.RegistryVulnerableRunning, Severity: "warning",
 			Object: repo + "@" + strings.TrimPrefix(digest, "sha256:")[:12],
-			Detail: fmt.Sprintf("%d critical vulnerabilities its project does not allow; runs in %s%s", f.critical, strings.Join(where, ", "), more)})
+			Detail: fmt.Sprintf("%d critical vulnerabilities its project does not allow; runs in %s%s", f.critical, strings.Join(where, ", "), more)}})
 	}
 	return out, nil
 }

@@ -13,6 +13,7 @@ import (
 var (
 	errSecurityDisabled = errors.New("security scans are disabled on this agent (KARTAL_SECURITY_SCAN=false)")
 	errSecurityRunning  = errors.New("a security scan is running on this agent already")
+	errLimited          = errors.New("limited by KARTAL_NAMESPACES")
 )
 
 // configMapPage is how many ConfigMaps a security scan reads at once.
@@ -34,11 +35,16 @@ func (e *Executor) securityScan(ctx context.Context) (string, error) {
 	start := e.now()
 	s := posture.New(posture.Options{Key: e.SecurityKey})
 	skip := func(what string, err error) {
-		why := err.Error()
-		if kube.IsForbidden(err) {
-			why = "the agent may not read them"
+		switch {
+		case kube.IsForbidden(err):
+			s.Skip(what + ": the agent may not read them")
+		case kube.IsNotFound(err), errors.Is(err, errLimited):
+			s.Skip(what + ": " + err.Error())
+		default:
+			// It may be read the next time: what is not found now was not
+			// put right for that.
+			s.Miss(what + ": " + err.Error())
 		}
-		s.Skip(what + ": " + why)
 	}
 
 	nss, names, err := e.securityNamespaces(ctx)
@@ -77,10 +83,15 @@ func (e *Executor) securityScan(ctx context.Context) (string, error) {
 	// namespace before any is scanned: a variable set to one, or to
 	// namespace/name of one in a namespace scanned later, names it and holds
 	// no secret. An agent that may not list Secrets scans without them.
+	secretsSkipped := false
 	for _, ns := range names {
 		metas, err := kube.ListMeta(ctx, e.Kube, "/api/v1/namespaces/"+kube.Seg(ns)+"/secrets", 0)
 		if kube.IsForbidden(err) {
 			break
+		}
+		if err != nil && !kube.IsNotFound(err) && !secretsSkipped {
+			secretsSkipped = true
+			skip("the Secrets' names (one that is named may be taken for a secret)", err)
 		}
 		secretNames := make([]string, 0, len(metas))
 		for _, m := range metas {
@@ -194,7 +205,7 @@ func (e *Executor) securityRoles(ctx context.Context, names []string, skip func(
 		}
 	} else {
 		s := "ClusterRoles and their bindings: the agent sees only some namespaces"
-		skip(s, errors.New("limited by KARTAL_NAMESPACES"))
+		skip(s, errLimited)
 	}
 	if rb.Roles, err = listScoped[posture.Role](ctx, e, rbac, "roles", names); err != nil {
 		skip("Roles", err)

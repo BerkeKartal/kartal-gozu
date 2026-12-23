@@ -99,7 +99,7 @@ func (d *DataSource) Normalize() error {
 
 // Validate tells what is wrong with a source, if anything.
 func (d DataSource) Validate() error {
-	if d.Name == "" || len(d.Name) > 100 || strings.IndexFunc(d.Name, unicode.IsControl) >= 0 {
+	if d.Name == "" || longer(d.Name, 100) || strings.IndexFunc(d.Name, unicode.IsControl) >= 0 {
 		return errors.New("give the source a name of up to 100 characters")
 	}
 	if d.Type != SourcePrometheus && d.Type != SourceElasticsearch {

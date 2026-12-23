@@ -202,6 +202,32 @@ func TestReplicatePlatformsAndReferrers(t *testing.T) {
 	if got := e.db.Referrers("shop/proxy", up.arm, ""); len(got) != 1 || got[0].Kind != "sbom" {
 		t.Errorf("the SBOM here: %+v", got)
 	}
+	// Signed after it was copied: the signature comes with the next run,
+	// though the image is here already, and with no dry run.
+	sig := []byte(strings.Replace(string(sbom), "application/spdx+json", "application/vnd.dev.cosign.artifact.sig.v1+json", 1))
+	if a := up.do("PUT", "/v2/infra/proxy/manifests/"+blobstore.Digest(sig), ci, sig, "Content-Type", manifest.OCIManifest); a.code != 201 {
+		t.Fatalf("signature: %d %s", a.code, a.body)
+	}
+	for _, dry := range []bool{true, false} {
+		if rep, err := e.reg.Replicate(ctx, refs.ID, dry, "root", nil); err != nil || rep.Present != 1 || rep.Copied != 0 || len(rep.Items) != 0 {
+			t.Fatalf("signed since, dry run %v: %+v %v", dry, rep, err)
+		}
+		if got := e.db.Referrers("shop/proxy", up.arm, ""); (len(got) == 2) == dry {
+			t.Errorf("signed since, dry run %v: %+v", dry, got)
+		}
+	}
+	// One that cannot be copied is told of.
+	more := up.pushBlob("infra/proxy", ci, []byte(`{"spdxVersion":"SPDX-2.4"}`))
+	gone := []byte(strings.Replace(string(sbom), doc, more, 1))
+	if a := up.do("PUT", "/v2/infra/proxy/manifests/"+blobstore.Digest(gone), ci, gone, "Content-Type", manifest.OCIManifest); a.code != 201 {
+		t.Fatalf("another: %d %s", a.code, a.body)
+	}
+	tiny := int64(1)
+	e.db.UpdateProject("shop", meta.ProjectChange{Quota: &tiny}, "root")
+	if rep, err := e.reg.Replicate(ctx, refs.ID, false, "root", nil); err != nil || rep.Present != 1 || len(rep.Items) != 1 ||
+		rep.Items[0].Result != itemPresent || !strings.Contains(rep.Items[0].Error, "signatures and SBOMs") {
+		t.Errorf("a signature over the quota: %+v %v", rep, err)
+	}
 }
 
 func TestReplicateQuotaAndSourceTrouble(t *testing.T) {

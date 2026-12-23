@@ -56,7 +56,7 @@ func (c *Check) Normalize() error {
 
 // Validate tells what is wrong with a check, if anything.
 func (c Check) Validate() error {
-	if c.Name == "" || len(c.Name) > 100 || strings.IndexFunc(c.Name, unicode.IsControl) >= 0 {
+	if c.Name == "" || longer(c.Name, 100) || strings.IndexFunc(c.Name, unicode.IsControl) >= 0 {
 		return errors.New("the name must be 1 to 100 characters on one line")
 	}
 	u, err := url.Parse(c.URL)
@@ -75,7 +75,7 @@ func (c Check) Validate() error {
 	if c.Status != 0 && (c.Status < 100 || c.Status > 599) {
 		return fmt.Errorf("%d is not an HTTP status code", c.Status)
 	}
-	if len(c.Contains) > 200 {
+	if longer(c.Contains, 200) {
 		return errors.New("the text to look for may be at most 200 characters")
 	}
 	return nil

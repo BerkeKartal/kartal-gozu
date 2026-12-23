@@ -9,8 +9,10 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"path/filepath"
@@ -18,6 +20,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/BerkeKartal/kartal-gozu/internal/disk"
 )
 
 // Sample is one value to store.
@@ -77,9 +81,56 @@ type head struct {
 	byKey   map[string]uint32
 	open    []*encoder
 	lastT   []int64
-	seriesW *os.File
-	chunksW *os.File
-	end     int64 // of the whole records in the chunks file
+	seriesW *appendFile
+	chunksW *appendFile
+}
+
+// appendFile is a file written at its end alone, a whole record at a time.
+// A write that fails halfway, as on a full disk, is taken back: records
+// after a torn one would be sought in the wrong place, and lost when the
+// store is next opened.
+type appendFile struct {
+	f    diskFile
+	end  int64 // of the whole records
+	torn bool  // more than end is there still
+}
+
+// diskFile is what appendFile needs of an *os.File.
+type diskFile interface {
+	io.WriteCloser
+	Truncate(size int64) error
+	Sync() error
+}
+
+func openAppend(path string) (*appendFile, error) {
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	if err != nil {
+		return nil, err
+	}
+	st, err := f.Stat()
+	if err != nil {
+		f.Close()
+		return nil, err
+	}
+	return &appendFile{f: f, end: st.Size()}, nil
+}
+
+func (a *appendFile) append(b []byte) error {
+	if a.torn {
+		if err := a.f.Truncate(a.end); err != nil {
+			return err
+		}
+		a.torn = false
+	}
+	n, err := a.f.Write(b)
+	if err == nil {
+		a.end += int64(n)
+		return nil
+	}
+	if n > 0 {
+		a.torn = a.f.Truncate(a.end) != nil
+	}
+	return err
 }
 
 func openHead(root, day string) (*head, error) {
@@ -91,21 +142,28 @@ func openHead(root, day string) (*head, error) {
 	// Today changes; an index made for it before, when the clock was
 	// ahead, would not fit any more.
 	os.Remove(filepath.Join(dir, indexFile))
-	if err := trimPartialLine(sp); err != nil {
-		return nil, err
-	}
-	series, err := readSeries(sp)
+	series, lines, err := readSeries(sp)
 	if err != nil {
 		return nil, err
 	}
-	end, err := scanChunks(cp, series)
+	end, orphans, err := scanChunks(cp, series)
 	if err != nil {
 		return nil, err
 	}
-	// A record a crash cut short would sit between the old and new ones.
-	if fileSize(cp) > end {
-		if err := os.Truncate(cp, end); err != nil {
-			return nil, err
+	// The next series would take the numbers of those whose lines are gone,
+	// and with them their samples.
+	if err := disown(cp, orphans); err != nil {
+		return nil, err
+	}
+	// What a crash cut short would sit between the old and the new.
+	for _, f := range []struct {
+		path  string
+		whole int64
+	}{{sp, lines}, {cp, end}} {
+		if fileSize(f.path) > f.whole {
+			if err := os.Truncate(f.path, f.whole); err != nil {
+				return nil, err
+			}
 		}
 	}
 	h := &head{
@@ -113,7 +171,6 @@ func openHead(root, day string) (*head, error) {
 		byKey: make(map[string]uint32, len(series)),
 		open:  make([]*encoder, len(series)),
 		lastT: make([]int64, len(series)),
-		end:   end,
 	}
 	for i, s := range series {
 		h.byKey[s.labels.key()] = uint32(i)
@@ -122,11 +179,11 @@ func openHead(root, day string) (*head, error) {
 			h.lastT[i] = max(h.lastT[i], c.maxT)
 		}
 	}
-	if h.seriesW, err = os.OpenFile(sp, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644); err != nil {
+	if h.seriesW, err = openAppend(sp); err != nil {
 		return nil, err
 	}
-	if h.chunksW, err = os.OpenFile(cp, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644); err != nil {
-		h.seriesW.Close()
+	if h.chunksW, err = openAppend(cp); err != nil {
+		h.seriesW.f.Close()
 		return nil, err
 	}
 	// The chunks the last flush left open, unless the store was closed;
@@ -140,8 +197,8 @@ func openHead(root, day string) (*head, error) {
 				continue
 			}
 			if err := h.add(uint32(c.id), p.T, p.V); err != nil {
-				h.seriesW.Close()
-				h.chunksW.Close()
+				h.seriesW.f.Close()
+				h.chunksW.f.Close()
 				return nil, err
 			}
 		}
@@ -149,16 +206,23 @@ func openHead(root, day string) (*head, error) {
 	return h, nil
 }
 
-// trimPartialLine drops a series line that a crash left half written.
-func trimPartialLine(path string) error {
-	b, err := os.ReadFile(path)
-	if errors.Is(err, os.ErrNotExist) || len(b) == 0 || b[len(b)-1] == '\n' {
+// disown marks the chunks beginning there as no series'.
+func disown(path string, at []int64) error {
+	if len(at) == 0 {
 		return nil
 	}
+	f, err := os.OpenFile(path, os.O_WRONLY, 0)
 	if err != nil {
 		return err
 	}
-	return os.Truncate(path, int64(bytes.LastIndexByte(b, '\n')+1))
+	defer f.Close()
+	id := binary.LittleEndian.AppendUint32(nil, noSeries)
+	for _, off := range at {
+		if _, err := f.WriteAt(id, off+2); err != nil {
+			return err
+		}
+	}
+	return f.Sync()
 }
 
 func (h *head) append(s Sample, t int64) error {
@@ -177,7 +241,7 @@ func (h *head) append(s Sample, t int64) error {
 			s.Type = "untyped"
 		}
 		id = uint32(len(h.series))
-		if _, err := fmt.Fprintf(h.seriesW, "%d\t%s\t%s\n", id, s.Type, labels); err != nil {
+		if err := h.seriesW.append(fmt.Appendf(nil, "%d\t%s\t%s\n", id, s.Type, labels)); err != nil {
 			return err
 		}
 		h.series = append(h.series, blockSeries{labels: s.Labels, typ: s.Type})
@@ -213,13 +277,13 @@ func (h *head) cut(id uint32) error {
 	if err := writeRecord(&buf, id, e.minT, e.t, e.n, e.bytes()); err != nil {
 		return err
 	}
-	if _, err := h.chunksW.Write(buf.Bytes()); err != nil {
+	off := h.chunksW.end + recordHeader
+	if err := h.chunksW.append(buf.Bytes()); err != nil {
 		return err
 	}
 	h.series[id].chunks = append(h.series[id].chunks, chunkRef{
-		off: h.end + recordHeader, length: uint32(len(e.bytes())), minT: e.minT, maxT: e.t, count: uint16(e.n),
+		off: off, length: uint32(len(e.bytes())), minT: e.minT, maxT: e.t, count: uint16(e.n),
 	})
-	h.end += int64(buf.Len())
 	h.open[id] = nil
 	return nil
 }
@@ -229,10 +293,10 @@ func (h *head) cut(id uint32) error {
 // chunk of a minute's samples would hold a ref in memory all day, and
 // take a read of its own.
 func (h *head) flush() error {
-	if err := h.seriesW.Sync(); err != nil {
+	if err := h.seriesW.f.Sync(); err != nil {
 		return err
 	}
-	if err := h.chunksW.Sync(); err != nil {
+	if err := h.chunksW.f.Sync(); err != nil {
 		return err
 	}
 	tmp, err := os.CreateTemp(h.dir, ".open-*")
@@ -252,7 +316,11 @@ func (h *head) flush() error {
 	if err := w.close(); err != nil {
 		return err
 	}
-	return os.Rename(tmp.Name(), filepath.Join(h.dir, openFile))
+	if err := os.Rename(tmp.Name(), filepath.Join(h.dir, openFile)); err != nil {
+		return err
+	}
+	disk.SyncDir(h.dir)
+	return nil
 }
 
 // cutOpen writes every open chunk to the day's file and syncs the files.
@@ -264,18 +332,18 @@ func (h *head) cutOpen() error {
 			}
 		}
 	}
-	if err := h.seriesW.Sync(); err != nil {
+	if err := h.seriesW.f.Sync(); err != nil {
 		return err
 	}
-	return h.chunksW.Sync()
+	return h.chunksW.f.Sync()
 }
 
 // closeWriters cuts the open chunks, the day being over or the store
 // closing, and closes today's files.
 func (h *head) closeWriters() error {
 	err := h.cutOpen()
-	h.seriesW.Close()
-	h.chunksW.Close()
+	h.seriesW.f.Close()
+	h.chunksW.f.Close()
 	if err == nil {
 		// Every sample is in the chunks file now.
 		os.Remove(filepath.Join(h.dir, openFile))
@@ -306,6 +374,8 @@ type DB struct {
 	mu   sync.RWMutex // held exclusively to change days: rollover, delete, close
 	hmu  sync.Mutex   // guards the head's contents
 	head *head
+	// unfinished are the days finishDays could not finish.
+	unfinished []string
 
 	cmu   sync.Mutex
 	cache map[string]*block
@@ -325,15 +395,23 @@ func openAt(dir string, now time.Time) (*DB, error) {
 		return nil, err
 	}
 	cleanLeftovers(dir)
+	left := finishDays(dir, dayOf(now.UnixMilli()))
 	h, err := openHead(dir, dayOf(now.UnixMilli()))
 	if err != nil {
 		return nil, err
 	}
-	return &DB{root: dir, head: h, cache: map[string]*block{}}, nil
+	return &DB{root: dir, head: h, unfinished: left, cache: map[string]*block{}}, nil
 }
 
 // cleanLeftovers finishes or undoes a rewrite that a crash interrupted.
 func cleanLeftovers(root string) {
+	// Files a day's were being written aside in.
+	for _, name := range []string{".open-*", ".index-*"} {
+		left, _ := filepath.Glob(filepath.Join(root, "*", name))
+		for _, f := range left {
+			os.Remove(f)
+		}
+	}
 	entries, _ := os.ReadDir(root)
 	for _, e := range entries {
 		name := e.Name()
@@ -349,6 +427,32 @@ func cleanLeftovers(root string) {
 			}
 		}
 	}
+}
+
+// finishDays puts the chunks still filling into the files of days that are
+// over: those a server that crashed, and was up again only the day after,
+// left aside, as only today's are read from there. A day it cannot finish,
+// as on a full disk, stays as it is, and is one of those it returns.
+func finishDays(root, today string) (left []string) {
+	entries, _ := os.ReadDir(root)
+	for _, e := range entries {
+		day := e.Name()
+		if _, err := time.Parse(dayLayout, day); err != nil || day >= today || fileSize(filepath.Join(root, day, openFile)) == 0 {
+			continue
+		}
+		h, err := openHead(root, day)
+		if err != nil {
+			left = append(left, day)
+			continue
+		}
+		if h.closeWriters() == nil {
+			writeIndex(h.dir, h.series)
+		} else {
+			left = append(left, day)
+		}
+		h.block.close()
+	}
+	return left
 }
 
 func dayOf(ms int64) string { return time.UnixMilli(ms).UTC().Format(dayLayout) }
@@ -379,15 +483,21 @@ func (db *DB) Append(at time.Time, samples []Sample) error {
 	db.hmu.Lock()
 	defer db.hmu.Unlock()
 	skipped := map[error]int{}
+	var failed error
 	for _, s := range samples {
 		err := db.head.append(s, t)
 		if err == ErrDaySeries || err == ErrLabelsTooLong {
 			skipped[err]++
 			continue
 		}
-		if err != nil {
-			return err
+		// A series that cannot be written, as on a full disk, does not
+		// stop the others, which fill up in memory meanwhile.
+		if err != nil && failed == nil {
+			failed = err
 		}
+	}
+	if failed != nil {
+		return failed
 	}
 	for _, e := range []error{ErrDaySeries, ErrLabelsTooLong} {
 		if n := skipped[e]; n > 0 {
@@ -406,6 +516,11 @@ func (db *DB) rollover(day string) error {
 	db.hmu.Lock()
 	defer db.hmu.Unlock()
 	old := db.head
+	// Where the open chunks cannot be written, as on a full disk, the day
+	// goes on until they can: they are in memory alone.
+	if err := old.cutOpen(); err != nil {
+		return err
+	}
 	err := old.closeWriters()
 	old.block.close()
 	// The day is over: its index lets queries find its chunks without
@@ -423,15 +538,27 @@ func (db *DB) rollover(day string) error {
 // Flush writes today's open chunks to disk, beside the full ones.
 func (db *DB) Flush() error {
 	db.mu.RLock()
-	defer db.mu.RUnlock()
 	db.hmu.Lock()
-	defer db.hmu.Unlock()
-	return db.head.flush()
+	err := db.head.flush()
+	db.hmu.Unlock()
+	left := len(db.unfinished)
+	db.mu.RUnlock()
+	if err == nil && left > 0 {
+		// The disk takes what it is given again.
+		db.mu.Lock()
+		defer db.mu.Unlock()
+		for _, day := range db.unfinished {
+			db.cacheDrop(day)
+		}
+		db.unfinished = finishDays(db.root, db.head.day)
+	}
+	return err
 }
 
-// Run flushes every so often until ctx ends; closing the store is left to
-// the caller, once nothing writes to it any more.
-func (db *DB) Run(ctx context.Context, every time.Duration) {
+// Run flushes every so often until ctx ends, and tells failed of a flush
+// that did not work; closing the store is left to the caller, once nothing
+// writes to it any more.
+func (db *DB) Run(ctx context.Context, every time.Duration, failed func(error)) {
 	t := time.NewTicker(every)
 	defer t.Stop()
 	for {
@@ -439,7 +566,9 @@ func (db *DB) Run(ctx context.Context, every time.Duration) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			db.Flush()
+			if err := db.Flush(); err != nil {
+				failed(err)
+			}
 		}
 	}
 }
@@ -825,11 +954,17 @@ func (db *DB) Delete(from, to int64) (DeleteResult, error) {
 	for _, day := range db.days(from, to) {
 		start, end := dayBounds(day)
 		dir := filepath.Join(db.root, day)
-		isHead := day == headDay
+		isHead, whole := day == headDay, from <= start && to >= end
 		var b *block
 		if isHead {
+			// Today's open chunks are written first: where they cannot be, as
+			// on a full disk, today stays as it is. A day that goes whole
+			// needs none of them, and makes room.
+			if err := db.head.cutOpen(); err != nil && !whole {
+				return res, err
+			}
 			reopened = false
-			if err := db.head.closeWriters(); err != nil {
+			if err := db.head.closeWriters(); err != nil && !whole {
 				return res, err
 			}
 			db.head.block.close()
@@ -837,7 +972,7 @@ func (db *DB) Delete(from, to int64) (DeleteResult, error) {
 		} else {
 			db.cacheDrop(day)
 		}
-		if from <= start && to >= end {
+		if whole {
 			if err := os.RemoveAll(dir); err != nil {
 				return res, err
 			}
@@ -868,6 +1003,8 @@ func (db *DB) Delete(from, to int64) (DeleteResult, error) {
 			reopened = true
 		}
 	}
+	// What was deleted must not come back when the power goes now.
+	disk.SyncDir(db.root)
 	res.Freed = before - db.bytes()
 	return res, nil
 }
@@ -926,12 +1063,17 @@ func (db *DB) compactHead() (string, error) {
 	if frag, err := h.block.fragmented(); err != nil || !frag {
 		return "", err
 	}
-	if err := h.closeWriters(); err != nil {
+	// Before the files are closed: where the open chunks cannot be written,
+	// as on a full disk, today goes on as it was.
+	if err := h.cutOpen(); err != nil {
 		return "", err
 	}
+	err := h.closeWriters()
 	h.block.close()
-	// An empty range: every sample stays.
-	_, err := rewriteDay(h.dir, h.block, math.MaxInt64, math.MinInt64)
+	if err == nil {
+		// An empty range: every sample stays.
+		_, err = rewriteDay(h.dir, h.block, math.MaxInt64, math.MinInt64)
+	}
 	// Whatever happened, today must take samples again.
 	nh, herr := openHead(db.root, h.day)
 	if herr != nil {

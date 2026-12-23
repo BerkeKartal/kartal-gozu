@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -279,5 +280,83 @@ func TestS3EmptyBlob(t *testing.T) {
 	defer r.Close()
 	if b, err := io.ReadAll(r); err != nil || len(b) != 0 {
 		t.Errorf("%q %v", b, err)
+	}
+}
+
+// A request answered before its body was all sent is tried again from the
+// body's start, whatever the try before still sends of it.
+func TestS3RetryDuringTheUpload(t *testing.T) {
+	body := bytes.Repeat([]byte("0123456789abcdef"), 512<<10) // 8 MiB
+	d := Digest(body)
+	var tries atomic.Int32
+	var got atomic.Value
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodHead {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		if tries.Add(1) < 4 {
+			// Slow down, said before the body was read.
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		b, _ := io.ReadAll(r.Body)
+		got.Store(Digest(b))
+	}))
+	defer srv.Close()
+	s, err := NewS3(S3Config{Endpoint: srv.URL, Bucket: "kartal", AccessKey: "a", SecretKey: "s", PathStyle: true, Staging: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Put(d, body); err != nil {
+		t.Fatal(err)
+	}
+	if got.Load() != d {
+		t.Errorf("the bucket got %v", got.Load())
+	}
+}
+
+// lateSender is a bucket that asks to slow down before it read a body, whose
+// connection goes on reading it while the next try is under way.
+type lateSender struct {
+	first io.Reader
+	got   []byte
+}
+
+func (l *lateSender) RoundTrip(r *http.Request) (*http.Response, error) {
+	answer := func(code int) (*http.Response, error) {
+		return &http.Response{StatusCode: code, Header: http.Header{}, Body: http.NoBody, Request: r}, nil
+	}
+	switch {
+	case r.Method == http.MethodHead:
+		return answer(http.StatusNotFound)
+	case l.first == nil:
+		l.first = r.Body
+		return answer(http.StatusServiceUnavailable)
+	}
+	if _, err := io.CopyN(io.Discard, l.first, 5); err != nil {
+		return nil, err
+	}
+	var err error
+	l.got, err = io.ReadAll(r.Body)
+	if err != nil {
+		return nil, err
+	}
+	return answer(http.StatusOK)
+}
+
+func TestS3TriesDoNotShareABody(t *testing.T) {
+	s, err := NewS3(S3Config{Endpoint: "http://bucket.example.org", Bucket: "kartal", AccessKey: "a", SecretKey: "s", PathStyle: true, Staging: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	late := &lateSender{}
+	s.client = &http.Client{Transport: late}
+	body := []byte("0123456789abcdef")
+	if err := s.Put(Digest(body), body); err != nil {
+		t.Fatal(err)
+	}
+	if string(late.got) != string(body) {
+		t.Errorf("the second try sent %q", late.got)
 	}
 }

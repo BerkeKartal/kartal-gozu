@@ -113,7 +113,10 @@ export async function loadLogs(view, x, api, signal) {
 // go opens a page of the logs with a search. One with nothing in it is
 // "{}", since a page opened without a search shows the last one.
 function go(ui, view, s) {
-  location.hash = ui.routeHash({ view, x: encodeX(s) || '{}', rest: [] });
+  const to = ui.routeHash({ view, x: encodeX(s) || '{}', rest: [] });
+  // The same search again: its lines may be others by now.
+  if (to === location.hash) ui.refresh();
+  else location.hash = to;
 }
 
 // searchNamespaces are the namespaces the search of x keeps to (the last
@@ -159,8 +162,13 @@ function searchBar(view, s, ui, facets) {
   // How many lines each level has, the others' filters kept: a level the
   // search finds nothing of shows 0, so that "no lines" explains itself.
   const counts = facets ? Object.fromEntries((facets.level || []).map(v => [v.value, v.count])) : null;
-  const input = h('input', { type: 'search', class: 'mono lg-text', value: s.text, placeholder: t('lg.placeholder'), spellcheck: 'false',
-    'aria-label': t('lg.text'), onkeydown: e => { if (e.key === 'Enter') run(); } });
+  // What is typed and not searched for yet outlives a redraw, which live
+  // lines bring every two seconds.
+  const of = encodeX(s);
+  const typed = v => { lg.typed = { of, text: v }; };
+  const input = h('input', { type: 'search', class: 'mono lg-text', 'data-keep': 'lg-text',
+    value: lg.typed && lg.typed.of === of ? lg.typed.text : s.text, placeholder: t('lg.placeholder'), spellcheck: 'false',
+    'aria-label': t('lg.text'), oninput: e => typed(e.target.value), onkeydown: e => { if (e.key === 'Enter') run(); } });
   const range = h('select', { 'aria-label': t('lg.range'), onchange: () => run() },
     s.from ? h('option', { value: 'custom', selected: true }, customText(s, ui)) : null,
     RANGES.map(r => h('option', { value: r, selected: !s.from && r === s.range }, t('lg.last', r))));
@@ -168,6 +176,7 @@ function searchBar(view, s, ui, facets) {
     const next = { ...s, text: input.value.trim(), filters: { ...s.filters }, levels: [...s.levels] };
     if (range.value !== 'custom') Object.assign(next, { range: range.value, from: '', to: '' });
     if (change) change(next);
+    lg.typed = null;
     go(ui, view, next);
   };
   const levelChip = l => {
@@ -194,7 +203,7 @@ function searchBar(view, s, ui, facets) {
         ['timeout "connection refused"', 'lg.syn.words'], ['-healthz', 'lg.syn.not'], ['/ORA-\\d+/', 'lg.syn.regex'],
         ['status=500 user!=admin', 'lg.syn.field'], ['duration_ms>1000 code>=400', 'lg.syn.number'], ['path~^/api/', 'lg.syn.match'],
       ].map(([ex, k]) => h('tr', null, h('td', { class: 'mono' }, h('button', { type: 'button', class: 'link-button',
-        onclick: () => { input.value = (input.value ? input.value + ' ' : '') + ex.split(' ')[0]; input.focus(); } }, ex)), h('td', null, t(k))))))));
+        onclick: () => { input.value = (input.value ? input.value + ' ' : '') + ex.split(' ')[0]; typed(input.value); input.focus(); } }, ex)), h('td', null, t(k))))))));
 }
 
 function customText(s, ui) {
@@ -227,25 +236,50 @@ function num(n) {
   return Number(n || 0).toLocaleString();
 }
 
-function mergeLines(a, b) {
+// idOf tells a line from the others: a file has many of one moment, some as
+// long as each other.
+const idOf = l => l.s + ':' + l.t + ':' + l.m;
+
+function newestFirst(a, b) {
+  if (a.t.length !== b.t.length) return b.t.length - a.t.length;
+  return a.t < b.t ? 1 : a.t > b.t ? -1 : 0;
+}
+
+// mergeLines are the lines of a search with those asked for since, the
+// newest first, whenever each came.
+export function mergeLines(a, b) {
   const seen = new Set();
   const out = [];
-  for (const l of [...b.filter(x => lg.fresh.has(x)), ...a, ...b.filter(x => !lg.fresh.has(x))]) {
-    const k = l.s + ':' + l.t + ':' + l.m.length;
-    if (seen.has(k)) continue;
-    seen.add(k);
-    out.push(l);
+  for (const list of [b.filter(x => lg.fresh.has(x)), a, b.filter(x => !lg.fresh.has(x))]) {
+    const mine = list.filter(l => !seen.has(idOf(l)));
+    for (const l of mine) {
+      seen.add(idOf(l));
+      out.push(l);
+    }
   }
-  return out;
+  return out.sort(newestFirst);
 }
 
 // older adds the page of lines before the last one shown.
 async function older(lines, data, ui) {
   const last = lines[lines.length - 1];
+  const key = lg.key;
+  const page = to => ui.api('logs/search', { method: 'POST', body: query(data.s, { limit: PAGE, to, from: span(data.s).from }) });
   try {
-    const res = await ui.api('logs/search', { method: 'POST', body: query(data.s, { limit: PAGE, to: String(BigInt(last.t) - 1n),
-      from: span(data.s).from }) });
-    lg.extra.push(...res.lines);
+    // More of the last one's moment may not have fitted on the page.
+    let res = await page(last.t);
+    const shown = new Set(lines.map(idOf));
+    let more = res.lines.filter(l => !shown.has(idOf(l)));
+    if (!more.length) {
+      res = await page(String(BigInt(last.t) - 1n));
+      more = res.lines;
+    }
+    if (key !== lg.key) return; // another search by now
+    if (!more.length) {
+      ui.toast(ui.t('lg.none'));
+      return;
+    }
+    lg.extra.push(...more);
     lg.extraStreams = Object.assign(lg.extraStreams || {}, res.streams);
     ui.redraw();
   } catch (e) {
@@ -270,15 +304,19 @@ function timeOf(ns) {
   return p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds()) + '.' + p(d.getMilliseconds(), 3);
 }
 
+// lowered is text in lower case, letter for letter: the Turkish İ would
+// become two, and what comes after it be marked beside itself.
+const lowered = text => text.replace(/\u0130/g, 'i').toLowerCase();
+
 // words are the plain words of a search, to mark in the lines.
 function words(text) {
   return (text.match(/"[^"]+"|\S+/g) || []).filter(w => !w.startsWith('-') && !/^\/.*\/$/.test(w) && !/^[\w.@-]+(=|!=|~|[<>]=?)/.test(w))
-    .map(w => w.replace(/^"|"$/g, '').toLowerCase()).filter(w => w.length > 1);
+    .map(w => lowered(w.replace(/^"|"$/g, ''))).filter(w => w.length > 1);
 }
 
 function marked(h, text, ws) {
   if (!ws.length) return text;
-  const lower = text.toLowerCase();
+  const lower = lowered(text);
   const out = [];
   let i = 0;
   while (i < text.length) {
@@ -299,7 +337,7 @@ function marked(h, text, ws) {
 function lineRow(l, streams, data, ui) {
   const { h, t } = ui;
   const st = streams[l.s] || {};
-  const key = l.s + ':' + l.t;
+  const key = idOf(l);
   const open = lg.open.has(key);
   const ws = words(data.s.text);
   const multi = l.m.includes('\n');
@@ -322,7 +360,7 @@ function lineRow(l, streams, data, ui) {
 // the lines around it.
 function lineDetail(l, st, data, ui) {
   const { h, t } = ui;
-  const key = l.s + ':' + l.t;
+  const key = idOf(l);
   let fields = null;
   const trimmed = l.m.trim();
   if (trimmed.startsWith('{')) {
@@ -528,32 +566,54 @@ export function logFacets(view, data, ui) {
 
 // ---------------------------------------------------------------- live
 
-// The newest lines, every two seconds, on top of those shown.
+// LATE is how far back the live tail looks for lines that came late: a
+// server sends its own a little after another, or its clock is behind.
+const LATE = 20000;
+
+// The newest lines, every two seconds, on top of those shown; and every
+// third time those that came late, where their time puts them.
 function startLive(ui) {
   stopLive();
   lg.live = true;
+  const loop = lg.loop = {};
+  let turn = 0;
   const tick = async () => {
-    if (!lg.live) return;
+    if (!lg.live || lg.loop !== loop) return;
     if (ui.view() !== 'logsearch') {
       stopLive();
       return;
     }
     const data = ui.data();
     if (data && data.res && !data.error) {
+      const key = lg.key;
       const shown = mergeLines(data.res.lines, lg.extra);
       const newest = shown.length ? shown[0].t : nsOf(Date.now() - 5000);
+      const ask = extra => ui.api('logs/search', { method: 'POST', body: query(data.s, extra) });
       try {
-        const res = await ui.api('logs/search', { method: 'POST', body: query(data.s, { from: String(BigInt(newest) + 1n), to: '', asc: true, limit: 500 }) });
-        if (res.lines.length) {
-          const added = res.lines.reverse();
-          for (const l of added) lg.fresh.add(l);
-          lg.extra = [...added, ...lg.extra].slice(0, 3000);
-          lg.extraStreams = Object.assign(lg.extraStreams || {}, res.streams);
-          if (!ui.selecting()) ui.redraw();
+        const got = [await ask({ from: String(BigInt(newest) + 1n), to: '', asc: true, limit: 500 })];
+        // The newest first, as the rest: those of one moment too.
+        got[0].lines.reverse();
+        if (++turn % 3 === 0) {
+          // From now when that is earlier: a server whose clock is ahead
+          // would hide what the others say.
+          const at = Math.min(msOf(newest), Date.now()) - LATE;
+          got.push(await ask({ from: nsOf(at), to: newest, limit: 1000 }));
+        }
+        if (key === lg.key && lg.live && lg.loop === loop) {
+          const have = new Set(shown.map(idOf));
+          // What is older than a full page is on the next one, not late.
+          const last = shown.length >= PAGE ? shown[shown.length - 1] : null;
+          const added = got.flatMap(r => r.lines).filter(l => !have.has(idOf(l)) && !(last && newestFirst(l, last) > 0));
+          if (added.length) {
+            for (const l of added) lg.fresh.add(l);
+            lg.extra = [...added.sort(newestFirst), ...lg.extra].slice(0, 3000);
+            for (const r of got) lg.extraStreams = Object.assign(lg.extraStreams || {}, r.streams);
+            if (!ui.selecting()) ui.redraw();
+          }
         }
       } catch { /* the next tick tries again */ }
     }
-    lg.timer = setTimeout(tick, 2000);
+    if (lg.live && lg.loop === loop) lg.timer = setTimeout(tick, 2000);
   };
   lg.timer = setTimeout(tick, 500);
 }

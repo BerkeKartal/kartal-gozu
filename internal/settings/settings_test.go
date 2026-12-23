@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -101,7 +102,8 @@ func (f *fakeSecret) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		for k, v := range p.Data {
 			f.data[k] = v
 		}
-		w.Write([]byte("{}"))
+		// The Secret as it is now, as the API server answers.
+		json.NewEncoder(w).Encode(map[string]any{"data": f.data})
 	}
 }
 
@@ -177,6 +179,16 @@ func TestMailUpdate(t *testing.T) {
 	c.Password = nil
 	if v, _ := m.Update(context.Background(), c); !v.PasswordSet || m.keeper.Get().Email.Password != secret {
 		t.Error("the saved password was lost")
+	}
+	// It is not sent to another server, not even to try it.
+	other := c
+	other.Addr = "smtp.elsewhere.example:587"
+	var moved *InvalidError
+	if _, err := m.Update(context.Background(), other); !errors.As(err, &moved) || m.keeper.Get().Email.Addr != c.Addr {
+		t.Errorf("the saved password to another server: %v", err)
+	}
+	if err := m.Test(context.Background(), other, ""); !errors.As(err, &moved) || !strings.Contains(err.Error(), "server changed") {
+		t.Errorf("trying the saved password on another server: %v", err)
 	}
 	empty := ""
 	c.Password = &empty
@@ -315,5 +327,110 @@ func TestSettingsReadLate(t *testing.T) {
 	}
 	if !ch.Enabled() || k.LoadError() != "" || k.Get().Email.Addr != valid().Addr {
 		t.Errorf("after reading late: on=%v error=%q", ch.Enabled(), k.LoadError())
+	}
+}
+
+// Settings near the megabyte a Secret holds are answered with more than a
+// megabyte: they are saved all the same.
+func TestLargeSettingsAreSaved(t *testing.T) {
+	fake := &fakeSecret{exists: true, data: map[string]string{}}
+	srv := httptest.NewServer(fake)
+	defer srv.Close()
+	k := NewKeeper(context.Background(), Secret{Kube: kube.New(srv.URL, "", false), Namespace: "tools", Name: "kartal-server-settings"}, nil)
+	_, err := k.Update(context.Background(), func(s *Settings) error {
+		s.Dashboards = []Dashboard{{ID: "1", Title: "big", Description: strings.Repeat("x", 900<<10)}}
+		return nil
+	})
+	if err != nil || len(k.Get().Dashboards) != 1 {
+		t.Errorf("a large save: %v", err)
+	}
+}
+
+// slowStore is a store whose saves wait, as while the API server is stuck.
+type slowStore struct {
+	Memory
+	saving, goOn chan struct{}
+	err          error
+}
+
+func (s *slowStore) Save(ctx context.Context, _ Settings) error {
+	close(s.saving)
+	<-s.goOn
+	s.err = ctx.Err()
+	return s.err
+}
+
+// A slow save holds up no one who only reads the settings, as each sign-in
+// does; and it goes on when whoever asked for it leaves.
+func TestReadingDuringASlowSave(t *testing.T) {
+	store := &slowStore{saving: make(chan struct{}), goOn: make(chan struct{})}
+	k := NewKeeper(context.Background(), store, nil)
+	ctx, leave := context.WithCancel(context.Background())
+	saved := make(chan error, 1)
+	go func() {
+		_, err := k.Update(ctx, func(s *Settings) error { s.Checks = []Check{{ID: "1"}}; return nil })
+		saved <- err
+	}()
+	<-store.saving
+	read := make(chan int, 1)
+	go func() {
+		k.Module("registry")
+		k.LoadError()
+		read <- len(k.Get().Checks)
+	}()
+	select {
+	case n := <-read:
+		if n != 0 {
+			t.Error("a change shows before it is saved")
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("reading waits for the save")
+	}
+	leave()
+	close(store.goOn)
+	if err := <-saved; err != nil || len(k.Get().Checks) != 1 {
+		t.Errorf("the save, once whoever asked left: %v", err)
+	}
+}
+
+// Parts of the settings this version does not know, which a later one saved
+// before the server went back to this, are still there after a save.
+func TestWhatALaterVersionSavedIsKept(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "settings.json")
+	saved := `{"email": {"enabled": false, "addr": "a:1", "from": "", "to": null}, "users": [{"name": "ayse"}],
+		"gadgets": [{"id": "1", "deep": {"n": 12345678901234567890}}], "motto": "Üç <b>"}`
+	if err := os.WriteFile(path, []byte(saved), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	k := NewKeeper(context.Background(), File{Path: path}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	for range 2 {
+		if _, err := k.Update(context.Background(), func(s *Settings) error {
+			s.Users = append(s.Users, User{Name: "mert"})
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got struct {
+		Email   Email
+		Users   []User
+		Gadgets []struct {
+			ID   string
+			Deep map[string]json.Number
+		}
+		Motto string
+	}
+	if err := json.Unmarshal(b, &got); err != nil {
+		t.Fatalf("%v in %s", err, b)
+	}
+	if len(got.Gadgets) != 1 || got.Gadgets[0].Deep["n"] != "12345678901234567890" || got.Motto != "Üç <b>" {
+		t.Errorf("what it did not know: %s", b)
+	}
+	if len(got.Users) != 3 || got.Email.Addr != "a:1" {
+		t.Errorf("what it knows: %s", b)
 	}
 }

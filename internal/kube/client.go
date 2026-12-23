@@ -205,6 +205,45 @@ func IsForbidden(err error) bool {
 	return errors.As(err, &apiErr) && apiErr.Status == http.StatusForbidden
 }
 
+// GetTail returns the end of a plain-text response, the last keep bytes
+// of it at most, from the start of a line on; cut says whether more came
+// before. It reads no more than most bytes.
+func (c *Client) GetTail(ctx context.Context, path string, keep, most int64) (text string, cut bool, err error) {
+	resp, err := c.do(ctx, http.MethodGet, path, "*/*", "", nil)
+	if err != nil {
+		return "", false, err
+	}
+	defer resp.Body.Close()
+	return tailOf(io.LimitReader(resp.Body, most), int(keep))
+}
+
+func tailOf(r io.Reader, keep int) (text string, cut bool, err error) {
+	var buf []byte
+	part := make([]byte, 32<<10)
+	for {
+		n, err := r.Read(part)
+		buf = append(buf, part[:n]...)
+		if len(buf) > 2*keep {
+			buf, cut = append(buf[:0], buf[len(buf)-keep:]...), true
+		}
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return "", false, err
+		}
+	}
+	if len(buf) > keep {
+		buf, cut = buf[len(buf)-keep:], true
+	}
+	if cut {
+		if i := bytes.IndexByte(buf, '\n'); i >= 0 && i+1 < len(buf) {
+			buf = buf[i+1:]
+		}
+	}
+	return string(buf), cut, nil
+}
+
 // GetText returns a plain-text response (such as pod logs) capped at limit bytes.
 func (c *Client) GetText(ctx context.Context, path string, limit int64) (string, error) {
 	resp, err := c.do(ctx, http.MethodGet, path, "*/*", "", nil)

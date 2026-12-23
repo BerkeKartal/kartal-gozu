@@ -130,12 +130,13 @@ func (s *Server) registryUser(ctx context.Context, username, password string) (a
 		return auth.User{}, http.StatusUnauthorized
 	}
 	name := accountKey(username)
-	now := s.now()
-	if wait := s.throttle.wait(name, now); wait > 0 {
+	end, wait := s.throttle.begin(ctx, name, s.now)
+	if wait > 0 {
 		return auth.User{}, http.StatusTooManyRequests
 	}
+	defer end()
 	fail := func() (auth.User, int) {
-		s.throttle.failed(name, now)
+		s.throttle.failed(name, s.now())
 		return auth.User{}, http.StatusUnauthorized
 	}
 	// A token of KARTAL_USERS, or the admin token, as the password: people
@@ -219,9 +220,9 @@ func (s *Server) registryEvents(w http.ResponseWriter, r *http.Request) {
 }
 
 // registryRunning tells the registry what runs, or may run, in each
-// cluster: the images of its pods, workloads and CronJobs, which retention
-// keeps. A cluster that has sent nothing since the server started is not
-// known; the registry takes it at its last word.
+// cluster: the images of its pods, workloads, Jobs that have not ended and
+// CronJobs, which retention keeps. A cluster that has sent nothing since the
+// server started is not known; the registry takes it at its last word.
 func (s *Server) registryRunning(w http.ResponseWriter, r *http.Request) {
 	if !s.registrySecret(r) {
 		writeError(w, http.StatusUnauthorized, "the registry's shared secret is needed")
@@ -231,7 +232,10 @@ func (s *Server) registryRunning(w http.ResponseWriter, r *http.Request) {
 	for _, c := range s.st.Clusters() {
 		ci := registry.ClusterImages{Name: c.Name, Digests: []string{}, Refs: []string{}}
 		if snap := c.Snapshot; snap != nil {
-			ci.Known, ci.At = true, c.LastSeen.UTC()
+			// A list its agent could not read is not one of nothing: taken
+			// for that, retention would delete images that run.
+			ci.Known = !snap.Missed("pods", "deployments", "statefulsets", "daemonsets", "jobs", "cronjobs")
+			ci.At = c.LastSeen.UTC()
 			digests, refs := map[string]bool{}, map[string]bool{}
 			add := func(images ...string) {
 				for _, img := range images {
@@ -252,9 +256,14 @@ func (s *Server) registryRunning(w http.ResponseWriter, r *http.Request) {
 			}
 			for _, wl := range snap.Workloads {
 				add(wl.Images...)
+				add(wl.InitImages...)
+			}
+			for _, j := range snap.Jobs {
+				add(j.Images...)
 			}
 			for _, cj := range snap.CronJobs {
 				add(cj.Images...)
+				add(cj.InitImages...)
 			}
 			for d := range digests {
 				ci.Digests = append(ci.Digests, d)
@@ -287,7 +296,7 @@ func (s *Server) registryCall(r *http.Request, method, path string, query url.Va
 	if len(query) > 0 {
 		u += "?" + query.Encode()
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), registryWait(path))
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, method, u, rd)
 	if err != nil {
@@ -309,7 +318,35 @@ func (s *Server) registryCall(r *http.Request, method, path string, query url.Va
 	if err == nil && len(b) > maxRegistryAnswer {
 		return 0, nil, fmt.Errorf("the registry's answer to %s is larger than %d MiB", path, maxRegistryAnswer>>20)
 	}
+	if err == nil && resp.StatusCode == http.StatusUnauthorized {
+		s.log.Warn("the registry does not take this server's secret: KARTAL_REGISTRY_SECRET must be the same on both", "path", path)
+		status, b := refusedSecret("the image registry", "KARTAL_REGISTRY_SECRET")
+		return status, b, nil
+	}
 	return resp.StatusCode, b, err
+}
+
+// refusedSecret is what the server answers when one of its own programs
+// does not take the secret they share. Their 401 is about the server, not
+// about the person who asks: passed on, it would sign them out of the UI.
+func refusedSecret(who, env string) (int, []byte) {
+	b, _ := json.Marshal(map[string]string{"error": who + " does not take this server's secret: " + env + " must be the same on both"})
+	return http.StatusBadGateway, b
+}
+
+// MaxRegistryWait is the longest the server waits for the registry: a
+// little longer than the registry itself waits for others, whose trouble
+// would else be told as the registry's.
+const MaxRegistryWait = registry.AdminPatience + 5*time.Second
+
+// registryWait is how long a call of the registry's admin API may take: the
+// registry asks the sources it copies from, and tries the stores, while the
+// caller waits.
+func registryWait(path string) time.Duration {
+	if strings.HasPrefix(path, "/admin/v1/sources") || strings.HasPrefix(path, "/admin/v1/stores") {
+		return MaxRegistryWait
+	}
+	return 30 * time.Second
 }
 
 // maxRegistryAnswer is the most of an answer of the registry the server
@@ -320,7 +357,7 @@ func (s *Server) registryHTTP() *http.Client {
 	if s.cfg.RegistryHTTP != nil {
 		return s.cfg.RegistryHTTP
 	}
-	return &http.Client{Timeout: 30 * time.Second}
+	return http.DefaultClient
 }
 
 // relay answers with the registry's answer, or says it was not reached.
@@ -328,6 +365,10 @@ func (s *Server) relay(w http.ResponseWriter, r *http.Request, method, path stri
 	status, b, err := s.registryCall(r, method, path, query, body)
 	if err != nil {
 		s.log.Warn("the registry could not be reached", "path", path, "err", err)
+		if errors.Is(err, context.DeadlineExceeded) {
+			writeError(w, http.StatusGatewayTimeout, "the image registry did not answer in time")
+			return
+		}
 		writeError(w, http.StatusBadGateway, "the image registry could not be reached")
 		return
 	}
@@ -357,7 +398,8 @@ func (s *Server) registryProjectList(r *http.Request) ([]meta.ProjectInfo, error
 		return nil, fmt.Errorf("the registry answered %d", status)
 	}
 	var out []meta.ProjectInfo
-	return out, json.Unmarshal(b, &out)
+	err = json.Unmarshal(b, &out)
+	return out, err
 }
 
 // seesProject tells whether a user may see a project: a role in it, or a public

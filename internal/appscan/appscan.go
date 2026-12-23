@@ -376,7 +376,8 @@ func sleep(ctx context.Context, d time.Duration) error {
 }
 
 // tokenParts are a token and what of it an app may repeat: without its
-// scheme ("Bearer "), and a cookie's values.
+// scheme ("Bearer "), and a cookie's values; each also as an address holds
+// it.
 func tokenParts(v string) []string {
 	out := []string{v}
 	if _, rest, ok := strings.Cut(v, " "); ok && len(rest) >= 8 {
@@ -385,6 +386,13 @@ func tokenParts(v string) []string {
 	for _, c := range strings.Split(v, ";") {
 		if _, val, ok := strings.Cut(strings.TrimSpace(c), "="); ok && len(val) >= 8 {
 			out = append(out, val)
+		}
+	}
+	for _, p := range slices.Clone(out) {
+		for _, e := range []string{url.QueryEscape(p), url.PathEscape(p)} {
+			if !slices.Contains(out, e) {
+				out = append(out, e)
+			}
 		}
 	}
 	return out
@@ -527,6 +535,36 @@ var (
 		"archive": true, "publish": true, "unpublish": true, "enable": true, "activate": true, "toggle": true,
 		"accept": true, "decline": true, "deny": true, "grant": true, "promote": true, "demote": true,
 		"update": true, "save": true, "import": true, "sync": true, "migrate": true, "leave": true, "unfollow": true,
+		// Making a memory dump stops the app for a while.
+		"heapdump": true,
+		// The same in Turkish, its letters as foldTurkish writes them:
+		// delete, remove, sign out, close, cancel, approve, reject, send,
+		// stop, start, run, reset, clear, update, save, publish, block,
+		// lock, archive, transfer, pay.
+		"sil": true, "silme": true, "kaldir": true, "cikis": true, "cikisyap": true, "kapat": true, "oturumkapat": true,
+		"oturumukapat": true, "iptal": true, "iptalet": true, "onayla": true, "reddet": true, "gonder": true, "durdur": true,
+		"baslat": true, "calistir": true, "sifirla": true, "temizle": true, "guncelle": true, "kaydet": true, "yayinla": true,
+		"engelle": true, "kilitle": true, "arsivle": true, "aktar": true, "ode": true, "odemeyap": true,
+	}
+	// riskyWithin are those told also where they are run together with
+	// another word, before or after it (deleteuser, forcelogout), and
+	// riskyFirst those told before one alone (sendmail, resetpassword).
+	riskyWithin = []string{
+		"delete", "remove", "destroy", "logout", "logoff", "signout", "signoff", "truncate", "shutdown", "unsubscribe",
+		"uninstall", "deactivate", "terminate", "purge", "revoke", "reboot", "heapdump",
+	}
+	// In Turkish the deed comes last: siparisiptal, kullanicikaldir.
+	riskyLast  = []string{"kaldir", "iptal", "onayla", "reddet", "gonder", "sifirla", "temizle", "guncelle"}
+	riskyFirst = []string{
+		"disable", "enable", "cancel", "suspend", "restart", "approve", "reject", "withdraw", "confirm", "publish", "unpublish",
+		"archive", "activate", "transfer", "execute", "trigger", "update", "reset", "send",
+	}
+	// inflections are what follows such a word where it names a state, a
+	// list or someone, not a deed: deleted, cancellations, publishers.
+	inflections = map[string]bool{
+		"s": true, "d": true, "r": true, "rs": true, "ed": true, "er": true, "ers": true, "al": true, "als": true, "ing": true,
+		"led": true, "ling": true, "lation": true, "lations": true, "red": true, "ring": true, "ting": true, "ion": true,
+		"ions": true, "ation": true, "ations": true, "ment": true, "ments": true,
 	}
 	riskyPairs = [][2]string{{"log", "out"}, {"sign", "out"}, {"log", "off"}, {"sign", "off"}, {"shut", "down"}}
 )
@@ -534,7 +572,7 @@ var (
 func risky(s string) bool {
 	w := words(s)
 	for i, t := range w {
-		if riskyWords[t] {
+		if riskyWord(foldTurkish.Replace(t)) {
 			return true
 		}
 		if i+1 < len(w) && slices.Contains(riskyPairs, [2]string{t, w[i+1]}) {
@@ -543,6 +581,22 @@ func risky(s string) bool {
 	}
 	return false
 }
+
+func riskyWord(w string) bool {
+	if riskyWords[w] {
+		return true
+	}
+	before := func(v string) bool {
+		rest, ok := strings.CutPrefix(w, v)
+		return ok && !inflections[rest]
+	}
+	return slices.ContainsFunc(riskyWithin, func(v string) bool { return strings.HasSuffix(w, v) || before(v) }) ||
+		slices.ContainsFunc(riskyLast, func(v string) bool { return strings.HasSuffix(w, v) }) || slices.ContainsFunc(riskyFirst, before)
+}
+
+// foldTurkish writes the letters of Turkish that ASCII lacks as addresses
+// often do.
+var foldTurkish = strings.NewReplacer("ı", "i", "ş", "s", "ç", "c", "ğ", "g", "ü", "u", "ö", "o", "\u0307", "")
 
 // words splits text into its words, lower case: at what is not a letter
 // or a digit, and where camelCase starts one (userDelete: user, delete).

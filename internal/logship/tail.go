@@ -11,6 +11,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/BerkeKartal/kartal-gozu/internal/disk"
 )
 
 const (
@@ -43,6 +45,14 @@ type follow struct {
 	pending  *message
 	lastData time.Time
 	seen     bool // its path was found in the last look
+	// run counts the times the file had been read to its end and then
+	// gained more. base is the time of the last line of a program's own
+	// file, baseRun when that was read, and after how many have had the
+	// same since (plain).
+	run     int
+	base    int64
+	baseRun int
+	after   int64
 }
 
 // message is a line, or the lines of one message, waiting to be sent,
@@ -88,6 +98,8 @@ type Batch struct {
 	Bytes   int
 	Lines   int
 	commit  map[string]Position
+	// name is what it is sent as, however often.
+	name string
 }
 
 // Stream is the lines of one file in a batch.
@@ -201,6 +213,14 @@ func (t *Tailer) look(now time.Time) {
 		}
 		t.files[src.Path] = fw
 	}
+	// A file that is there still was missed, as when a directory could not
+	// be read: forgotten, all of it would be sent again.
+	for path, fw := range t.files {
+		if !fw.seen {
+			_, err := os.Stat(path)
+			fw.seen = !errors.Is(err, os.ErrNotExist)
+		}
+	}
 	t.started = true
 }
 
@@ -239,6 +259,11 @@ func (t *Tailer) readFile(fw *follow, b *Batch, max int, now time.Time) {
 			fw.off, fw.rest = 0, nil
 		}
 	}
+	if !fw.seen {
+		// Gone: what is left in it is all there will be.
+		t.drain(fw, b, max, now)
+		return
+	}
 	for b.Bytes < max {
 		n := t.readSome(fw, b, now)
 		if n == 0 {
@@ -246,7 +271,7 @@ func (t *Tailer) readFile(fw *follow, b *Batch, max int, now time.Time) {
 		}
 	}
 	// A message that got nothing more for a while is whole.
-	if (fw.pending != nil || fw.partial != nil) && (now.Sub(fw.lastData) >= settle || !fw.seen) {
+	if (fw.pending != nil || fw.partial != nil) && now.Sub(fw.lastData) >= settle {
 		t.flushPending(fw, b)
 	}
 }
@@ -279,6 +304,7 @@ func (t *Tailer) readSome(fw *follow, b *Batch, now time.Time) int {
 		return 0
 	}
 	if n == 0 {
+		fw.run++
 		return 0
 	}
 	start := fw.off - int64(len(fw.rest))
@@ -320,13 +346,7 @@ func (t *Tailer) line(fw *follow, raw []byte, start int64, b *Batch, now time.Ti
 		}
 	default:
 		r = record{text: string(raw)}
-		if ts, ok := plainTime(r.text, t.Loc); ok {
-			r.time = ts
-		} else if fw.pending != nil {
-			r.time = fw.pending.rec.time
-		} else {
-			r.time = now.UnixNano()
-		}
+		r.time = fw.plain(r.text, t.Loc, now)
 	}
 	// The pieces of a line the runtime split.
 	if fw.partial != nil {
@@ -350,6 +370,28 @@ func (t *Tailer) line(fw *follow, raw []byte, start int64, b *Batch, now time.Ti
 		b.add(fw.src, m.rec)
 	}
 	fw.pending = &message{start: start, rec: r, lines: 1}
+}
+
+// plain is the time of a line of a program's own file: the one it starts
+// with; without one, that of the line before when both were there to be read
+// at once, as when what a file held already is caught up on, and otherwise
+// now: it was written since the last look. Lines of the same time, as of
+// one second, get a nanosecond more each, which keeps their order.
+func (fw *follow) plain(text string, loc *time.Location, now time.Time) int64 {
+	ts, ok := plainTime(text, loc)
+	if !ok {
+		ts = now.UnixNano()
+		if fw.base != 0 && fw.baseRun == fw.run {
+			ts = fw.base
+		}
+	}
+	if ts == fw.base {
+		fw.after++
+	} else {
+		fw.base, fw.after = ts, 0
+	}
+	fw.baseRun = fw.run
+	return ts + fw.after
 }
 
 func (t *Tailer) flushPending(fw *follow, b *Batch) {
@@ -397,11 +439,7 @@ func SavePositions(path string, p map[string]Position) error {
 		return err
 	}
 	b, _ := json.Marshal(p)
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o644); err != nil {
-		return err
-	}
-	return os.Rename(tmp, path)
+	return disk.Replace(path, b, 0o644)
 }
 
 // Globs follows the files that patterns match, labelled with the host and

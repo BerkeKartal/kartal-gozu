@@ -15,8 +15,11 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
+	"github.com/BerkeKartal/kartal-gozu/internal/guard"
 	"github.com/BerkeKartal/kartal-gozu/internal/kube"
 	"github.com/BerkeKartal/kartal-gozu/internal/protocol"
 )
@@ -26,6 +29,7 @@ const (
 	execTimeout     = 15 * time.Second
 	maxExecBytes    = 256 << 10
 	maxHelmDetails  = 200
+	helmAtOnce      = 4
 	revisionKey     = "deployment.kubernetes.io/revision"
 )
 
@@ -423,16 +427,40 @@ func (e *Executor) helmReleases(ctx context.Context) (string, error) {
 		}
 		return out[i].Name < out[j].Name
 	})
-	for i := range out {
-		if i >= maxHelmDetails {
-			break
-		}
-		name := "sh.helm.release.v1." + out[i].Name + ".v" + strconv.Itoa(out[i].Revision)
-		if err := e.helmDetails(ctx, &out[i], name); err != nil && !kube.IsNotFound(err) {
-			break // most likely no read access to Secrets; the list is still useful
-		}
-	}
+	e.helmDetailsOf(ctx, out[:min(len(out), maxHelmDetails)])
 	return marshal(out)
+}
+
+// helmDetailsOf reads what the releases' own Secrets say of them, a few at
+// a time: one after another, a cluster with many of them kept people
+// waiting. The first that cannot be read ends it, most likely for want of
+// read access to Secrets; the list is still useful then.
+func (e *Executor) helmDetailsOf(ctx context.Context, list []protocol.HelmRelease) {
+	var (
+		wg   sync.WaitGroup
+		next atomic.Int64
+		stop atomic.Bool
+	)
+	for range min(len(list), helmAtOnce) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_ = guard.Do(e.Log, "reading a Helm release", func() {
+				for !stop.Load() {
+					i := int(next.Add(1)) - 1
+					if i >= len(list) {
+						return
+					}
+					r := &list[i]
+					name := "sh.helm.release.v1." + r.Name + ".v" + strconv.Itoa(r.Revision)
+					if err := e.helmDetails(ctx, r, name); err != nil && !kube.IsNotFound(err) {
+						stop.Store(true)
+					}
+				}
+			})
+		}()
+	}
+	wg.Wait()
 }
 
 func atoi(s string) int {
