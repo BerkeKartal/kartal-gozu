@@ -15,7 +15,7 @@ func init() {
 		tool{
 			name: "list_buckets", title: "List S3 buckets", role: auth.Admin, module: ModuleBuckets, readOnly: true, repeat: true,
 			doc: "The S3 buckets that admins look at, of the clusters you are an admin of: where each is, how many files it holds and how large they are together " +
-				"(files, bytes, counted at; more: true when there are more than were counted), and the databases that are backed up to it (backups). No keys.",
+				"(files, bytes, counted at; more: true when there are more than were counted), and the databases that are backed up to it (backups). found are the S3 services, such as MinIO, that run in those clusters, and how many of their buckets are here. No keys.",
 			call: func(toolArgs) (string, string, any, error) { return http.MethodGet, "/api/v1/buckets", nil, nil },
 		},
 		tool{

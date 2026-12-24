@@ -119,6 +119,7 @@ function listPage(list, ui) {
   const rows = list.databases.filter(d => matches(ui.words(), [d.name, d.cluster, d.address, d.backup.bucket]));
   const able = list.clusters.filter(c => c.capable);
   if (!list.clusters.length) return emptyState(t('dbx.noClusters'));
+  const found = list.found.filter(f => foundMatches(f, ui));
   const orphans = list.clusters.flatMap(c => (c.orphans || []).map(o => ({ ...o, cluster: c.name })));
   return [
     list.where ? null : h('div', { class: 'banner' }, t('mailNotKept')),
@@ -146,7 +147,14 @@ function listPage(list, ui) {
               button(t('edit'), () => databaseForm(list, d, ui), 'small'),
               button(t('dsRemove'), () => removeDatabase(ui, d), 'small')));
         }))))
-        : h('div', { class: 'empty-note' }, list.databases.length ? t('noMatch') : t('dbx.none'))),
+        : list.databases.length || !list.found.length ? h('div', { class: 'empty-note' }, list.databases.length ? t('noMatch') : t('dbx.none')) : null),
+    list.found.length ? foundPanel(list, found, ['server', 'state', 'use', 'disk', 'others'], t('dbx.foundHint'), ui, f => [
+      h('td', null, outerBackups(f, ui)),
+      h('td', { class: 'actions-cell' },
+        (f.added || []).length
+          ? h('a', { class: 'btn small', href: pageOf(ui, { cluster: f.cluster, name: f.added[0] }) }, t('dbx.open'))
+          : h('button', { type: 'button', class: 'btn small', disabled: !clusterOf(list, f).capable, onclick: () => databaseForm(list, null, ui, f) }, t('dbx.addThis'))),
+    ]) : null,
     orphans.length ? ui.panel('⚠ ' + t('dbx.orphans'), [
       h('div', { class: 'issue' }, h('div', { class: 'what' }, h('div', { class: 'detail' }, t('dbx.orphansHint')))),
       orphans.map(o => h('div', { class: 'issue' },
@@ -155,6 +163,69 @@ function listPage(list, ui) {
     ]) : null,
   ];
 }
+
+// ---------------------------------------------------------------- what runs in the clusters
+
+const clusterOf = (list, f) => list.clusters.find(c => c.name === f.cluster) || {};
+
+// foundMatches tells whether the filter leaves a server that was found.
+export function foundMatches(f, ui) {
+  return ui.matches(ui.words(), [f.name, f.namespace, f.cluster, f.service, f.product, f.image, ...(f.nodes || []), ...(f.added || [])]);
+}
+
+// foundPanel lists the servers of a kind that run in the clusters, seen
+// from their pods, added here or not; more gives a row's last cells.
+export function foundPanel(list, rows, cols, hint, ui, more) {
+  const { h, t, mono, cpu, bytes, volumeUse } = ui;
+  const image = f => f.image.replace(/@.*$/, '').split('/').pop();
+  const state = f => {
+    const well = f.ready === f.pods;
+    return [
+      h('div', { class: well ? 'status-ok' : f.ready ? 'status-warn' : 'status-bad' }, (well ? '● ' : '⚠ ') + t('dbx.podsReady', f.ready, f.pods)),
+      !well && f.reason ? h('div', { class: 'status-bad small-text dbx-why' }, f.reason) : null,
+      h('div', { class: 'muted small-text' }, (f.nodes || []).join(', ')),
+    ];
+  };
+  const use = f => (f.usage ? [
+    h('div', null, cpu(f.usage.cpuMilli), h('span', { class: 'muted' }, f.limits && f.limits.cpuMilli ? ' / ' + cpu(f.limits.cpuMilli) : '')),
+    h('div', null, bytes(f.usage.memoryBytes), h('span', { class: 'muted' }, f.limits && f.limits.memoryBytes ? ' / ' + bytes(f.limits.memoryBytes) : '')),
+  ] : h('span', { class: 'muted' }, '—'));
+  const disk = f => ((f.volumes || []).length ? f.volumes.map(v => h('div', { title: v.name },
+    v.capacityBytes ? volumeUse(v) : h('span', { class: 'muted' }, v.capacity || '—'))) : h('span', { class: 'muted' }, '—'));
+  return ui.panel(t('dbx.found'), [
+    h('div', { class: 'issue' }, h('div', { class: 'what' }, h('div', { class: 'detail' }, hint))),
+    rows.length ? h('div', { class: 'table-wrap' }, h('table', { class: 'flat dbx-found' },
+      h('thead', null, h('tr', null, cols.map(k => h('th', null, t('dbx.col.' + k))), h('th'))),
+      h('tbody', null, rows.map(f => {
+        const c = clusterOf(list, f);
+        return h('tr', { class: f.ready < f.pods ? 'problem' : null },
+          h('td', null, h('a', { class: 'ns-link', href: ui.routeHash({ cluster: f.cluster, view: 'pods', ns: f.namespace, q: f.name }) }, h('strong', null, f.name)),
+            h('div', { class: 'muted small-text' }, f.cluster + ' · ' + f.namespace + ' · ', mono(f.service + ':' + f.port)),
+            h('div', { class: 'muted small-text', title: f.image }, f.product + ' · ' + image(f)),
+            c.online ? null : h('div', { class: 'status-warn small-text' }, '⚠ ' + t('dbx.offline', f.cluster))),
+          h('td', null, state(f)), h('td', null, use(f)), h('td', null, disk(f)), more(f));
+      })))) : h('div', { class: 'empty-note' }, t('noMatch')),
+  ]);
+}
+
+// outerBackups are the backups of a database that are not taken here, as
+// metrics tell of them.
+function outerBackups(f, ui) {
+  const { h, t, ago, bytes, pill } = ui;
+  if (!(f.backups || []).length) return h('span', { class: 'muted', title: t('dbx.outerHelp') }, '—');
+  return f.backups.map(b => h('div', null,
+    pill((b.late ? '⚠ ' : '✓ ') + (b.at ? t('dbx.lastGood', ago(b.at)) : t('dbx.neverBacked')), b.late ? 'bad' : 'ok'),
+    h('span', { class: 'muted' }, [b.bytes ? ' · ' + bytes(b.bytes) : '', b.place ? ' · ' + b.place : ''].join(''))));
+}
+
+// freeName is what a server that was found could be named here.
+function freeName(list, f) {
+  const taken = new Set(list.databases.filter(d => d.cluster === f.cluster).map(d => d.name));
+  const ok = s => /^[a-z0-9]([a-z0-9-]{0,35}[a-z0-9])?$/.test(s) && !taken.has(s);
+  return [f.name, f.namespace + '-' + f.name, f.namespace].find(ok) || '';
+}
+
+// ---------------------------------------------------------------- changes
 
 async function act(ui, f) {
   try {
@@ -212,15 +283,18 @@ export function bucketPrep(space, secret, endpoints) {
     n + "annotate secret " + secret + " --overwrite '" + BUCKET_ENDPOINTS + '=' + endpoints.map(e => address(e.replace(/\/+$/, ''))).join(',') + "'";
 }
 
-function databaseForm(list, d, ui) {
+// databaseForm sets up a database: d as it is now, or a new one, whose
+// address is that of a server that was found, when one is given.
+function databaseForm(list, d, ui, from) {
   const { h, t, dialogField, formNote, button } = ui;
-  const v = d || { port: 5432, tls: 'prefer', passwordKey: 'password', backup: {} };
+  const v = d || { port: 5432, tls: 'prefer', passwordKey: 'password', backup: {},
+    ...(from ? { name: freeName(list, from), namespace: from.namespace, service: from.service, port: from.port } : null) };
   const b = v.backup;
   const fresh = !b.bucket;
   const text = (value, attrs) => h('input', Object.assign({ type: 'text', value: value == null ? '' : String(value), autocomplete: 'off', spellcheck: 'false', class: 'mono' }, attrs));
   const number = (value, min, max) => h('input', { type: 'number', min: String(min), max: String(max), value: String(value) });
   const check = on => h('input', { type: 'checkbox', checked: !!on });
-  const cluster = h('select', { disabled: !!d }, (d ? [d.cluster] : list.clusters.filter(c => c.capable).map(c => c.name)).map(n => h('option', { value: n }, n)));
+  const cluster = h('select', { disabled: !!d }, (d ? [d.cluster] : list.clusters.filter(c => c.capable).map(c => c.name)).map(n => h('option', { value: n, selected: !!from && n === from.cluster }, n)));
   const name = text(v.name, { maxlength: '37', placeholder: 'shop', disabled: !!d });
   const ns = text(v.namespace, { placeholder: 'shop', list: 'dbx-namespaces' });
   const service = text(v.service, { placeholder: 'postgres', list: 'dbx-services' });
@@ -332,7 +406,7 @@ function databaseForm(list, d, ui) {
   h('div', { class: 'dialog-actions' }, button(t('cancel'), () => close()), save));
   showPrep();
   const close = ui.modal(form);
-  (d ? ns : name).focus();
+  (d ? ns : from ? database : name).focus();
 }
 
 // ---------------------------------------------------------------- one database

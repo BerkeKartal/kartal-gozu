@@ -55,7 +55,12 @@ type Fake struct {
 	// Unsorted says that a page of a listing is not in the order of names,
 	// as some stores that speak as S3 does give it.
 	Unsorted bool
-	asked    []string
+	// Others are the names of the service's other buckets, which are only
+	// named: nothing can be asked of them. NamesPage is how many names it
+	// gives at once.
+	Others    []string
+	NamesPage int
+	asked     []string
 }
 
 // Object is an object of the bucket.
@@ -175,6 +180,10 @@ func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	bucket, key, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/")
+	if bucket == "" && key == "" && r.Method == http.MethodGet {
+		f.names(w, q)
+		return
+	}
 	if bucket != f.Bucket {
 		f.error(w, http.StatusNotFound, "NoSuchBucket", "the bucket does not exist")
 		return
@@ -395,4 +404,24 @@ func (f *Fake) lifecycle(w http.ResponseWriter, r *http.Request, body []byte) {
 		f.Lifecycle, f.Transition = "", ""
 		w.WriteHeader(http.StatusNoContent)
 	}
+}
+
+// names is the list of the service's buckets.
+func (f *Fake) names(w http.ResponseWriter, q url.Values) {
+	all := append([]string{f.Bucket}, f.Others...)
+	slices.Sort(all)
+	from, _ := strconv.Atoi(q.Get("continuation-token"))
+	to := len(all)
+	if f.NamesPage > 0 {
+		to = min(to, from+f.NamesPage)
+	}
+	fmt.Fprint(w, `<?xml version="1.0" encoding="UTF-8"?><ListAllMyBucketsResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Owner><ID>o</ID><DisplayName>o</DisplayName></Owner><Buckets>`)
+	for _, name := range all[from:to] {
+		fmt.Fprintf(w, "<Bucket><Name>%s</Name><CreationDate>2026-01-02T03:04:05.000Z</CreationDate></Bucket>", name)
+	}
+	fmt.Fprint(w, "</Buckets>")
+	if to < len(all) {
+		fmt.Fprintf(w, "<ContinuationToken>%d</ContinuationToken>", to)
+	}
+	fmt.Fprint(w, "</ListAllMyBucketsResult>")
 }

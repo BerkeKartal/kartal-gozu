@@ -33,6 +33,9 @@ type Server struct {
 	// Extra adds that many generated namespaces with workloads, pods and
 	// events on top of the fixed fixtures, to make demos look lived-in.
 	Extra int
+	// TellsBackups has team-01's web pods tell, in their metrics, of backups that
+	// are taken of team-04's database.
+	TellsBackups bool
 	// Live makes usage figures drift over time, so history charts have
 	// something to show.
 	Live bool

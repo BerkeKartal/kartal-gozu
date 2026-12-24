@@ -1257,6 +1257,10 @@ table.flat tr.chosen td { background: var(--accent-soft); }
 table.flat th.num, table.flat td.num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
 table.dbx-wide td { vertical-align: top; }
 .dbx-why { max-width: 60ch; overflow-wrap: anywhere; }
+table.dbx-found td { vertical-align: top; }
+table.dbx-found .bar-cell { min-width: 130px; }
+.bkt-found { display: grid; gap: 4px; max-height: 40vh; overflow: auto; }
+.bkt-found:empty { display: none; }
 /* On a narrow screen the buttons go below what they are about. */
 .dbx-plan { flex-wrap: wrap; }
 .dbx-plan > .what { flex-basis: 260px; }

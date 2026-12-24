@@ -100,21 +100,30 @@ func (e *Executor) bucketClient(ca string) (*http.Client, error) {
 	return c, nil
 }
 
-func (e *Executor) openBucket(ctx context.Context, t protocol.BucketTarget) (*blobstore.Bucket, error) {
+// bucketConfig is how to ask a bucket, with the keys of its Secret.
+func (e *Executor) bucketConfig(ctx context.Context, t protocol.BucketTarget) (blobstore.S3Config, error) {
 	endpoints := []string{t.Endpoint}
 	if t.PublicEndpoint != "" {
 		endpoints = append(endpoints, t.PublicEndpoint)
 	}
 	k, err := e.bucketSecret(ctx, t.Namespace, t.Secret, endpoints...)
 	if err != nil {
-		return nil, err
+		return blobstore.S3Config{}, err
 	}
 	client, err := e.bucketClient(k.ca)
 	if err != nil {
-		return nil, fmt.Errorf("the Secret %s/%s: %w", t.Namespace, t.Secret, err)
+		return blobstore.S3Config{}, fmt.Errorf("the Secret %s/%s: %w", t.Namespace, t.Secret, err)
 	}
-	return blobstore.NewBucket(blobstore.S3Config{Endpoint: t.Endpoint, Region: t.Region, Bucket: t.Bucket, Prefix: t.Prefix,
-		PathStyle: t.PathStyle, AccessKey: k.access, SecretKey: k.secret, HTTP: client})
+	return blobstore.S3Config{Endpoint: t.Endpoint, Region: t.Region, Bucket: t.Bucket, Prefix: t.Prefix,
+		PathStyle: t.PathStyle, AccessKey: k.access, SecretKey: k.secret, HTTP: client}, nil
+}
+
+func (e *Executor) openBucket(ctx context.Context, t protocol.BucketTarget) (*blobstore.Bucket, error) {
+	cfg, err := e.bucketConfig(ctx, t)
+	if err != nil {
+		return nil, err
+	}
+	return blobstore.NewBucket(cfg)
 }
 
 func (e *Executor) bucket(ctx context.Context, cmd protocol.Command) (string, error) {
@@ -137,6 +146,17 @@ func (e *Executor) bucket(ctx context.Context, cmd protocol.Command) (string, er
 	}
 	ctx, cancel := context.WithTimeout(ctx, bucketTimeout)
 	defer cancel()
+	if req.Op == protocol.BucketNamesOp {
+		cfg, err := e.bucketConfig(ctx, req.BucketTarget)
+		if err != nil {
+			return "", err
+		}
+		names, err := blobstore.BucketNames(ctx, cfg)
+		if err != nil {
+			return "", err
+		}
+		return marshal(names)
+	}
 	b, err := e.openBucket(ctx, req.BucketTarget)
 	if err != nil {
 		return "", err

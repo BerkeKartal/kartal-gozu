@@ -1377,6 +1377,12 @@ clusters: how they are doing, their backups, and whether the backups
 restore. It is for admins of the whole cluster. The cluster's agent connects
 to the database; the server never does, and it never sees a password.
 
+Every PostgreSQL server that runs in the clusters is on the page by itself,
+as its pods show it: whether it is ready, its CPU, memory and disk. That
+takes no password and nothing in the agent; one is told by its image and by
+a Service to its port. To look inside one, or to back it up from here, add
+it.
+
 **Setting it up:**
 
 1. Switch the module on under **Admin → Modules**.
@@ -1482,6 +1488,21 @@ pg_restore --no-owner --exit-on-error -h HOST -U postgres -d shop_restored 20261
 
 Look at the new database first, then point the app at it or rename it.
 
+**Backups that something else takes**, such as a script in cron, are shown
+beside the server when a metric tells of them. Have it end with writing this
+to where Kartal Gözü [collects metrics](#metric-store) from:
+
+```
+kartal_backup_last_success_timestamp_seconds{database="shop/postgres",place="offsite"} 1798761600
+kartal_backup_size_bytes{database="shop/postgres",place="offsite"} 432013312
+```
+
+`database` is `namespace/name` of the server's workload or Service, and
+`place`, which may be left out, where that copy is: each has a line of its
+own. The time is in Unix seconds, 0 when there was no good backup yet; one
+older than 26 hours is shown as late. No alert comes of it by itself: a Watch
+on the metric makes one.
+
 ## Buckets
 
 A module for S3 buckets, of AWS or of any service that speaks S3 (MinIO,
@@ -1512,6 +1533,12 @@ asks the bucket, with keys that stay in the cluster.
    downloads and links, `s3:PutLifecycleConfiguration` for rules.
 4. Add the bucket on the **Buckets** page. The buckets that
    [databases](#databases) are backed up to are there without being added.
+   MinIO, SeaweedFS, Garage, RustFS, VersityGW and Ceph's gateway are found
+   by themselves where they run in a cluster: **Show its buckets** asks one
+   for all it has, with the keys of one Secret, and adds those you pick. The
+   Secret a MinIO is started with (`MINIO_ROOT_USER`, `MINIO_ROOT_PASSWORD`)
+   works for that too, once labelled as above; keys of its own that may only
+   read are safer.
 
 **Its size** is counted by listing it, every six hours or on request: S3 has
 no other way to ask. A count that takes too long goes on where it ended, and

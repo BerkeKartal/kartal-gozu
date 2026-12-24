@@ -564,12 +564,15 @@ type databaseCluster struct {
 type databasesView struct {
 	Clusters  []databaseCluster `json:"clusters"`
 	Databases []databaseView    `json:"databases"`
-	Where     string            `json:"where"`
+	// Found are the PostgreSQL servers that run in the clusters, added or not.
+	Found []foundDatabase `json:"found"`
+	Where string          `json:"where"`
 }
 
 func (s *Server) databaseList(w http.ResponseWriter, r *http.Request) {
 	u := userOf(r)
-	v := databasesView{Clusters: []databaseCluster{}, Databases: []databaseView{}, Where: s.cfg.Databases.Where()}
+	v := databasesView{Clusters: []databaseCluster{}, Databases: []databaseView{}, Found: []foundDatabase{}, Where: s.cfg.Databases.Where()}
+	outer := s.outerBackups(r.Context())
 	for _, ci := range s.st.Clusters() {
 		if u.RoleIn(ci.Name, "") < auth.Admin {
 			continue
@@ -585,9 +588,11 @@ func (s *Server) databaseList(w http.ResponseWriter, r *http.Request) {
 		}
 		s.backups.mu.Unlock()
 		v.Clusters = append(v.Clusters, c)
-		for _, d := range s.cfg.Databases.List(ci.Name) {
+		added := s.cfg.Databases.List(ci.Name)
+		for _, d := range added {
 			v.Databases = append(v.Databases, s.databaseView(d, false))
 		}
+		v.Found = append(v.Found, foundDatabases(ci, added, outer[ci.Name])...)
 	}
 	writeJSON(w, http.StatusOK, v)
 }

@@ -348,6 +348,8 @@ type Pod struct {
 	// image registry keeps what runs.
 	Images   []string `json:"images,omitempty"`
 	ImageIDs []string `json:"imageIDs,omitempty"`
+	// Claims are the PersistentVolumeClaims it mounts.
+	Claims []string `json:"claims,omitempty"`
 }
 
 // Healthy reports whether the pod is running with all containers ready,

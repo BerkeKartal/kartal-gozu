@@ -603,6 +603,17 @@ func toPod(p kube.Pod) protocol.Pod {
 			out.ImageIDs = append(out.ImageIDs, cs.ImageID)
 		}
 	}
+	for _, v := range p.Spec.Volumes {
+		name := ""
+		if v.PersistentVolumeClaim != nil {
+			name = v.PersistentVolumeClaim.ClaimName
+		} else if v.Ephemeral != nil {
+			name = p.Metadata.Name + "-" + v.Name
+		}
+		if name != "" && !slices.Contains(out.Claims, name) {
+			out.Claims = append(out.Claims, name)
+		}
+	}
 	setPodState(&out, p, sidecars, time.Now())
 	return out
 }

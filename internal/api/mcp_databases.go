@@ -16,7 +16,8 @@ func init() {
 			name: "list_databases", title: "List databases and their backups", role: auth.Admin, module: ModuleDatabases, readOnly: true, repeat: true,
 			doc: "The PostgreSQL databases that admins set up, of the clusters you are an admin of: where each is, when it is backed up and where to, " +
 				"its last good backup (lastBackup: when, how large), its last run and why it failed, whether the last good one is too old (late), " +
-				"and the last restore that was tried (lastDrill). No passwords: only the names of the Secrets that have them.",
+				"and the last restore that was tried (lastDrill). found are all the PostgreSQL servers that run in those clusters, added or not, as their pods show them: " +
+				"ready pods, CPU, memory, disks, and the backups that others take and tell of in metrics (backups). No passwords: only the names of the Secrets that have them.",
 			call: func(toolArgs) (string, string, any, error) { return http.MethodGet, "/api/v1/databases", nil, nil },
 		},
 		tool{

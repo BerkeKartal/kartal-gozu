@@ -437,6 +437,16 @@ type ContainerStatus struct {
 	LastState    ContainerState `json:"lastState"`
 }
 
+// Volume is a pod's volume, as far as a claim is behind it: one that is
+// named, or one that is made for the pod alone.
+type Volume struct {
+	Name                  string `json:"name"`
+	PersistentVolumeClaim *struct {
+		ClaimName string `json:"claimName"`
+	} `json:"persistentVolumeClaim"`
+	Ephemeral *struct{} `json:"ephemeral"`
+}
+
 type Pod struct {
 	Metadata Meta `json:"metadata"`
 	Spec     struct {
@@ -447,6 +457,7 @@ type Pod struct {
 		ImagePullSecrets []struct {
 			Name string `json:"name"`
 		} `json:"imagePullSecrets"`
+		Volumes []Volume `json:"volumes"`
 	} `json:"spec"`
 	Status struct {
 		Phase                 string            `json:"phase"`

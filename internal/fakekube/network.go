@@ -193,8 +193,9 @@ func (f *Server) network(e *extra) {
 			e.pods = append(e.pods, object(obj{
 				"metadata": obj{"name": "postgres-0", "namespace": ns, "labels": obj{"app": "postgres"},
 					"ownerReferences": arr{obj{"kind": "StatefulSet", "name": "postgres", "controller": true}}},
-				"spec": obj{"nodeName": "worker1", "containers": arr{obj{"name": "postgres", "image": "postgres:16.4",
-					"resources": obj{"requests": obj{"cpu": "250m", "memory": "512Mi"}, "limits": obj{"memory": "1Gi"}}}}},
+				"spec": obj{"nodeName": "worker1", "volumes": arr{obj{"name": "data", "persistentVolumeClaim": obj{"claimName": "data"}}},
+					"containers": arr{obj{"name": "postgres", "image": "postgres:16.4",
+						"resources": obj{"requests": obj{"cpu": "250m", "memory": "512Mi"}, "limits": obj{"memory": "1Gi"}}}}},
 				"status": obj{"phase": "Running", "podIP": "10.1.4.20", "startTime": "2026-09-22T08:00:00Z",
 					"containerStatuses": arr{obj{"name": "postgres", "ready": true, "restartCount": 0, "state": obj{"running": obj{}}}}},
 			}))
@@ -203,6 +204,31 @@ func (f *Server) network(e *extra) {
 				"selector": obj{"app": "postgres"}, "ports": arr{port("postgres", 5432, "postgres")}}))
 			e.slices = append(e.slices, slice(ns, "postgres", arr{endpoint(ns, "postgres-0", "10.1.4.20", "worker1", true)}, obj{"name": "postgres", "port": 5432}))
 			e.tcpRoutes = append(e.tcpRoutes, traefikRoute(ns, "postgres", arr{"postgres"}, "HostSNI(`*`)", arr{obj{"name": "postgres", "port": 5432}}, nil))
+		case 5:
+			// An S3 service in the cluster, with its console.
+			e.deployments = append(e.deployments, object(obj{
+				"metadata": obj{"name": "minio", "namespace": ns, "creationTimestamp": "2026-09-07T10:00:00Z"},
+				"spec":     obj{"replicas": 1, "template": obj{"spec": obj{"containers": arr{obj{"name": "minio", "image": "quay.io/minio/minio:RELEASE.2025-09-07T16-13-09Z"}}}}},
+				"status":   obj{"readyReplicas": 1, "updatedReplicas": 1, "availableReplicas": 1},
+			}))
+			e.pods = append(e.pods, object(obj{
+				"metadata": obj{"name": "minio-6c9f7d5b8-x2k4p", "namespace": ns, "labels": obj{"app": "minio", "pod-template-hash": "6c9f7d5b8"},
+					"ownerReferences": arr{obj{"kind": "ReplicaSet", "name": "minio-6c9f7d5b8", "controller": true}}},
+				"spec": obj{"nodeName": "cp1", "volumes": arr{obj{"name": "data", "persistentVolumeClaim": obj{"claimName": "minio"}}},
+					"containers": arr{obj{"name": "minio", "image": "quay.io/minio/minio:RELEASE.2025-09-07T16-13-09Z",
+						"resources": obj{"requests": obj{"cpu": "100m", "memory": "256Mi"}, "limits": obj{"memory": "1Gi"}}}}},
+				"status": obj{"phase": "Running", "podIP": "10.1.5.30", "startTime": "2026-09-22T08:00:00Z",
+					"containerStatuses": arr{obj{"name": "minio", "ready": true, "restartCount": 0, "state": obj{"running": obj{}}}}},
+			}))
+			e.podMetrics = append(e.podMetrics, fmt.Sprintf(`{"metadata":{"name":"minio-6c9f7d5b8-x2k4p","namespace":%q},"containers":[{"usage":{"cpu":"%dm","memory":"310Mi"}}]}`, ns, f.drift(35, 5)))
+			e.services = append(e.services, service(ns, "minio", obj{"type": "ClusterIP", "clusterIP": "10.96.5.15",
+				"selector": obj{"app": "minio"}, "ports": arr{port("console", 9001, 9001), port("api", 9000, 9000)}}))
+			e.slices = append(e.slices, slice(ns, "minio", arr{endpoint(ns, "minio-6c9f7d5b8-x2k4p", "10.1.5.30", "cp1", true)},
+				obj{"name": "console", "port": 9001}, obj{"name": "api", "port": 9000}))
+			e.pvcs = append(e.pvcs, fmt.Sprintf(`{"metadata":{"name":"minio","namespace":%q,"creationTimestamp":"2026-09-07T10:00:00Z"},
+				"spec":{"storageClassName":"local","volumeName":"pv-%s-minio","accessModes":["ReadWriteOnce"]},
+				"status":{"phase":"Bound","capacity":{"storage":"50Gi"}}}`, ns, ns))
+			e.volumes = append(e.volumes, volumeUse{ns: ns, claim: "minio", node: "cp1", used: 31 * gib, capacity: 50 * gib, inodesUsed: 88_000, inodes: 3_276_800})
 		case 6:
 			// Databases outside the cluster: one by name, one by address.
 			e.services = append(e.services, service(ns, "oracle", obj{"type": "ExternalName", "externalName": "oracle.db.example.org",

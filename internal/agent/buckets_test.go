@@ -166,3 +166,39 @@ func TestBucketAltering(t *testing.T) {
 		}
 	}
 }
+
+// A service is asked for its buckets with the keys that a MinIO is started
+// with, as with others, under the same rules.
+func TestServiceBuckets(t *testing.T) {
+	e, f, s3 := bucketAgent(t)
+	elsewhere := s3test.New(t)
+	s3.Others = []string{"media"}
+	f.PutAnnotatedSecret("shop", "minio", bucketLabel, keysFor(s3.URL), map[string]string{"MINIO_ROOT_USER": s3.Access, "MINIO_ROOT_PASSWORD": bucketKey})
+	f.PutSecret("shop", "plain", nil, map[string]string{"accessKey": s3.Access, "secretKey": bucketKey})
+	service := func(secret, endpoint string) func(r *protocol.BucketRequest) {
+		return func(r *protocol.BucketRequest) { r.Bucket, r.Secret, r.Endpoint = "", secret, endpoint }
+	}
+	names := protocol.BucketRequest{Op: protocol.BucketNamesOp}
+	for _, secret := range []string{"minio", "files"} {
+		if res := askBucket(e, s3, names, service(secret, s3.URL)); !res.OK || res.Output != `{"names":["kartal","media"]}` {
+			t.Errorf("%s: %+v", secret, res)
+		}
+	}
+	n := len(s3.Requests())
+	for want, change := range map[string]func(*protocol.BucketRequest){
+		"does not say that its keys are for " + elsewhere.URL: service("minio", elsewhere.URL),
+		"not labelled kartal-gozu.io/bucket=true":             service("plain", s3.URL),
+		"asked of a service, not of a bucket":                 func(*protocol.BucketRequest) {},
+	} {
+		if res := askBucket(e, s3, names, change); res.OK || !strings.Contains(res.Error, want) || strings.Contains(res.Error, bucketKey) {
+			t.Errorf("want %q: %+v", want, res)
+		}
+	}
+	e.AllowBuckets = false
+	if res := askBucket(e, s3, names, service("minio", s3.URL)); res.OK || !strings.Contains(res.Error, "KARTAL_BUCKETS") {
+		t.Errorf("switched off: %+v", res)
+	}
+	if len(elsewhere.Requests()) != 0 || len(s3.Requests()) != n {
+		t.Error("keys were used where they may not be")
+	}
+}

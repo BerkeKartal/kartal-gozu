@@ -470,3 +470,17 @@ func TestVolumeStatsWithoutTheNodes(t *testing.T) {
 		t.Errorf("asked again: %v %+v", snap.Errors, snap.VolumeClaims[0])
 	}
 }
+
+// The claims a pod mounts say which disks are a database's.
+func TestPodClaims(t *testing.T) {
+	var p kube.Pod
+	if err := json.Unmarshal([]byte(`{"metadata":{"name":"pg-0","namespace":"shop"},"spec":{"containers":[{"name":"pg","image":"postgres:16"}],"volumes":[
+		{"name":"data","persistentVolumeClaim":{"claimName":"data-pg-0"}},{"name":"again","persistentVolumeClaim":{"claimName":"data-pg-0","readOnly":true}},
+		{"name":"scratch","ephemeral":{"volumeClaimTemplate":{"spec":{"accessModes":["ReadWriteOnce"]}}}},
+		{"name":"conf","configMap":{"name":"pg"}},{"name":"tmp","emptyDir":{}}]},"status":{"phase":"Running"}}`), &p); err != nil {
+		t.Fatal(err)
+	}
+	if got := toPod(p).Claims; !reflect.DeepEqual(got, []string{"data-pg-0", "pg-0-scratch"}) {
+		t.Errorf("claims %v", got)
+	}
+}

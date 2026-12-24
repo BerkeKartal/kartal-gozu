@@ -37,13 +37,20 @@ type demoBuckets map[string]*s3test.Fake
 
 func newDemoBuckets(ctx context.Context) demoBuckets {
 	b := demoBuckets{}
-	for _, name := range []string{"backups", "shop-media"} {
+	for _, name := range []string{"backups", "shop-media", "reports"} {
 		f := s3test.Start()
 		f.Bucket, f.Access, f.Secret = name, demoAccessKey, demoSecretKey
 		b[name] = f
 		context.AfterFunc(ctx, f.Close)
 	}
 	now := time.Now().UTC()
+	b["backups"].Do(func(f *s3test.Fake) { f.Others = []string{"reports", "shop-media"} })
+	b["reports"].Do(func(f *s3test.Fake) {
+		for i := range 90 {
+			at := now.AddDate(0, 0, -i)
+			f.Objects[at.Format("2006/01/02")+"/sales.xlsx"] = s3test.Object{Data: []byte("made up"), Mod: at, Size: 380<<10 + int64(i*4099%90000)}
+		}
+	})
 	b["backups"].Do(func(f *s3test.Fake) {
 		// Two weeks of backups; the ones of legacy-invoices ended.
 		for day := range 14 {
@@ -118,6 +125,10 @@ func demoBucketModule(ctx context.Context, keeper *settings.Keeper, m *buckets.M
 		return err
 	}
 	putBucketSecret(kube, "team-04", "shop-media-keys")
+	// The Secret that team-05's own MinIO is started with, which may be used
+	// to look at its buckets.
+	kube.PutAnnotatedSecret("team-05", "minio", map[string]string{protocol.BucketLabel: "true"}, map[string]string{protocol.BucketEndpoints: "http://minio.team-05.svc:9000"},
+		map[string]string{"MINIO_ROOT_USER": demoAccessKey, "MINIO_ROOT_PASSWORD": demoSecretKey})
 	_, err := m.Add(ctx, settings.Bucket{Cluster: "production", Name: "shop-media", Namespace: "team-04", Secret: "shop-media-keys",
 		Endpoint: demoS3, Bucket: "shop-media", PathStyle: true}, "demo")
 	return err

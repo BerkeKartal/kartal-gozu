@@ -88,17 +88,27 @@ func CheckBucketDir(dir string) error {
 
 // Check tells what is wrong with a bucket, if anything.
 func (b BucketPlace) Check() error {
-	if err := checkEndpoint(b.Endpoint); err != nil {
+	if err := b.checkService(); err != nil {
 		return err
 	}
 	if err := CheckBucketDir(b.Prefix); err != nil {
 		return err
 	}
+	if !bucketName.MatchString(b.Bucket) {
+		return fmt.Errorf("%q is not a bucket's name: 3 to 63 lower-case letters, digits, dots and dashes", b.Bucket)
+	}
+	return nil
+}
+
+// checkService tells what is wrong with where the bucket's service is, and
+// with its keys, if anything.
+func (b BucketPlace) checkService() error {
+	if err := checkEndpoint(b.Endpoint); err != nil {
+		return err
+	}
 	switch {
 	case !regionName.MatchString(b.Region):
 		return fmt.Errorf("invalid region %q", b.Region)
-	case !bucketName.MatchString(b.Bucket):
-		return fmt.Errorf("%q is not a bucket's name: 3 to 63 lower-case letters, digits, dots and dashes", b.Bucket)
 	case !objectName.MatchString(b.Secret):
 		return fmt.Errorf("invalid Secret name %q", b.Secret)
 	}
@@ -147,16 +157,25 @@ func EndpointAllowed(annotation, endpoint string) bool {
 // an access key is sent, and is in every link, as it is, so a secret one
 // named as such would be told to whoever gets a link.
 func BucketKeys(keys []string) (access, secret string, err error) {
-	const want = "accessKey and secretKey (or AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY)"
+	const want = "accessKey and secretKey (or AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY, or MINIO_ROOT_USER and MINIO_ROOT_PASSWORD)"
+	names := map[string]*string{}
+	for _, k := range []string{"accesskey", "accesskeyid", "awsaccesskeyid", "s3accesskey", "rootuser"} {
+		names[k] = &access
+	}
+	for _, k := range []string{"secretkey", "secretaccesskey", "awssecretaccesskey", "s3secretkey", "rootpassword"} {
+		names[k] = &secret
+	}
+	plain := func(k string) string {
+		return strings.ToLower(strings.NewReplacer("-", "", "_", "", ".", "").Replace(k))
+	}
+	if !slices.ContainsFunc(keys, func(k string) bool { return names[plain(k)] != nil }) {
+		// The Secret that a MinIO itself is started with. One that has other
+		// keys too has them for its readers.
+		names = map[string]*string{"miniorootuser": &access, "miniorootpassword": &secret}
+	}
 	for _, k := range keys {
-		plain := strings.ToLower(strings.NewReplacer("-", "", "_", "", ".", "").Replace(k))
-		var to *string
-		switch plain {
-		case "accesskey", "accesskeyid", "awsaccesskeyid", "s3accesskey", "rootuser":
-			to = &access
-		case "secretkey", "secretaccesskey", "awssecretaccesskey", "s3secretkey", "rootpassword":
-			to = &secret
-		default:
+		to := names[plain(k)]
+		if to == nil {
 			continue
 		}
 		if *to != "" {
@@ -174,6 +193,9 @@ func BucketKeys(keys []string) (access, secret string, err error) {
 
 // The operations of a BucketRequest.
 const (
+	// BucketNamesOp are the buckets of the service that the keys see: it is
+	// asked of a service, so the target has no bucket.
+	BucketNamesOp = "names"
 	// BucketList is a directory's files and directories, a page at a time.
 	BucketList = "list"
 	// BucketMeasure counts the files, as far as the time lets it.
@@ -243,6 +265,15 @@ func CheckFileName(name string) error {
 
 // Check tells what is wrong with a request, if anything.
 func (r BucketRequest) Check() error {
+	if r.Op == BucketNamesOp {
+		if !dnsLabel.MatchString(r.Namespace) {
+			return fmt.Errorf("invalid namespace %q", r.Namespace)
+		}
+		if r.Bucket != "" || r.Prefix != "" {
+			return errors.New("the names are asked of a service, not of a bucket")
+		}
+		return r.checkService()
+	}
 	if err := r.BucketTarget.Check(); err != nil {
 		return err
 	}
@@ -283,6 +314,17 @@ func (r BucketRequest) Check() error {
 }
 
 // ---------------------------------------------------------------- answers
+
+// BucketNames are the buckets of a service that its keys see, by name.
+// Others counts those whose names no bucket of today may have, and that
+// Kartal Gözü does not look at.
+type BucketNames struct {
+	Names  []string `json:"names"`
+	Others int      `json:"others,omitempty"`
+}
+
+// CheckBucketName tells whether a bucket may be named so.
+func CheckBucketName(name string) bool { return bucketName.MatchString(name) }
 
 // BucketFile is a file of a bucket; its Name is below the target's Prefix.
 type BucketFile struct {

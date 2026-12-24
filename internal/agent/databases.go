@@ -226,7 +226,8 @@ const (
 
 	sqlTables = `/* kartal-gozu: tables */ select c.oid::regclass::text, pg_total_relation_size(c.oid), s.n_live_tup, s.n_dead_tup, s.seq_scan, coalesce(s.idx_scan, 0),
  extract(epoch from clock_timestamp() - greatest(s.last_vacuum, s.last_autovacuum))
- from (select oid from pg_class where relkind in ('r', 'm') order by relpages desc limit 20) c join pg_stat_user_tables s on s.relid = c.oid order by 2 desc`
+ from (select oid from pg_class where relkind in ('r', 'm') and relnamespace not in (select oid from pg_namespace where nspname in ('pg_catalog', 'information_schema', 'pg_toast'))
+ order by relpages desc limit 20) c join pg_stat_user_tables s on s.relid = c.oid order by 2 desc`
 
 	// Ending a statement or a session tells whose it was, for the audit log.
 	sqlCancel = `/* kartal-gozu: cancel */ select pg_cancel_backend(pid), usename, datname, application_name, host(client_addr) from pg_stat_activity

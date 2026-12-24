@@ -35,6 +35,7 @@ func (s *Server) routeBuckets(mux *http.ServeMux) {
 	in := func(h http.HandlerFunc) http.HandlerFunc { return s.inCluster(auth.Admin, wholeCluster, h) }
 	mux.HandleFunc("GET /api/v1/buckets", s.require(auth.Admin, s.bucketList))
 	mux.HandleFunc("POST "+c, in(s.addBucket))
+	mux.HandleFunc("POST "+c+"/find", in(s.findBuckets))
 	mux.HandleFunc("GET "+c+"/{id}", in(s.bucketOne))
 	mux.HandleFunc("PUT "+c+"/{id}", in(s.changeBucket))
 	mux.HandleFunc("DELETE "+c+"/{id}", in(s.removeBucket))
@@ -337,21 +338,25 @@ type bucketCluster struct {
 type bucketsView struct {
 	Clusters []bucketCluster `json:"clusters"`
 	Buckets  []bucketView    `json:"buckets"`
-	Where    string          `json:"where"`
+	// Found are the S3 services that run in the clusters.
+	Found []foundStore `json:"found"`
+	Where string       `json:"where"`
 }
 
 func (s *Server) bucketList(w http.ResponseWriter, r *http.Request) {
 	u := userOf(r)
-	v := bucketsView{Clusters: []bucketCluster{}, Buckets: []bucketView{}, Where: s.cfg.Buckets.Where()}
+	v := bucketsView{Clusters: []bucketCluster{}, Buckets: []bucketView{}, Found: []foundStore{}, Where: s.cfg.Buckets.Where()}
 	for _, ci := range s.st.Clusters() {
 		if u.RoleIn(ci.Name, "") < auth.Admin {
 			continue
 		}
 		v.Clusters = append(v.Clusters, bucketCluster{Name: ci.Name, Online: s.status(ci) == statusOnline, Capable: capable(ci, protocol.CapabilityBuckets),
 			Files: capable(ci, protocol.CapabilityBucketFiles), Rules: capable(ci, protocol.CapabilityBucketRules)})
-		for _, b := range s.bucketEntries(ci.Name) {
+		looked := s.bucketEntries(ci.Name)
+		for _, b := range looked {
 			v.Buckets = append(v.Buckets, s.bucketView(b, false))
 		}
+		v.Found = append(v.Found, foundStores(ci, looked)...)
 	}
 	writeJSON(w, http.StatusOK, v)
 }

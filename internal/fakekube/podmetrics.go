@@ -61,6 +61,9 @@ func (f *Server) servePodMetrics(w http.ResponseWriter, r *http.Request) bool {
 	}
 	w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
 	io.WriteString(w, appMetrics(team, replica, time.Since(started).Seconds()))
+	if f.TellsBackups && team == 1 {
+		io.WriteString(w, backupMetrics(time.Now().Unix()))
+	}
 	return true
 }
 
@@ -120,4 +123,15 @@ func serveTeamPods(w http.ResponseWriter, p string, x extra) bool {
 	}
 	io.WriteString(w, list(items...))
 	return true
+}
+
+// backupMetrics is what a script tells of its nightly backups of team-04's
+// database: one copy is of last night, the other was not renewed.
+func backupMetrics(now int64) string {
+	night := now - now%86400 - 3600
+	return "# TYPE kartal_backup_last_success_timestamp_seconds gauge\n" +
+		fmt.Sprintf("kartal_backup_last_success_timestamp_seconds{database=\"team-04/postgres\",place=\"vault\"} %d\n", night) +
+		fmt.Sprintf("kartal_backup_last_success_timestamp_seconds{database=\"team-04/postgres\",place=\"offsite\"} %d\n", night-3*86400) +
+		"# TYPE kartal_backup_size_bytes gauge\n" +
+		fmt.Sprintf("kartal_backup_size_bytes{database=\"team-04/postgres\",place=\"vault\"} %d\n", 412<<20)
 }

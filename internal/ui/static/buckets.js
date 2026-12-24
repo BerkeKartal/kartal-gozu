@@ -5,7 +5,7 @@
 // a file: what deletes old files is a rule that the bucket itself keeps.
 // app.js hands in its helpers (ui).
 
-import { bucketPrep, word } from './databases.js';
+import { bucketPrep, word, foundMatches, foundPanel } from './databases.js';
 
 export const BUCKET_VIEWS = ['buckets', 'bucket'];
 
@@ -109,7 +109,11 @@ function listPage(list, ui) {
             h('td', { class: 'actions-cell' }, h('a', { class: 'btn small', href: pageOf(ui, b) }, t('dbx.open')),
               b.derived ? null : [button(t('edit'), () => bucketForm(list, b, ui), 'small'), button(t('dsRemove'), () => removeBucket(ui, b), 'small')]));
         }))))
-        : h('div', { class: 'empty-note' }, list.buckets.length ? t('noMatch') : t('bkt.none'))),
+        : list.buckets.length || !list.found.length ? h('div', { class: 'empty-note' }, list.buckets.length ? t('noMatch') : t('bkt.none')) : null),
+    list.found.length ? foundPanel(list, list.found.filter(f => foundMatches(f, ui)), ['service', 'state', 'use', 'disk', 'here'], t('bkt.foundHint'), ui, f => [
+      h('td', null, f.buckets ? count(f.buckets) : h('span', { class: 'muted' }, '—')),
+      h('td', { class: 'actions-cell' }, h('button', { type: 'button', class: 'btn small', disabled: !(list.clusters.find(c => c.name === f.cluster) || {}).capable, onclick: () => serviceForm(f, ui) }, t('bkt.showThese'))),
+    ]) : null,
   ];
 }
 
@@ -175,6 +179,112 @@ function bucketForm(list, b, ui) {
   showPrep();
   const close = ui.modal(form);
   name.focus();
+}
+
+// serviceForm asks an S3 service that was found which buckets it has, with
+// the keys of a Secret, and adds those that are picked.
+function serviceForm(f, ui) {
+  const { h, t, dialogField, formNote, button } = ui;
+  const text = (value, attrs) => h('input', Object.assign({ type: 'text', value: value || '', autocomplete: 'off', spellcheck: 'false', class: 'mono' }, attrs));
+  const base = 'clusters/' + enc(f.cluster) + '/buckets';
+  const ns = text(f.namespace);
+  const secret = text('', { placeholder: f.name });
+  const endpoint = text(f.endpoint, { inputmode: 'url' });
+  const region = text('', { placeholder: 'us-east-1' });
+  const val = el => el.value.trim();
+  const prep = h('pre', { class: 'dbx-prep mono' });
+  const showPrep = () => { prep.textContent = '# kubectl\n' + bucketPrep(word(val(ns), 'NAMESPACE'), word(val(secret), 'SECRET'), [val(endpoint)]); };
+  const note = formNote();
+  const names = h('div', { class: 'bkt-found' });
+  const askIt = h('button', { type: 'submit', class: 'btn primary' }, t('bkt.askThese'));
+  const add = h('button', { type: 'button', class: 'btn primary', hidden: true });
+  // What was asked, and which of its buckets are to be added.
+  let asked = null;
+  let adding = false;
+  const left = () => asked.buckets.filter(b => !b.added && !b.skip);
+  const label = () => {
+    const n = left().length;
+    add.textContent = t('bkt.addThese', n);
+    add.disabled = adding || !n;
+  };
+  // An answer is of what was typed when it was asked for.
+  const forget = () => {
+    asked = null;
+    names.replaceChildren();
+    add.hidden = true;
+    askIt.hidden = false;
+  };
+  const show = () => {
+    names.replaceChildren(
+      h('strong', null, asked.buckets.length ? t('bkt.itHas', count(asked.buckets.length)) : t('bkt.itHasNone')),
+      ...asked.buckets.map(b => h('label', { class: 'check-line' },
+        h('input', { type: 'checkbox', checked: !b.added && !b.skip, disabled: !!b.added, onchange: e => { b.skip = !e.target.checked; label(); } }), h('span', { class: 'mono' }, b.bucket),
+        b.added ? h('span', { class: 'muted small-text' }, t('bkt.addedAs', b.added)) : null)),
+      asked.others ? h('div', { class: 'muted small-text' }, t('bkt.otherNames', count(asked.others))) : '');
+    const news = asked.buckets.some(b => !b.added);
+    askIt.hidden = news;
+    add.hidden = !news;
+    label();
+  };
+  add.addEventListener('click', async () => {
+    if (adding || !asked) return;
+    const { at } = asked;
+    const list = left();
+    adding = true;
+    label();
+    note.say('');
+    let done = 0;
+    try {
+      for (const b of list) {
+        await ui.api(base, { method: 'POST', body: { ...at, name: b.name, bucket: b.bucket, pathStyle: true } });
+        b.added = b.name;
+        done++;
+      }
+      close();
+      ui.toast(t('bkt.addedAll', done));
+    } catch (err) {
+      adding = false;
+      // An address typed since has not been asked for its buckets yet.
+      if (asked) show();
+      if (err.status !== 401) note.say((done ? t('bkt.addedAll', done) + ' ' : '') + err.message, 'bad');
+    }
+    ui.refresh();
+  });
+  const form = h('form', {
+    class: 'dialog wide',
+    oninput: e => {
+      if (e.target.type === 'checkbox') return;
+      showPrep();
+      forget();
+    },
+    onsubmit: async e => {
+      e.preventDefault();
+      if (asked && !add.hidden) return;
+      const at = { namespace: val(ns), secret: val(secret), endpoint: val(endpoint), region: val(region) };
+      askIt.disabled = true;
+      note.say('');
+      try {
+        const answer = await ui.api(base + '/find', { method: 'POST', body: at });
+        if (JSON.stringify(at) === JSON.stringify({ namespace: val(ns), secret: val(secret), endpoint: val(endpoint), region: val(region) })) {
+          asked = { ...answer, at };
+          show();
+        }
+      } catch (err) {
+        if (err.status !== 401) note.say(err.message, 'bad');
+      }
+      askIt.disabled = false;
+    },
+  },
+  h('h2', null, t('bkt.findTitle', f.name)),
+  h('p', { class: 'muted small-text' }, t('bkt.findHelp')),
+  h('div', { class: 'field-row' }, dialogField(t('dbx.f.namespace'), ns, t('bkt.f.namespaceHelp')), dialogField(t('dbx.f.bucketSecret'), secret, t('bkt.f.keysHelp'))),
+  h('div', { class: 'field-row' }, dialogField(t('dbx.f.endpoint'), endpoint), dialogField(t('dbx.f.region'), region)),
+  h('details', { class: 'dbx-prepare', open: true }, h('summary', null, t('dbx.prepare')), h('p', { class: 'muted small-text' }, t('bkt.prepareHelp')), prep),
+  names, note,
+  h('div', { class: 'dialog-actions' }, button(t('cancel'), () => close()), askIt, add));
+  showPrep();
+  const close = ui.modal(form);
+  secret.focus();
 }
 
 // ---------------------------------------------------------------- one bucket

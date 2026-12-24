@@ -30,7 +30,8 @@ func TestEndpointAllowed(t *testing.T) {
 
 func TestBucketKeys(t *testing.T) {
 	for _, keys := range [][3]string{{"accessKey", "secretKey", "ca.crt"}, {"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "region"}, {"access-key", "secret-key", ""},
-		{"rootUser", "rootPassword", "username"}, {"access_key_id", "secret_access_key", "password"}} {
+		{"rootUser", "rootPassword", "username"}, {"access_key_id", "secret_access_key", "password"},
+		{"MINIO_ROOT_USER", "MINIO_ROOT_PASSWORD", "MINIO_BROWSER"}} {
 		if a, s, err := BucketKeys([]string{keys[2], keys[1], keys[0]}); err != nil || a != keys[0] || s != keys[1] {
 			t.Errorf("%v: %q %q %v", keys, a, s, err)
 		}
@@ -39,6 +40,13 @@ func TestBucketKeys(t *testing.T) {
 		if a, s, err := BucketKeys(keys); err == nil {
 			t.Errorf("%v: %q %q", keys, a, s)
 		}
+	}
+	// Keys for readers beside those that a MinIO is started with are the ones.
+	if a, s, err := BucketKeys([]string{"MINIO_ROOT_USER", "MINIO_ROOT_PASSWORD", "accessKey", "secretKey"}); err != nil || a != "accessKey" || s != "secretKey" {
+		t.Errorf("%q %q %v", a, s, err)
+	}
+	if a, s, err := BucketKeys([]string{"MINIO_ROOT_USER", "MINIO_ROOT_PASSWORD", "accessKey"}); err == nil {
+		t.Errorf("one of each kind: %q %q", a, s)
 	}
 }
 
@@ -128,5 +136,27 @@ func TestBucketUsage(t *testing.T) {
 	if u.Files != 4 || u.Bytes != 135 || u.Next != "" || len(u.Dirs) != 2 || u.Dirs[0].Name != "c/" || u.Dirs[1] != (BucketDir{"b/", 2, 25}) || u.MoreDirs != 1 ||
 		u.Largest[0].Name != "c/x" || u.Largest[3].Name != "b/y" || u.Newest.Name != "a/x" {
 		t.Errorf("%+v", u)
+	}
+}
+
+func TestBucketNamesCheck(t *testing.T) {
+	good := BucketRequest{Op: BucketNamesOp, BucketTarget: BucketTarget{Namespace: "shop", BucketPlace: BucketPlace{Endpoint: "http://minio.shop.svc:9000", Secret: "minio"}}}
+	if err := good.Check(); err != nil {
+		t.Error(err)
+	}
+	for name, change := range map[string]func(r *BucketRequest){
+		"a bucket":     func(r *BucketRequest) { r.Bucket = "media" },
+		"a directory":  func(r *BucketRequest) { r.Prefix = "a" },
+		"no address":   func(r *BucketRequest) { r.Endpoint = "" },
+		"a login":      func(r *BucketRequest) { r.Endpoint = "http://a:b@minio.shop.svc" },
+		"no Secret":    func(r *BucketRequest) { r.Secret = "" },
+		"no namespace": func(r *BucketRequest) { r.Namespace = "" },
+		"a region":     func(r *BucketRequest) { r.Region = "eu/../x" },
+	} {
+		r := good
+		change(&r)
+		if r.Check() == nil {
+			t.Errorf("%s passed", name)
+		}
 	}
 }
