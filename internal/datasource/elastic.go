@@ -70,7 +70,9 @@ type Field struct {
 }
 
 var (
-	esField = regexp.MustCompile(`^[A-Za-z_@][A-Za-z0-9_.@-]*$`)
+	// A field's name may hold a pod label's, with a slash in it:
+	// kubernetes.labels.app.kubernetes.io/name.
+	esField = regexp.MustCompile(`^[\pL\pN_@][^\s*"'\\{}\pC]*$`)
 	esIndex = regexp.MustCompile(`^[^\s/\\?#"<>|]+$`)
 	esStats = map[string]bool{"count": true, "avg": true, "sum": true, "min": true, "max": true, "cardinality": true,
 		"p50": true, "p75": true, "p90": true, "p95": true, "p99": true}

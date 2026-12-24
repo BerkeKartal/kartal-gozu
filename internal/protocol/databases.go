@@ -222,6 +222,9 @@ type DatabaseReplica struct {
 	// Logical says that it gets the changes of some tables, through a
 	// logical slot, and is no copy of the server.
 	Logical bool `json:"logical,omitempty"`
+	// WALOnly says that it stores the server's log and applies none of it,
+	// as pg_receivewal and Barman do: no copy that could stand in either.
+	WALOnly bool `json:"walOnly,omitempty"`
 }
 
 // DatabaseReplication is who follows a server, and how far behind it is

@@ -234,13 +234,21 @@ func sessionCookie(name string) bool {
 	if strings.Contains(n, "csrf") || strings.Contains(n, "xsrf") {
 		return false // scripts must read these
 	}
-	for _, w := range []string{"sess", "sid", "auth", "token", "jwt", "login", "remember", "identity", "jsessionid", "phpsessid", "connect.sid", ".aspnetcore.cookies"} {
+	// "sid" is one alone or at the end (connect.sid), not in the state of a
+	// sidebar; "auth" is one, not in the author of something.
+	if sidWord.MatchString(n) {
+		return true
+	}
+	n = strings.ReplaceAll(strings.ReplaceAll(n, "authori", "auth"), "author", "")
+	for _, w := range []string{"sess", "auth", "token", "jwt", "login", "remember", "identity", "jsessionid", "phpsessid", "connect.sid", ".aspnetcore.cookies"} {
 		if strings.Contains(n, w) {
 			return true
 		}
 	}
 	return false
 }
+
+var sidWord = regexp.MustCompile(`sid$|(?:^|[^a-z])sid[^a-z]`)
 
 // cookies looks at how the session's cookies are set.
 func (s *scanner) cookies(p *page) {

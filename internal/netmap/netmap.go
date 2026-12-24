@@ -331,6 +331,10 @@ func (b *builder) route(r *protocol.Route) {
 	if len(rules) == 0 {
 		bx.Problems = append(bx.Problems, problem(Warn, "noRules"))
 	}
+	proto := "tcp"
+	if kind == protocol.KindIngressRouteUDP {
+		proto = "udp"
+	}
 	for i, rule := range rules {
 		row := Row{ID: bx.ID + "#" + strconv.Itoa(i), Text: rule.Match}
 		if row.Text == "" && kind == protocol.KindIngressRouteUDP {
@@ -343,13 +347,9 @@ func (b *builder) route(r *protocol.Route) {
 			row.Problems = append(row.Problems, problem(Warn, "noTarget"))
 		}
 		for _, rs := range rule.Services {
-			b.target(&row, r.Namespace, rs)
+			b.target(&row, r.Namespace, rs, proto)
 		}
 		bx.Rows = append(bx.Rows, row)
-	}
-	proto := "tcp"
-	if kind == protocol.KindIngressRouteUDP {
-		proto = "udp"
 	}
 	b.entries(bx, "crd", r.EntryPoints, proto, "")
 }
@@ -404,7 +404,7 @@ func (b *builder) ingress(in *protocol.Ingress) {
 			row.Problems = append(row.Problems, problem(Warn, "noTarget"))
 		} else {
 			name, port := splitBackend(rule.Backend)
-			b.target(&row, in.Namespace, protocol.RouteService{Name: name, Port: port})
+			b.target(&row, in.Namespace, protocol.RouteService{Name: name, Port: port}, "tcp")
 		}
 		bx.Rows = append(bx.Rows, row)
 	}
@@ -412,8 +412,8 @@ func (b *builder) ingress(in *protocol.Ingress) {
 }
 
 // target links a rule to the Service, and the port of it, that it sends
-// traffic to.
-func (b *builder) target(row *Row, from string, rs protocol.RouteService) {
+// traffic of a protocol to.
+func (b *builder) target(row *Row, from string, rs protocol.RouteService, proto string) {
 	ns := cmp.Or(rs.Namespace, from)
 	if rs.Kind != "" && rs.Kind != "Service" {
 		// One of Traefik's own services, which weighs or mirrors others.
@@ -436,7 +436,7 @@ func (b *builder) target(row *Row, from string, rs protocol.RouteService) {
 		b.link(row.ID, sb.ID, Bad)
 		return
 	}
-	i := portIndex(s, rs.Port)
+	i := portIndex(s, rs.Port, proto)
 	if i < 0 && s.ExternalName != "" && number(rs.Port) {
 		// A name outside is reached on the port the route names: such a
 		// Service need not list any.
@@ -458,20 +458,28 @@ func number(port string) bool {
 }
 
 // portIndex finds the port of a Service that a route names, by number or
-// by name; a route may leave it out when the Service has only one.
-func portIndex(s *protocol.Service, port string) int {
+// by name; a route may leave it out when the Service has only one. Of two
+// ports of one number, DNS's over TCP and UDP, it is that of the route's
+// protocol.
+func portIndex(s *protocol.Service, port, proto string) int {
 	if port == "" {
 		if len(s.Ports) == 1 {
 			return 0
 		}
 		return -1
 	}
+	found := -1
 	for i, p := range s.Ports {
 		if strconv.Itoa(int(p.Port)) == port || (p.Name != "" && p.Name == port) {
-			return i
+			if strings.EqualFold(cmp.Or(p.Protocol, "TCP"), proto) {
+				return i
+			}
+			if found < 0 {
+				found = i
+			}
 		}
 	}
-	return -1
+	return found
 }
 
 // ---------------------------------------------------------------- entries
@@ -569,6 +577,10 @@ func (b *builder) entryBox(t traefik, ep *protocol.EntryPoint) *Box {
 			continue
 		}
 		for _, p := range s.Ports {
+			// HTTP/3 comes in over UDP at the same port: said once.
+			if !strings.EqualFold(cmp.Or(p.Protocol, "TCP"), cmp.Or(ep.Protocol, "tcp")) {
+				continue
+			}
 			if !((ep.Port > 0 && (p.EndpointPort == ep.Port || p.TargetPort == strconv.Itoa(int(ep.Port)))) || p.TargetPort == ep.Name) {
 				continue
 			}

@@ -42,13 +42,8 @@ type metricsPod struct {
 		Annotations map[string]string `json:"annotations"`
 	} `json:"metadata"`
 	Spec struct {
-		Containers []struct {
-			Ports []struct {
-				Name          string `json:"name"`
-				ContainerPort int32  `json:"containerPort"`
-				Protocol      string `json:"protocol"`
-			} `json:"ports"`
-		} `json:"containers"`
+		InitContainers []kube.Container `json:"initContainers"`
+		Containers     []kube.Container `json:"containers"`
 	} `json:"spec"`
 	Status struct {
 		Phase string `json:"phase"`
@@ -70,7 +65,7 @@ func metricsPorts(p metricsPod) []string {
 	if a := p.Metadata.Annotations["prometheus.io/port"]; a != "" {
 		add(&named, a)
 	}
-	for _, c := range p.Spec.Containers {
+	for _, c := range append(p.Spec.Containers[:len(p.Spec.Containers):len(p.Spec.Containers)], sidecars(p.Spec.InitContainers)...) {
 		for _, port := range c.Ports {
 			if (port.Protocol != "" && port.Protocol != "TCP") || notHTTP[port.ContainerPort] || notHTTPName.MatchString(port.Name) {
 				continue

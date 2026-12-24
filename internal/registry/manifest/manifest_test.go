@@ -70,6 +70,19 @@ func TestParseOCIIndexAndArtifacts(t *testing.T) {
 	if m, err := Parse(OCIManifest, []byte(cosign)); err != nil || m.Kind() != "signature" {
 		t.Errorf("cosign: %v %v", m, err)
 	}
+	// What cosign and buildx push with an image's config, by their layers,
+	// and an image, whose layers are files.
+	for layer, want := range map[string]string{
+		"application/vnd.in-toto+json": "attestation", "application/vnd.dsse.envelope.v1+json": "attestation", "text/spdx+json": "sbom",
+		"application/vnd.cyclonedx+json": "sbom", "application/vnd.syft+json": "sbom", "application/vnd.oci.image.layer.v1.tar+zstd": "image",
+	} {
+		if m, err := Parse(OCIManifest, []byte(strings.Replace(cosign, "application/vnd.dev.cosign.simplesigning.v1+json", layer, 1))); err != nil || m.Kind() != want {
+			t.Errorf("%s: %v %v, want %s", layer, m.Kind(), err, want)
+		}
+	}
+	if m := (&Manifest{MediaType: OCIManifest, ArtifactType: "application/vnd.docker.attestation.manifest.v1+json"}); m.Kind() != "attestation" {
+		t.Errorf("buildx's own artifact type: %s", m.Kind())
+	}
 }
 
 func TestParseRefuses(t *testing.T) {

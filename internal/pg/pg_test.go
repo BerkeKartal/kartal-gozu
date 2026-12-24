@@ -266,3 +266,23 @@ func TestTimeout(t *testing.T) {
 		t.Error("the connection was used again")
 	}
 }
+
+// A server that ends the connection (it is stopped, or an admin ended the
+// session) says why before it does.
+func TestWhyTheServerLeft(t *testing.T) {
+	why := "SFATAL\x00C57P01\x00Mterminating connection due to administrator command\x00\x00"
+	s := &pgtest.Server{User: "u", Password: "p", Answer: func(string, []string, bool) pgtest.Reply {
+		return pgtest.Reply{Raw: message(nil, 'E', []byte(why))}
+	}}
+	c, err := Connect(ctx(t), start(t, s))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	if _, err := c.Query(ctx(t), Limits{}, "select"); !IsCode(err, "57P01") {
+		t.Errorf("the server's own words were lost: %v", err)
+	}
+	if _, err := c.Query(ctx(t), Limits{}, "select"); err == nil {
+		t.Error("the connection was used again")
+	}
+}

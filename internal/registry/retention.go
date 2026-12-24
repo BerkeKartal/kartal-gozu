@@ -171,24 +171,26 @@ func lastPull(a meta.ArtifactInfo) time.Time {
 }
 
 // retain decides for one repository: what its rules pick, and which of
-// those none keeps. The artifacts about others (signatures, SBOMs) and the
-// images an index lists follow them, and are not picked themselves.
+// those none keeps. The artifacts about others that are there (signatures,
+// SBOMs) and the images an index lists follow them, and are not picked
+// themselves.
 func retain(rules []meta.RetentionRule, rel string, arts []meta.ArtifactInfo, now time.Time) (picked, kept map[string]bool) {
-	listed := map[string]bool{}
+	listed, here := map[string]bool{}, map[string]bool{}
 	for _, a := range arts {
+		here[a.Digest] = true
 		for _, m := range a.Manifests {
 			listed[m.Digest] = true
 		}
 	}
 	var candidates []meta.ArtifactInfo
 	for _, a := range arts {
-		if a.Subject == "" && !listed[a.Digest] {
+		if a.Subject == "" && !listed[a.Digest] && !here[a.About(a.Tags)] {
 			candidates = append(candidates, a)
 		}
 	}
 	picked, kept = map[string]bool{}, map[string]bool{}
 	for _, r := range rules {
-		if !patternMatch(r.Repositories, rel) {
+		if !repoMatch(r.Repositories, rel) {
 			continue
 		}
 		var sel []meta.ArtifactInfo
@@ -200,7 +202,7 @@ func retain(rules []meta.RetentionRule, rel string, arts []meta.ArtifactInfo, no
 		}
 		switch r.Keep {
 		case KeepLatestPushed:
-			sort.SliceStable(sel, func(i, j int) bool { return sel[i].Pushed.After(sel[j].Pushed) })
+			sort.SliceStable(sel, func(i, j int) bool { return sel[i].LastPushed().After(sel[j].LastPushed()) })
 			for i := 0; i < len(sel) && i < r.Count; i++ {
 				kept[sel[i].Digest] = true
 			}
@@ -212,7 +214,7 @@ func retain(rules []meta.RetentionRule, rel string, arts []meta.ArtifactInfo, no
 		case KeepPushedWithin, KeepPulledWithin:
 			since := now.AddDate(0, 0, -r.Days)
 			for _, a := range sel {
-				at := a.Pushed
+				at := a.LastPushed()
 				if r.Keep == KeepPulledWithin {
 					at = lastPull(a)
 				}
@@ -370,7 +372,7 @@ func (s *Server) retainIn(p meta.Project, repo string, digests, refs map[string]
 		}
 		var arts []meta.ArtifactInfo
 		for _, a := range all {
-			if !removed[a.Digest] && !removed[a.Subject] {
+			if !removed[a.Digest] && !removed[a.About(a.Tags)] {
 				arts = append(arts, a)
 			}
 		}

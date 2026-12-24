@@ -855,9 +855,9 @@ function eventsPanel(ui, events) {
 // ---------------------------------------------------------------- a repository
 
 function platformText(a) {
-  if (a.platform) return a.platform.os + '/' + a.platform.architecture + (a.platform.variant ? '/' + a.platform.variant : '');
-  const ps = (a.manifests || []).map(m => m.platform).filter(Boolean).map(p => p.os + '/' + p.architecture + (p.variant ? '/' + p.variant : ''));
-  return ps.join(', ');
+  // An attestation is for unknown/unknown: for none.
+  const ps = (a.platform ? [a.platform] : (a.manifests || []).map(m => m.platform)).filter(p => p && p.os !== 'unknown');
+  return ps.map(p => p.os + '/' + p.architecture + (p.variant ? '/' + p.variant : '')).join(', ');
 }
 
 function repositoryPage(data, ui) {
@@ -920,7 +920,7 @@ function repositoryPage(data, ui) {
         h('td', null, platformText(a) || '—'),
         scans ? h('td', null, sevBar(ui, a.scan) || h('span', { class: 'muted' }, '—')) : null,
         h('td', null, bytes(a.total)),
-        h('td', null, age(a.pushed), a.pushedBy ? h('div', { class: 'muted small-text' }, a.pushedBy) : null),
+        h('td', null, age(a.lastPush || a.pushed), a.pushedBy && !a.lastPush ? h('div', { class: 'muted small-text' }, a.pushedBy) : null),
         h('td', null, a.lastPull ? age(a.lastPull) : h('span', { class: 'muted' }, t('reg.never'))),
         h('td', null, a.pulls),
         h('td', { class: 'actions-cell' }, h('div', { class: 'actions' },
@@ -981,6 +981,7 @@ function artifactPage(data, ui) {
       kv('reg.col.size', bytes(a.total) + ' (' + t('reg.manifestSize', bytes(a.size)) + ')'),
       kv('reg.created', a.created ? age(a.created) : null),
       kv('reg.col.pushed', h('span', null, age(a.pushed), a.pushedBy ? ' · ' + a.pushedBy : '')),
+      kv('reg.lastPush', a.lastPush ? age(a.lastPush) : null),
       kv('reg.col.pulls', a.pulls + (a.lastPull ? ' · ' + t('reg.lastPullAgo', ui.ago(a.lastPull)) : '')),
       kv('reg.commit', commit ? h('a', { href: commit, target: '_blank', rel: 'noopener noreferrer', class: 'mono' }, labels['org.opencontainers.image.revision'].slice(0, 12)) : null),
       kv('reg.subject', a.subject ? h('a', { class: 'mono', href: routeHash({ view: 'regartifact', rest: [repo, a.subject], ns: '' }) }, shortDigest(a.subject)) : null),

@@ -921,9 +921,16 @@ func (s *Server) robotsReady(w http.ResponseWriter, r *http.Request) bool {
 	return true
 }
 
+// robotIn is the robot account in a request's path, by its name or by the
+// whole of it, robot$name, as it signs in.
+func robotIn(r *http.Request) string {
+	return strings.TrimPrefix(r.PathValue("name"), accounts.RobotPrefix)
+}
+
 func (s *Server) robotAudit(r *http.Request, action, name, detail string, err error) {
 	u := userOf(r)
-	e := AuditEntry{Time: s.now().UTC(), User: u.Name, Role: u.Role.String(), Action: action, Object: accounts.RobotPrefix + name, Detail: detail, OK: err == nil}
+	e := AuditEntry{Time: s.now().UTC(), User: u.Name, Role: u.Role.String(), Action: action,
+		Object: accounts.RobotPrefix + name, Detail: detail, OK: err == nil}
 	if err != nil {
 		e.Error = err.Error()
 	}
@@ -971,8 +978,8 @@ func (s *Server) robotUpdate(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &in, `{"description", "grants", "expires", "disabled"}`) {
 		return
 	}
-	_, after, err := s.cfg.Accounts.UpdateRobot(r.Context(), r.PathValue("name"), in, userOf(r).Name)
-	s.robotAudit(r, "robot-change", r.PathValue("name"), strings.Join(after.Grants, ", "), err)
+	_, after, err := s.cfg.Accounts.UpdateRobot(r.Context(), robotIn(r), in, userOf(r).Name)
+	s.robotAudit(r, "robot-change", robotIn(r), strings.Join(after.Grants, ", "), err)
 	if err != nil {
 		s.robotError(w, err)
 		return
@@ -984,8 +991,8 @@ func (s *Server) robotRotate(w http.ResponseWriter, r *http.Request) {
 	if !s.robotsReady(w, r) {
 		return
 	}
-	e, secret, err := s.cfg.Accounts.RotateRobot(r.Context(), r.PathValue("name"), userOf(r).Name)
-	s.robotAudit(r, "robot-rotate", r.PathValue("name"), "", err)
+	e, secret, err := s.cfg.Accounts.RotateRobot(r.Context(), robotIn(r), userOf(r).Name)
+	s.robotAudit(r, "robot-rotate", robotIn(r), "", err)
 	if err != nil {
 		s.robotError(w, err)
 		return
@@ -997,8 +1004,8 @@ func (s *Server) robotRemove(w http.ResponseWriter, r *http.Request) {
 	if !s.robotsReady(w, r) {
 		return
 	}
-	_, err := s.cfg.Accounts.RemoveRobot(r.Context(), r.PathValue("name"))
-	s.robotAudit(r, "robot-remove", r.PathValue("name"), "", err)
+	_, err := s.cfg.Accounts.RemoveRobot(r.Context(), robotIn(r))
+	s.robotAudit(r, "robot-remove", robotIn(r), "", err)
 	if err != nil {
 		s.robotError(w, err)
 		return

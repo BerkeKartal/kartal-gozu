@@ -123,7 +123,7 @@ func (b *Bucket) page(ctx context.Context, dir, next string, flat bool, limit in
 	}
 	if page.IsTruncated {
 		if out.next = page.NextContinuationToken; out.next == "" || out.next == next {
-			return nil, errors.New("the bucket says that there is more, and not how to get it")
+			return nil, errNoNextPage
 		}
 	}
 	return out, nil

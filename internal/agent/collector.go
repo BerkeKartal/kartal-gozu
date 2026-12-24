@@ -458,8 +458,20 @@ func addTo(totals map[string]*protocol.Resources, key string, r *protocol.Resour
 
 // podResources gives a pod's effective requests and limits.
 func podResources(p kube.Pod) (requests, limits *protocol.Resources) {
-	req := effective(p, func(c kube.Container) map[string]string { return c.Resources.Requests })
-	lim := effective(p, func(c kube.Container) map[string]string { return c.Resources.Limits })
+	req := effective(p, func(r kube.ResourceNeeds) map[string]string { return r.Requests })
+	lim := effective(p, func(r kube.ResourceNeeds) map[string]string { return r.Limits })
+	over := quantities(p.Spec.Overhead)
+	req = addResources(req, over)
+	// It is no limit where there is none.
+	if lim.CPUMilli > 0 {
+		lim.CPUMilli += over.CPUMilli
+	}
+	if lim.MemoryBytes > 0 {
+		lim.MemoryBytes += over.MemoryBytes
+	}
+	if lim.DiskBytes > 0 {
+		lim.DiskBytes += over.DiskBytes
+	}
 	if req != (protocol.Resources{}) {
 		requests = &req
 	}
@@ -472,14 +484,15 @@ func podResources(p kube.Pod) (requests, limits *protocol.Resources) {
 // effective counts resources the way the scheduler does (Kubernetes'
 // PodRequests): app containers and sidecars (init containers that keep
 // running) add up; a plain init container runs next to the sidecars started
-// before it; the pod needs the most any of those moments needs.
-func effective(p kube.Pod, pick func(kube.Container) map[string]string) protocol.Resources {
+// before it; the pod needs the most any of those moments needs. CPU and
+// memory that the pod sets as a whole go before all that.
+func effective(p kube.Pod, pick func(kube.ResourceNeeds) map[string]string) protocol.Resources {
 	var total, sidecars, initPeak protocol.Resources
 	for _, c := range p.Spec.Containers {
-		total = addResources(total, quantities(pick(c)))
+		total = addResources(total, quantities(pick(c.Resources)))
 	}
 	for _, c := range p.Spec.InitContainers {
-		r := quantities(pick(c))
+		r := quantities(pick(c.Resources))
 		if c.RestartPolicy == "Always" {
 			total = addResources(total, r)
 			sidecars = addResources(sidecars, r)
@@ -489,7 +502,15 @@ func effective(p kube.Pod, pick func(kube.Container) map[string]string) protocol
 		}
 		initPeak = maxResources(initPeak, r)
 	}
-	return maxResources(total, initPeak)
+	out := maxResources(total, initPeak)
+	whole := pick(p.Spec.Resources)
+	if v, ok := whole["cpu"]; ok {
+		out.CPUMilli = kube.MilliValue(v)
+	}
+	if v, ok := whole["memory"]; ok {
+		out.MemoryBytes = kube.Value(v)
+	}
+	return out
 }
 
 func quantities(m map[string]string) protocol.Resources {
@@ -856,10 +877,7 @@ func latest(ts ...time.Time) time.Time {
 }
 
 func toEvent(e kube.Event) protocol.Event {
-	count := e.Count
-	if count == 0 {
-		count = 1
-	}
+	count, last := seen(e)
 	ns := e.InvolvedObject.Namespace
 	if ns == "" {
 		ns = e.Metadata.Namespace
@@ -870,8 +888,17 @@ func toEvent(e kube.Event) protocol.Event {
 		Reason:    e.Reason,
 		Message:   e.Message,
 		Count:     count,
-		LastSeen:  latest(e.LastTimestamp, e.EventTime, e.FirstTimestamp, e.Metadata.CreationTimestamp),
+		LastSeen:  last,
 	}
+}
+
+// seen is how often an event was seen, and when last.
+func seen(e kube.Event) (count int32, last time.Time) {
+	count, last = max(e.Count, 1), latest(e.LastTimestamp, e.EventTime, e.FirstTimestamp, e.Metadata.CreationTimestamp)
+	if s := e.Series; s != nil {
+		count, last = max(count, s.Count), latest(last, s.LastObservedTime)
+	}
+	return count, last
 }
 
 // traefikGroups are where Traefik keeps its IngressRoutes: traefik.io since
@@ -982,10 +1009,14 @@ func toRoute(kind string, r kube.IngressRoute) protocol.Route {
 }
 
 // unlimited lists the resources that a container of the pod (an app
-// container or a sidecar) has no limit for, when another one has.
+// container or a sidecar) has no limit for, when another one has and the
+// pod as a whole has none.
 func unlimited(p kube.Pod) []string {
 	var out []string
 	for _, res := range []string{"cpu", "memory"} {
+		if _, ok := p.Spec.Resources.Limits[res]; ok {
+			continue
+		}
 		some, all := false, true
 		check := func(c kube.Container) {
 			if _, ok := c.Resources.Limits[res]; ok {

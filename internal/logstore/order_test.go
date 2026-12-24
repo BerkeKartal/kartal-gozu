@@ -185,3 +185,39 @@ func TestNothingLeftOfAnHour(t *testing.T) {
 		t.Errorf("found %v", texts(r))
 	}
 }
+
+// Long whole numbers, as IDs are, are told apart to the last digit; short
+// ones are compared as numbers, however they are written.
+func TestFieldsThatAreNumbers(t *testing.T) {
+	const id = "1764410400123456789"
+	for _, c := range []struct {
+		query, line string
+		want        bool
+	}{
+		{"id=" + id, `{"id":` + id + `}`, true},
+		{"id=" + id, `{"id":"` + id + `"}`, true},
+		{"id=" + id, `{"id":1764410400123456790}`, false},
+		{"id!=" + id, `{"id":1764410400123456790}`, true},
+		{"id=" + id, "level=info id=1764410400123456790", false},
+		{"id=" + id, "level=info id=" + id, true},
+		{"id~789$", `{"id":` + id + `}`, true},
+		{"code=200", `{"code":200.0}`, true},
+		{"code=200", `{"code":2e2}`, true},
+		{"code=200", "level=info code=0200", true},
+		{"took>1.5", `{"took":1.50}`, false},
+		{"took>=1.5", `{"took":"1500ms"}`, true},
+		{"took>1.5", "level=info took=2s", true},
+		{"list=[1,2]", `{"list":[1,2]}`, true},
+		// Not a JSON object to its end: the pair as text.
+		{"a=1", `{"a":1} and more`, false},
+		{"a=1", `{"a":1}   `, true},
+	} {
+		m, err := parseText(c.query)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := m.match(c.line); got != c.want {
+			t.Errorf("%s in %s: %v", c.query, c.line, got)
+		}
+	}
+}

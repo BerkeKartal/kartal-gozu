@@ -905,9 +905,11 @@ built for the server), and only the standard library is used.
   ERROR, WARN, INFO, DEBUG and their kin), whether it went to stderr, and
   its labels: namespace, workload, pod, container and node in a cluster,
   host and file on a server. The lines of a stack trace (those that start
-  with a space or a tab, `Caused by:`, `... 12 more`) are one, and so are
-  the pieces of a line the runtime split; `KARTAL_LOGSHIP_MULTILINE_START`
-  says what a message's first line looks like instead.
+  with a space or a tab, `Caused by:`, `... 12 more`, `--- End of stack
+  trace`) are one, though the other of stdout and stderr had lines in
+  between, and so are the pieces of a line the runtime split;
+  `KARTAL_LOGSHIP_MULTILINE_START` says what a message's first line looks
+  like instead.
 - **Nothing lost, nothing twice.** kartal-logship keeps how far it sent
   each file (`KARTAL_LOGSHIP_STATE`), follows files as they are rotated or
   cut, and sends a batch again, later and later, until kartal-logs takes
@@ -1331,7 +1333,9 @@ to 50), however their letters are cased. It asks with GET alone, never for an
 address with words such as `logout`, `delete`, `reset`, `run` or `send` in
 it, at most `perSecond` requests a second (5, up to 20) and `maxRequests`
 requests in all (400, up to 3000), at up to 1000 addresses, for up to 12
-minutes, and never follows redirects. Use test
+minutes, and never follows redirects. An app that answers `429` is asked
+more slowly from then on, and again for what it did not answer; the scan
+says so. Use test
 users: the scan sees what they may see, and the active checks send what
 they send. Only the findings leave the cluster, secrets masked; the scan of
 a Service or a Pod skips what only matters to an address (HTTPS,
@@ -1431,8 +1435,8 @@ Queries that mention a password or a key are shown without their values.
 **Replicas** are watched where the database's form says how many there
 should be, or how many seconds they may be behind (0 of either: not
 watched). The primary is asked every two minutes, and an alert says when a
-replica is missing or behind. `pg_basebackup` and logical subscribers are
-not taken for replicas. If the Service leads to a replica instead, that one
+replica is missing or behind. `pg_basebackup`, `pg_receivewal` (or
+Barman) and logical subscribers are not taken for replicas. If the Service leads to a replica instead, that one
 says how far behind it is; how many there are only the primary knows, so
 leave their number at 0 there. The
 page names the pods, and which of them is the primary. Kartal Gözü
@@ -1658,7 +1662,9 @@ in the cluster. Without it, everything else still works.
 `kartal-registry` is an image registry of Kartal Gözü's own, written from
 the OCI Distribution specification with nothing but Go's standard library.
 It holds images (multi-arch too), Helm charts and any OCI artifact, and the
-signatures and SBOMs about them (the referrers API). The server says who
+signatures, attestations and SBOMs about them: those that name their image
+(the referrers API), and those Cosign keeps by a tag of its digest
+(`sha256-….sig`, `.att`, `.sbom`). The server says who
 signs in to it, keeps its audit log and shows it in the UI, so it has the
 users, passwords, directory and roles the rest has.
 
@@ -1703,7 +1709,8 @@ users, passwords, directory and roles the rest has.
   with their tags, platforms, size, pushes and pulls; and an artifact's
   manifest, labels (with a link to the commit it was built from, out of its
   `org.opencontainers.image.source` and `.revision` labels), layers and the
-  steps that built them, and the signatures and SBOMs about it.
+  steps that built them, and the signatures, attestations and SBOMs about
+  it.
 - **Storage** is a volume: blobs are kept once, by digest, however many
   repositories hold them; metadata is kept in memory and written to a log
   on the same volume before a change is answered. A push is never half
@@ -1711,7 +1718,11 @@ users, passwords, directory and roles the rest has.
 - **Retention.** A project's rules decide which artifacts stay, as in
   Harbor: each picks some (of repositories and tags matching its patterns,
   the untagged too if it says so) and keeps the latest pushed or pulled,
-  or those pushed or pulled within some days, or all of them. What a rule
+  or those pushed or pulled within some days, or all of them. In a
+  repository's pattern `*` stays between slashes and `**` does not:
+  `team/**` is all below `team`. An image pushed again, as by a build that
+  changed nothing, counts as pushed then; its signatures, attestations and
+  SBOMs stay and go with it. What a rule
   picks and none keeps is deleted; what no rule picks is left alone. A
   template keeps the 5 latest and what is newer than 180 days. Retention
   never deletes an image that runs, or may run, in a cluster: the agents
@@ -1743,8 +1754,8 @@ users, passwords, directory and roles the rest has.
   rest is copied from the bottom up, an index's images, then the blobs,
   each digest checked, and the tags last, so that a stopped run goes on
   where it stopped. Blobs the registry has are linked, not pulled again.
-  A rule may keep some platforms of a multi-arch image, copy the
-  signatures and SBOMs, move tags here that point elsewhere (never an
+  A rule may keep some platforms of a multi-arch image (how they were built
+  goes with them), copy the signatures, attestations and SBOMs, move tags here that point elsewhere (never an
   immutable one), and limit how many images it copies at once and its
   bandwidth. A dry run lists what would be copied; a run shows its
   progress and can be stopped.
@@ -1758,7 +1769,8 @@ users, passwords, directory and roles the rest has.
   each one pushed or copied into a project that scans on push, any one
   someone asks for (an operator of its project), and every image again
   each night after the scanner's databases are updated (the *Vulnerability
-  scan* job). An index's images are scanned one by one. Lists show how
+  scan* job). An index's images are scanned one by one; signatures,
+  attestations and SBOMs are not scanned. Lists show how
   many critical, high, medium and low vulnerabilities each image has, an
   index the worst of its images; an image's page lists them, by severity,
   with the version that fixes each, to be narrowed by severity, by whether

@@ -184,8 +184,9 @@ func parseSample(line string) (protocol.Sample, error) {
 	if !metricName.MatchString(s.Name) {
 		return s, ErrFormat
 	}
-	rest := line[end:]
-	if rest[0] == '{' {
+	// Some exporters leave a space before the labels; Prometheus reads them.
+	rest := strings.TrimLeft(line[end:], " \t")
+	if strings.HasPrefix(rest, "{") {
 		labels, after, err := parseLabels(rest[1:])
 		if err != nil {
 			return s, err

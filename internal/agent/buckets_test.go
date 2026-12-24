@@ -3,6 +3,11 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"encoding/pem"
+	"io"
+	"log"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -200,5 +205,34 @@ func TestServiceBuckets(t *testing.T) {
 	}
 	if len(elsewhere.Requests()) != 0 || len(s3.Requests()) != n {
 		t.Error("keys were used where they may not be")
+	}
+}
+
+// What says why a service cannot be asked says it once, and what to do.
+func TestAServiceThatIsNotTrusted(t *testing.T) {
+	e, f, _ := bucketAgent(t)
+	srv := httptest.NewUnstartedServer(http.NotFoundHandler())
+	srv.Config.ErrorLog = log.New(io.Discard, "", 0)
+	srv.StartTLS()
+	defer srv.Close()
+	keys := map[string]string{"accessKey": "a", "secretKey": bucketKey}
+	f.PutAnnotatedSecret("shop", "tls", bucketLabel, keysFor(srv.URL), keys)
+	host := strings.TrimPrefix(srv.URL, "https://")
+	for _, req := range []protocol.BucketRequest{{Op: protocol.BucketNamesOp}, {Op: protocol.BucketList}, {Op: protocol.BucketStat, Name: "a.txt"}} {
+		res := e.Run(context.Background(), protocol.Command{Type: protocol.CommandBucket, Bucket: &protocol.BucketRequest{Op: req.Op, Name: req.Name,
+			BucketTarget: protocol.BucketTarget{Namespace: "shop", BucketPlace: protocol.BucketPlace{Endpoint: srv.URL, PathStyle: true, Secret: "tls",
+				Bucket: map[bool]string{false: "kartal"}[req.Op == protocol.BucketNamesOp]}}}})
+		if res.OK || !strings.HasSuffix(res.Error, ": put the CA that signed it into the key ca.crt of Secret shop/tls") ||
+			strings.Count(res.Error, host) != 1 || strings.Contains(res.Error, " :") {
+			t.Errorf("%s: %+v", req.Op, res)
+		}
+	}
+	// With the CA it is asked, and what is wrong then is no matter of it.
+	keys["ca.crt"] = string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw}))
+	f.PutAnnotatedSecret("shop", "tls", bucketLabel, keysFor(srv.URL), keys)
+	res := e.Run(context.Background(), protocol.Command{Type: protocol.CommandBucket, Bucket: &protocol.BucketRequest{Op: protocol.BucketNamesOp,
+		BucketTarget: protocol.BucketTarget{Namespace: "shop", BucketPlace: protocol.BucketPlace{Endpoint: srv.URL, PathStyle: true, Secret: "tls"}}}})
+	if res.OK || strings.Contains(res.Error, "ca.crt") || !strings.Contains(res.Error, "404") {
+		t.Errorf("with the CA: %+v", res)
 	}
 }

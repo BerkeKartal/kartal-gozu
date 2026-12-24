@@ -142,8 +142,8 @@ func (s *Scanner) Ingresses(ings []Ingress) {
 						covered = true
 					}
 				}
-				if len(t.Hosts) == 0 && r.Host == "" {
-					covered = true
+				if len(t.Hosts) == 0 {
+					covered = true // its certificate is for whatever is asked
 				}
 			}
 			if !covered {

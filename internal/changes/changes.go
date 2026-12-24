@@ -147,21 +147,27 @@ func diffWorkloads(before, after []protocol.Workload, add func(Change)) {
 		c := Change{Namespace: w.Namespace, Kind: w.Kind, Name: w.Name}
 		p, ok := old[key(w)]
 		delete(old, key(w))
-		switch {
-		case !ok:
+		image, replicas := images(p) != images(w), p.Desired != w.Desired && w.Kind != "DaemonSet"
+		if !ok {
 			c.What, c.To = "created", images(w)
-		case images(p) != images(w):
-			c.What, c.From, c.To = "image", images(p), images(w)
-		case p.Desired != w.Desired && w.Kind != "DaemonSet":
+			add(c)
+			continue
+		}
+		// One change of the object may be both.
+		if replicas {
 			c.What, c.From, c.To = "replicas", strconv.Itoa(int(p.Desired)), strconv.Itoa(int(w.Desired))
-		case p.Generation != 0 && w.Generation > p.Generation:
+			add(c)
+		}
+		if image {
+			c.What, c.From, c.To = "image", images(p), images(w)
+			add(c)
+		}
+		if !image && !replicas && p.Generation != 0 && w.Generation > p.Generation {
 			// The spec changed and neither images nor replicas did: the pod
 			// template, such as a restart or a new setting.
 			c.What = "template"
-		default:
-			continue
+			add(c)
 		}
-		add(c)
 	}
 	for _, w := range old {
 		add(Change{Namespace: w.Namespace, Kind: w.Kind, Name: w.Name, What: "deleted", From: images(w)})
@@ -177,21 +183,21 @@ func diffNodes(before, after []protocol.Node, add func(Change)) {
 		p, ok := old[n.Name]
 		delete(old, n.Name)
 		c := Change{Kind: "Node", Name: n.Name}
-		switch {
-		case !ok:
+		if !ok {
 			c.What = "created"
-		case p.Unschedulable != n.Unschedulable && n.Unschedulable:
-			c.What = "cordoned"
-		case p.Unschedulable != n.Unschedulable:
-			c.What = "uncordoned"
-		case p.Ready != n.Ready && n.Ready:
-			c.What = "ready"
-		case p.Ready != n.Ready:
-			c.What, c.To = "not-ready", strings.Join(n.Pressure, ", ")
-		default:
+			add(c)
 			continue
 		}
-		add(c)
+		if p.Unschedulable != n.Unschedulable {
+			c.What = map[bool]string{true: "cordoned", false: "uncordoned"}[n.Unschedulable]
+			add(c)
+		}
+		if p.Ready != n.Ready {
+			if c.What = "ready"; !n.Ready {
+				c.What, c.To = "not-ready", strings.Join(n.Pressure, ", ")
+			}
+			add(c)
+		}
 	}
 	for _, n := range old {
 		add(Change{Kind: "Node", Name: n.Name, What: "deleted"})
@@ -208,19 +214,19 @@ func diffCronJobs(before, after []protocol.CronJob, add func(Change)) {
 		p, ok := old[key(cj)]
 		delete(old, key(cj))
 		c := Change{Namespace: cj.Namespace, Kind: "CronJob", Name: cj.Name}
-		switch {
-		case !ok:
+		if !ok {
 			c.What, c.To = "created", cj.Schedule
-		case p.Schedule != cj.Schedule:
-			c.What, c.From, c.To = "schedule", p.Schedule, cj.Schedule
-		case p.Suspended != cj.Suspended && cj.Suspended:
-			c.What = "suspended"
-		case p.Suspended != cj.Suspended:
-			c.What = "resumed"
-		default:
+			add(c)
 			continue
 		}
-		add(c)
+		if p.Suspended != cj.Suspended {
+			c.What = map[bool]string{true: "suspended", false: "resumed"}[cj.Suspended]
+			add(c)
+		}
+		if p.Schedule != cj.Schedule {
+			c.What, c.From, c.To = "schedule", p.Schedule, cj.Schedule
+			add(c)
+		}
 	}
 	for _, cj := range old {
 		add(Change{Namespace: cj.Namespace, Kind: "CronJob", Name: cj.Name, What: "deleted"})

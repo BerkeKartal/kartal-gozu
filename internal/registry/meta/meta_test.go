@@ -229,6 +229,46 @@ func TestPushedAgainKeepsHistory(t *testing.T) {
 	}
 }
 
+// What an earlier version took for an image, as the log and the snapshot
+// have it, is what its layers say.
+func TestKindsAreReadAgain(t *testing.T) {
+	dir := t.TempDir()
+	d := open(t, dir)
+	d.CreateProject(Project{Name: "shop"}, "admin")
+	push(t, d, "shop/web", dM, "1.0")
+	att := image(dS)
+	att.Layers = []manifest.Descriptor{{MediaType: "application/vnd.in-toto+json", Digest: dB, Size: 2000}}
+	if err := d.PutArtifact("shop/web", att, "", "ci"); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ {
+		again := open(t, dir)
+		a, _ := again.Artifact("shop/web", dM)
+		b, _ := again.Artifact("shop/web", dS)
+		if a.Kind != "image" || b.Kind != "attestation" {
+			t.Errorf("opened %d: %s and %s", i, a.Kind, b.Kind)
+		}
+		again.Close()
+	}
+}
+
+func TestAbout(t *testing.T) {
+	hex := strings.TrimPrefix(dM, "sha256:")
+	for _, c := range []struct {
+		subject string
+		tags    []string
+		want    string
+	}{
+		{"", []string{"sha256-" + hex + ".sig"}, dM}, {"", []string{"sha256-" + hex + ".att", "sha256-" + hex + ".sbom"}, dM},
+		{"", []string{"sha256-" + hex}, dM}, {dS, nil, dS}, {"", nil, ""}, {"", []string{"1.0"}, ""},
+		{"", []string{"sha256-" + hex + ".sig", "1.0"}, ""}, {"", []string{"sha256-" + hex + ".zip"}, ""}, {"", []string{"sha256-" + hex[1:]}, ""},
+	} {
+		if got := (Artifact{Subject: c.subject}).About(c.tags); got != c.want {
+			t.Errorf("%q %v: %q, want %q", c.subject, c.tags, got, c.want)
+		}
+	}
+}
+
 func TestCatalog(t *testing.T) {
 	d := open(t, t.TempDir())
 	defer d.Close()

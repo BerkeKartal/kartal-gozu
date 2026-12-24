@@ -218,9 +218,9 @@ func (c cond) matchField(fields map[string]any, text string) bool {
 	s := valueText(v)
 	switch c.op {
 	case "=":
-		return s == c.value || (c.isNum && number(v) == c.num)
+		return c.equals(v, s)
 	case "!=":
-		return !(s == c.value || (c.isNum && number(v) == c.num))
+		return !c.equals(v, s)
 	case "~":
 		return c.re.MatchString(s)
 	}
@@ -241,12 +241,24 @@ func (c cond) matchField(fields map[string]any, text string) bool {
 	return false
 }
 
+// equals tells whether a value, whose text is s, is the condition's: as
+// text, or as a number.
+func (c cond) equals(v any, s string) bool {
+	return s == c.value || c.isNum && number(v) == c.num && !(longID(s) && longID(c.value))
+}
+
+// longID tells a whole number of so many digits that a float64 does not
+// tell it from the ones next to it.
+func longID(s string) bool {
+	return len(s) > 15 && strings.Trim(s, "0123456789") == ""
+}
+
 func valueText(v any) string {
 	switch x := v.(type) {
 	case string:
 		return x
-	case float64:
-		return strconv.FormatFloat(x, 'f', -1, 64)
+	case json.Number:
+		return x.String()
 	case bool:
 		return strconv.FormatBool(x)
 	case nil:
@@ -258,8 +270,9 @@ func valueText(v any) string {
 
 func number(v any) float64 {
 	switch x := v.(type) {
-	case float64:
-		return x
+	case json.Number:
+		n, _ := x.Float64()
+		return n
 	case string:
 		// "1.5s", "250ms" and plain numbers in quotes.
 		if d, err := parseDurationSeconds(x); err == nil {
@@ -291,8 +304,12 @@ func parseDurationSeconds(s string) (float64, error) {
 func fieldsOf(text string) map[string]any {
 	t := strings.TrimSpace(text)
 	if strings.HasPrefix(t, "{") {
+		// Numbers stay as they are written: an ID may be longer than a
+		// float64 holds.
+		dec := json.NewDecoder(strings.NewReader(t))
+		dec.UseNumber()
 		var obj map[string]any
-		if json.Unmarshal([]byte(t), &obj) == nil {
+		if dec.Decode(&obj) == nil && strings.TrimSpace(t[dec.InputOffset():]) == "" {
 			out := map[string]any{}
 			flatten("", obj, out)
 			return out
@@ -342,11 +359,7 @@ func logfmt(t string) map[string]any {
 			}
 			val = string(rs[k:j])
 		}
-		if n, err := strconv.ParseFloat(val, 64); err == nil {
-			out[key] = n
-		} else {
-			out[key] = val
-		}
+		out[key] = val
 		i = j
 	}
 	if len(out) < 2 {

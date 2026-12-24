@@ -77,8 +77,10 @@ type Manifest struct {
 func (m *Manifest) Index() bool { return m.MediaType == DockerList || m.MediaType == OCIIndex }
 
 // Kind is what the manifest is, as people would say it: an image, an
-// image for several platforms, a Helm chart, a signature or an SBOM, or
-// another artifact.
+// image for several platforms, a Helm chart, a signature, an attestation
+// (how an image was built, which buildx pushes with each) or an SBOM, or
+// another artifact. Cosign and buildx push theirs with an image's config:
+// their layers tell.
 func (m *Manifest) Kind() string {
 	t := m.ArtifactType
 	if t == "" && m.Config != nil && m.Config.MediaType != OCIEmpty && !strings.Contains(m.Config.MediaType, "image.config") &&
@@ -86,8 +88,15 @@ func (m *Manifest) Kind() string {
 		t = m.Config.MediaType
 	}
 	for _, l := range m.Layers {
-		if t == "" && (strings.Contains(l.MediaType, "simplesigning") || strings.Contains(l.MediaType, "cosign")) {
-			t = l.MediaType + "+signature"
+		if t != "" {
+			break
+		}
+		switch lt := l.MediaType; {
+		case strings.Contains(lt, "simplesigning"), strings.Contains(lt, "cosign"):
+			t = lt + "+signature"
+		case strings.Contains(lt, "in-toto"), strings.Contains(lt, "dsse"), strings.Contains(lt, "spdx"), strings.Contains(lt, "cyclonedx"),
+			strings.Contains(lt, "vnd.syft"):
+			t = lt
 		}
 	}
 	switch {
@@ -95,7 +104,9 @@ func (m *Manifest) Kind() string {
 		return "helm"
 	case strings.Contains(t, "sigstore") || strings.Contains(t, "notary") || strings.Contains(t, "signature"):
 		return "signature"
-	case strings.Contains(t, "spdx") || strings.Contains(t, "cyclonedx") || strings.Contains(t, "sbom"):
+	case strings.Contains(t, "in-toto") || strings.Contains(t, "dsse") || strings.Contains(t, "attestation"):
+		return "attestation"
+	case strings.Contains(t, "spdx") || strings.Contains(t, "cyclonedx") || strings.Contains(t, "vnd.syft") || strings.Contains(t, "sbom"):
 		return "sbom"
 	case t != "":
 		return "artifact"

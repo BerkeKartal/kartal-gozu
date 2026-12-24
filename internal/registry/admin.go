@@ -363,8 +363,8 @@ func (s *Server) getRepository(w http.ResponseWriter, r *http.Request) {
 	refs := map[string]int{}
 	for _, a := range arts {
 		byDigest[a.Digest] = a.Artifact
-		if a.Subject != "" {
-			refs[a.Subject]++
+		if about := a.About(a.Tags); about != "" {
+			refs[about]++
 		}
 	}
 	project, _ := s.cfg.DB.Project(meta.ProjectOf(name))
@@ -430,7 +430,7 @@ func (s *Server) getArtifact(w http.ResponseWriter, r *http.Request) {
 			info = a
 		}
 	}
-	referrers := s.cfg.DB.Referrers(repo, digest, "")
+	referrers := s.cfg.DB.About(repo, digest)
 	if referrers == nil {
 		referrers = []meta.Artifact{}
 	}

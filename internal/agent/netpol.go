@@ -137,7 +137,7 @@ func coversPort(ports []kube.NetworkPolicyPort, port int, pod kube.Pod) bool {
 			}
 			continue
 		}
-		for _, c := range pod.Spec.Containers {
+		for _, c := range append(sidecars(pod.Spec.InitContainers), pod.Spec.Containers...) {
 			for _, cp := range c.Ports {
 				if cp.Name == string(*p.Port) && int(cp.ContainerPort) == port {
 					return true
@@ -146,6 +146,18 @@ func coversPort(ports []kube.NetworkPolicyPort, port int, pod kube.Pod) bool {
 		}
 	}
 	return false
+}
+
+// sidecars are the init containers that run beside the others, and may
+// listen as they do.
+func sidecars(init []kube.Container) []kube.Container {
+	var out []kube.Container
+	for _, c := range init {
+		if c.RestartPolicy == "Always" {
+			out = append(out, c)
+		}
+	}
+	return out
 }
 
 // ruleAdmits is what a rule lets in: every source when it names none,

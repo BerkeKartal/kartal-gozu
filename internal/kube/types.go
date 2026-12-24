@@ -223,6 +223,10 @@ type APIGroupList struct {
 		PreferredVersion struct {
 			Version string `json:"version"`
 		} `json:"preferredVersion"`
+		// Versions are all that the group is served in.
+		Versions []struct {
+			Version string `json:"version"`
+		} `json:"versions"`
 	} `json:"groups"`
 }
 
@@ -270,13 +274,17 @@ type Namespace struct {
 	} `json:"status"`
 }
 
+// ResourceNeeds are what a container, or a pod as a whole, asks for and may
+// take.
+type ResourceNeeds struct {
+	Requests map[string]string `json:"requests"`
+	Limits   map[string]string `json:"limits"`
+}
+
 type Container struct {
-	Name      string `json:"name"`
-	Image     string `json:"image"`
-	Resources struct {
-		Requests map[string]string `json:"requests"`
-		Limits   map[string]string `json:"limits"`
-	} `json:"resources"`
+	Name      string        `json:"name"`
+	Image     string        `json:"image"`
+	Resources ResourceNeeds `json:"resources"`
 	// RestartPolicy "Always" on an init container makes it a sidecar.
 	RestartPolicy string          `json:"restartPolicy"`
 	Ports         []ContainerPort `json:"ports"`
@@ -458,6 +466,10 @@ type Pod struct {
 			Name string `json:"name"`
 		} `json:"imagePullSecrets"`
 		Volumes []Volume `json:"volumes"`
+		// Resources are the pod's as a whole, which go before the sum of its
+		// containers'; Overhead what its runtime takes besides.
+		Resources ResourceNeeds     `json:"resources"`
+		Overhead  map[string]string `json:"overhead"`
 	} `json:"spec"`
 	Status struct {
 		Phase                 string            `json:"phase"`
@@ -491,7 +503,13 @@ type Event struct {
 	FirstTimestamp time.Time `json:"firstTimestamp"`
 	LastTimestamp  time.Time `json:"lastTimestamp"`
 	EventTime      time.Time `json:"eventTime"`
-	Source         struct {
+	// Series is how often, and when last, an event of the newer API was
+	// seen again, as the scheduler's: its count and lastTimestamp stay empty.
+	Series *struct {
+		Count            int32     `json:"count"`
+		LastObservedTime time.Time `json:"lastObservedTime"`
+	} `json:"series"`
+	Source struct {
 		Component string `json:"component"`
 		Host      string `json:"host"`
 	} `json:"source"`

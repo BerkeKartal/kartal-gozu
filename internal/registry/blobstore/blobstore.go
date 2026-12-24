@@ -359,6 +359,13 @@ func (f *File) hasher(id string) *upload {
 	return u
 }
 
+// gone forgets the digest of an upload that is not there.
+func (f *File) gone(id string) {
+	f.mu.Lock()
+	delete(f.hashers, id)
+	f.mu.Unlock()
+}
+
 // catchUp brings the digest up to the file's size; the lock is held.
 func catchUp(u *upload, p string, size int64) error {
 	if u.size == size {
@@ -404,6 +411,7 @@ func (f *File) Append(id string, offset int64, r io.Reader) (int64, error) {
 	defer u.mu.Unlock()
 	fh, err := os.OpenFile(p, os.O_WRONLY, 0)
 	if errors.Is(err, os.ErrNotExist) {
+		f.gone(id)
 		return 0, ErrNotFound
 	}
 	if err != nil {
@@ -465,6 +473,7 @@ func (f *File) finishWith(id, digest string, place func(path string, size int64)
 	defer u.mu.Unlock()
 	fi, err := os.Stat(p)
 	if errors.Is(err, os.ErrNotExist) {
+		f.gone(id)
 		return 0, ErrNotFound
 	}
 	if err != nil {
@@ -490,9 +499,7 @@ func (f *File) finishWith(id, digest string, place func(path string, size int64)
 	if err := place(p, fi.Size()); err != nil {
 		return 0, err
 	}
-	f.mu.Lock()
-	delete(f.hashers, id)
-	f.mu.Unlock()
+	f.gone(id)
 	return fi.Size(), nil
 }
 
@@ -501,9 +508,7 @@ func (f *File) Cancel(id string) error {
 	if err != nil {
 		return err
 	}
-	f.mu.Lock()
-	delete(f.hashers, id)
-	f.mu.Unlock()
+	f.gone(id)
 	if err := os.Remove(p); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return ErrNotFound

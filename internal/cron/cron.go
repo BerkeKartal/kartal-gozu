@@ -77,8 +77,10 @@ func Parse(text string) (Schedule, error) {
 // field reads one field into a set of bits, and tells whether it was *.
 func field(text string, lo, hi int, names map[string]int) (uint64, bool, error) {
 	var bits uint64
-	all := text == "*" || text == "*/1"
+	all := false
 	for _, part := range strings.Split(text, ",") {
+		// Every one, whatever else the list has.
+		all = all || part == "*" || part == "*/1"
 		step, stepped := 1, false
 		if i := strings.IndexByte(part, '/'); i >= 0 {
 			stepped = true

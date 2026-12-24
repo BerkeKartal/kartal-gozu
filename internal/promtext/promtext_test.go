@@ -3,6 +3,7 @@ package promtext
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
 	"strings"
 	"testing"
@@ -84,6 +85,25 @@ this is past the end and never read
 }
 
 // A name that also appears in "HELP" does not cut the text short.
+// Pages written by hand, by a script or an old exporter: Prometheus reads
+// all of these.
+func TestLooseLines(t *testing.T) {
+	page := "a {b=\"c\"} 1\r\nd\t2 \r\ne{ f = \"g\" , } 3 1700000000000\n#a comment\n# TYPE h gauge\nh 4"
+	fams, _, err := Parse(strings.NewReader(page), 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := ""
+	for _, f := range fams {
+		for _, s := range f.Samples {
+			got += fmt.Sprintf("%s%v %v;", s.Name, s.Labels, s.Value)
+		}
+	}
+	if want := "amap[b:c] 1;dmap[] 2;emap[f:g] 3;hmap[] 4;"; got != want {
+		t.Errorf("got  %s\nwant %s", got, want)
+	}
+}
+
 func TestShortNames(t *testing.T) {
 	fams, _, err := Parse(strings.NewReader("# HELP E Errors seen.\n# TYPE E counter\nE 3\n# HELP L\nL 1\n"), 10)
 	if err != nil || len(fams) != 2 || fams[0].Help != "Errors seen." || fams[0].Type != "counter" || fams[1].Help != "" {

@@ -323,7 +323,10 @@ func (g *group) sum(w *Workload, claims map[string]protocol.VolumeClaim) {
 		if p.Phase == "Running" && p.Ready == p.Total && !p.Terminating {
 			w.Ready++
 		} else if w.Reason == "" {
-			w.Reason = cmp.Or(p.Reason, p.Phase)
+			// One that runs and is not ready yet has nothing more to say.
+			if w.Reason = p.Reason; w.Reason == "" && p.Phase != "Running" {
+				w.Reason = p.Phase
+			}
 		}
 		if p.Node != "" && !slices.Contains(w.Nodes, p.Node) {
 			w.Nodes = append(w.Nodes, p.Node)

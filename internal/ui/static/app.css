@@ -1037,7 +1037,7 @@ table.sizing td > div + div { margin-top: 2px; }
 /* A kind is a word or two: a narrow column breaks it between them only. */
 .reg-kind { font-size: 12px; overflow-wrap: normal; }
 .reg-kind-index { border-color: var(--accent); color: var(--accent); }
-.reg-kind-signature, .reg-kind-sbom { border-style: dashed; }
+.reg-kind-signature, .reg-kind-sbom, .reg-kind-attestation { border-style: dashed; }
 .reg-tag { display: inline-flex; align-items: center; gap: 4px; margin: 0 4px 4px 0; font-family: var(--mono, monospace); font-size: 12px; }
 .chip-x { border: 0; background: none; color: var(--muted); cursor: pointer; padding: 0 2px; font-size: 11px; line-height: 1; }
 .chip-x:hover { color: var(--bad); }

@@ -206,3 +206,18 @@ func TestWhatItUses(t *testing.T) {
 		}
 	}
 }
+
+// A server that runs and is not ready yet gives no reason that is none.
+func TestWhyNotReady(t *testing.T) {
+	for _, c := range []struct{ phase, reason, want string }{
+		{"Running", "", ""}, {"Running", "CrashLoopBackOff", "CrashLoopBackOff"}, {"Pending", "", "Pending"}, {"Pending", "Unschedulable", "Unschedulable"},
+	} {
+		got := Databases(&protocol.Snapshot{
+			Pods:     []protocol.Pod{{Namespace: "shop", Name: "pg-1", Owner: "Deployment/pg", Images: []string{"postgres:16"}, Phase: c.phase, Reason: c.reason, Total: 1}},
+			Services: []protocol.Service{svc("shop", "pg", port("", 5432, 5432), "pg-1")},
+		})
+		if len(got) != 1 || got[0].Reason != c.want {
+			t.Errorf("%s %q: %+v", c.phase, c.reason, got)
+		}
+	}
+}

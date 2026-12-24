@@ -99,6 +99,10 @@ func TestReplicaAlerts(t *testing.T) {
 	say(nil, a, protocol.DatabaseReplica{Name: "cdc", State: "streaming", Logical: true}, protocol.DatabaseReplica{Name: "pg_basebackup", State: "backup", Lag: lag(9000)})
 	turn()
 	expect("away", "ReplicaMissing 1 of 2 replicas are connected: shop-1, cdc")
+	// Nor is what only stores the log, though it follows as a replica does.
+	say(nil, a, protocol.DatabaseReplica{Name: "pg_receivewal", State: "streaming", WALOnly: true})
+	turn()
+	expect("the log is stored", "ReplicaMissing 1 of 2 replicas are connected: shop-1, pg_receivewal")
 	say(nil, a, b)
 	turn()
 	expect("back")

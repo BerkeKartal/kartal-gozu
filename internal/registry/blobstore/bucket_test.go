@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -218,6 +220,26 @@ func TestBucketIsNotSentOn(t *testing.T) {
 	}
 	if _, err := b.List(context.Background(), "", ""); err == nil || asked {
 		t.Errorf("followed: %v, %v", asked, err)
+	}
+}
+
+// A certificate that is not trusted is not tried again: it would be the
+// same one.
+func TestAnUntrustedCertificateIsTriedOnce(t *testing.T) {
+	var tries atomic.Int32
+	srv := httptest.NewUnstartedServer(http.NotFoundHandler())
+	srv.Config.ErrorLog = log.New(io.Discard, "", 0)
+	srv.Config.ConnState = func(_ net.Conn, s http.ConnState) {
+		if s == http.StateNew {
+			tries.Add(1)
+		}
+	}
+	srv.StartTLS()
+	defer srv.Close()
+	_, err := BucketNames(context.Background(), S3Config{Endpoint: srv.URL, AccessKey: "a", SecretKey: "b", PathStyle: true})
+	want := "S3 GET: " + strings.TrimPrefix(srv.URL, "https://") + ": tls: failed to verify certificate"
+	if err == nil || !strings.HasPrefix(err.Error(), want) || tries.Load() != 1 {
+		t.Errorf("%d tries: %v", tries.Load(), err)
 	}
 }
 

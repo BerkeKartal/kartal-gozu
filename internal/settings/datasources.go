@@ -52,7 +52,9 @@ const (
 )
 
 var (
-	fieldName = regexp.MustCompile(`^[A-Za-z_@][A-Za-z0-9_.@-]*$`)
+	// A field's name may hold a pod label's, with a slash in it:
+	// kubernetes.labels.app.kubernetes.io/name.
+	fieldName = regexp.MustCompile(`^[\pL\pN_@][^\s*"'\\{}\pC]*$`)
 	promLabel = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 	// An index pattern: no spaces or characters a path would take apart.
 	indexPattern = regexp.MustCompile(`^[^\s/\\?#"<>|]+$`)

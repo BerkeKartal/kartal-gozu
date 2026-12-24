@@ -387,6 +387,23 @@ func TestDetectLevel(t *testing.T) {
 		"WARNING: the disk is filling up":                     LevelWarn,
 		"panic: runtime error: index out of range":            LevelError,
 		"terror is no level; neither is information-free":     LevelUnknown,
+		// Numbers: of pino and bunyan, and of syslog in GELF.
+		`{"level":30,"time":1764410400000,"msg":"error page built"}`: LevelInfo,
+		`{"level":50,"msg":"x"}`: LevelError,
+		`{"level": 40}`:          LevelWarn,
+		`{"version":"1.1","short_message":"x","level":3}`:        LevelError,
+		`{"version":"1.1","short_message":"x","level":6,"_a":1}`: LevelInfo,
+		`{"level":300,"msg":"ERROR: x"}`:                         LevelError,
+		// Serilog's compact lines.
+		`{"@t":"2026-11-29T10:00:00Z","@mt":"x","@l":"Warning"}`: LevelWarn,
+		// A field that says there was no error is none.
+		`{"msg":"done","error":null,"status":200}`:          LevelUnknown,
+		`{"msg":"done","Error" : "","status":200}`:          LevelUnknown,
+		`{"status":200,"err":{},"warn":[],"debug":false}`:   LevelUnknown,
+		`{"error":0,"msg":"INFO: done"}`:                    LevelInfo,
+		`{"error":"connection refused","status":502}`:       LevelError,
+		`{"error":{"code":7},"status":502}`:                 LevelError,
+		`the answer was {"error":null} WARN try it by hand`: LevelError,
 	} {
 		if got := DetectLevel(text); got != want {
 			t.Errorf("%q: %v, want %v", text, got, want)

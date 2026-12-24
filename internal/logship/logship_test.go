@@ -118,8 +118,9 @@ func TestTailerJoinsAndFollows(t *testing.T) {
 		"2026-11-29T10:00:03Z stdout F half writ")
 	tl := &Tailer{Find: pods.Find, Now: c.Now, Loc: time.UTC}
 	b := tl.Read(1 << 20)
-	// The stack trace may go on: it waits, and the half line too.
-	if got := lines(b); !slices.Equal(got, []string{"GET / 200", "a line the runtime split in two"}) {
+	// The stack trace may go on: it waits, and the half line too. So does
+	// the first line, the last of stdout.
+	if got := lines(b); !slices.Equal(got, []string{"a line the runtime split in two"}) {
 		t.Errorf("first: %q", got)
 	}
 	for _, st := range b.Streams {
@@ -131,7 +132,7 @@ func TestTailerJoinsAndFollows(t *testing.T) {
 	safe := tl.Positions()[log0].Offset
 	write(t, log0, "e\n")
 	c.now = c.now.Add(time.Second)
-	if got := settled(tl, c); !slices.Equal(got, []string{"half write", "java.lang.IllegalStateException: boom\n\tat app.Main.run(Main.java:10)\nCaused by: java.io.IOException"}) {
+	if got := settled(tl, c); !slices.Equal(got, []string{"GET / 200", "half write", "java.lang.IllegalStateException: boom\n\tat app.Main.run(Main.java:10)\nCaused by: java.io.IOException"}) {
 		t.Errorf("second: %q", got)
 	}
 	if fi, _ := os.Stat(log0); safe >= tl.Positions()[log0].Offset || tl.Positions()[log0].Offset != fi.Size() {

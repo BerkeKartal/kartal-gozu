@@ -101,13 +101,14 @@ func plainTime(text string, loc *time.Location) (int64, bool) {
 
 // joiner decides which lines carry on the message before them: by
 // default those that start with a space or a tab, "Caused by:" and
-// "... 12 more", as in a Java stack trace; or, given what the first line
+// "... 12 more", as in a Java stack trace, and "--- End of stack trace from
+// previous location ---", as in one of .NET; or, given what the first line
 // of a message looks like, every line that does not.
 type joiner struct {
 	start *regexp.Regexp
 }
 
-var continuation = regexp.MustCompile(`^(?:[ \t]|Caused by:|\.\.\. \d+ (?:more|common frames omitted))`)
+var continuation = regexp.MustCompile(`^(?:[ \t]|Caused by:|\.\.\. \d+ (?:more|common frames omitted)|--- End of )`)
 
 func (j joiner) carriesOn(text string) bool {
 	if text == "" {

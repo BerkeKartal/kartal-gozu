@@ -21,6 +21,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -416,8 +417,49 @@ type Artifact struct {
 	Labels   map[string]string  `json:"labels,omitempty"`
 	Pushed   time.Time          `json:"pushed"`
 	PushedBy string             `json:"pushedBy,omitempty"`
-	LastPull *time.Time         `json:"lastPull,omitempty"`
-	Pulls    int64              `json:"pulls"`
+	// LastPush is when it was pushed again, such as by a build that made
+	// the same image as one before it, under another tag.
+	LastPush *time.Time `json:"lastPush,omitempty"`
+	LastPull *time.Time `json:"lastPull,omitempty"`
+	Pulls    int64      `json:"pulls"`
+}
+
+// LastPushed is when the artifact was last pushed.
+func (a Artifact) LastPushed() time.Time {
+	if a.LastPush != nil && a.LastPush.After(a.Pushed) {
+		return *a.LastPush
+	}
+	return a.Pushed
+}
+
+// aboutTag is how cosign keeps what is about an image, by a tag of the
+// image's digest: its signatures (.sig), attestations (.att) and SBOM
+// (.sbom); and how clients keep the list of them for a registry without the
+// referrers API.
+var aboutTag = regexp.MustCompile(`^sha256-([a-f0-9]{64})(?:\.(?:sig|att|sbom))?$`)
+
+// TagAbout is the digest of the image that a tag's artifact is about, or
+// empty for a tag as people give.
+func TagAbout(tag string) string {
+	if m := aboutTag.FindStringSubmatch(tag); m != nil {
+		return "sha256:" + m[1]
+	}
+	return ""
+}
+
+// About is the digest of what an artifact is about: its subject, or, when
+// it has none, what all of its tags say.
+func (a Artifact) About(tags []string) string {
+	if a.Subject != "" || len(tags) == 0 {
+		return a.Subject
+	}
+	about := TagAbout(tags[0])
+	for _, t := range tags[1:] {
+		if TagAbout(t) != about {
+			return ""
+		}
+	}
+	return about
 }
 
 // Repository is a named set of artifacts.
@@ -678,6 +720,15 @@ func Open(dir string) (*DB, error) {
 	good, err := d.replay(have)
 	if err != nil {
 		return nil, err
+	}
+	// Attestations and SBOMs that an earlier version took for images.
+	for _, r := range d.repos {
+		for _, a := range r.Artifacts {
+			if a.Kind == "image" {
+				m := manifest.Manifest{MediaType: a.MediaType, ArtifactType: a.ArtifactType, Config: a.Config, Layers: a.Layers}
+				a.Kind = m.Kind()
+			}
+		}
 	}
 	wal, err := os.OpenFile(d.path("wal.jsonl"), os.O_CREATE|os.O_WRONLY, 0o640)
 	if err != nil {
@@ -1777,8 +1828,8 @@ func (d *DB) Repositories(project string) []RepoInfo {
 				info.Size += a.Size
 			}
 			info.Pulls += a.Pulls
-			if a.Pushed.After(info.Updated) {
-				info.Updated = a.Pushed
+			if at := a.LastPushed(); at.After(info.Updated) {
+				info.Updated = at
 			}
 		}
 		out = append(out, info)
@@ -1840,6 +1891,8 @@ func (d *DB) PutArtifact(repo string, a Artifact, tag, user string) error {
 		if cur := r.Artifacts[a.Digest]; cur != nil {
 			// The same manifest pushed again keeps its history.
 			a.Pushed, a.PushedBy, a.Pulls, a.LastPull = cur.Pushed, cur.PushedBy, cur.Pulls, cur.LastPull
+			now := d.now().UTC()
+			a.LastPush = &now
 		}
 	}
 	if a.Pushed.IsZero() {
@@ -1912,8 +1965,8 @@ func (d *DB) Artifacts(repo string) ([]ArtifactInfo, bool) {
 		out = append(out, ArtifactInfo{Artifact: *a, Tags: ts})
 	}
 	sort.Slice(out, func(i, j int) bool {
-		if !out[i].Pushed.Equal(out[j].Pushed) {
-			return out[i].Pushed.After(out[j].Pushed)
+		if a, b := out[i].LastPushed(), out[j].LastPushed(); !a.Equal(b) {
+			return a.After(b)
 		}
 		return out[i].Digest < out[j].Digest
 	})
@@ -1945,9 +1998,9 @@ func (d *DB) DeleteArtifact(repo, digest, user string) error {
 	if t := d.immutableTag(r, digest); t != "" {
 		return immutableError{repo, t}
 	}
-	tagged := map[string]bool{}
-	for _, dg := range r.Tags {
-		tagged[dg] = true
+	tags := map[string][]string{}
+	for t, dg := range r.Tags {
+		tags[dg] = append(tags[dg], t)
 	}
 	entries := []entry{{Op: "artifact-del", Repo: repo, Digest: digest}, d.event(user, "delete", ProjectOf(repo), repo, digest, "", "")}
 	gone := []string{digest}
@@ -1965,7 +2018,7 @@ func (d *DB) DeleteArtifact(repo, digest, user string) error {
 		type follower struct{ digest, why string }
 		var more []follower
 		for _, a := range r.Artifacts {
-			if a.Subject == gone[i] && !seen[a.Digest] && len(listedBy[a.Digest]) == 0 && d.immutableTag(r, a.Digest) == "" {
+			if a.About(tags[a.Digest]) == gone[i] && !seen[a.Digest] && len(listedBy[a.Digest]) == 0 && d.immutableTag(r, a.Digest) == "" {
 				more = append(more, follower{a.Digest, "about " + gone[i]})
 			}
 		}
@@ -1973,7 +2026,7 @@ func (d *DB) DeleteArtifact(repo, digest, user string) error {
 		if idx := r.Artifacts[gone[i]]; idx != nil {
 			for _, m := range idx.Manifests {
 				c := m.Digest
-				if r.Artifacts[c] != nil && !seen[c] && !tagged[c] && d.immutableTag(r, c) == "" && !keptElsewhere(c) {
+				if r.Artifacts[c] != nil && !seen[c] && len(tags[c]) == 0 && d.immutableTag(r, c) == "" && !keptElsewhere(c) {
 					more = append(more, follower{c, "of the index " + gone[i]})
 				}
 			}
@@ -1993,7 +2046,14 @@ func (d *DB) DeleteArtifact(repo, digest, user string) error {
 }
 
 // Tag points a tag at an artifact of the repository.
-func (d *DB) Tag(repo, tag, digest, user string) error {
+func (d *DB) Tag(repo, tag, digest, user string) error { return d.tag(repo, tag, digest, user, false) }
+
+// PushTag is Tag for one that came with a push, as replication's do.
+func (d *DB) PushTag(repo, tag, digest, user string) error {
+	return d.tag(repo, tag, digest, user, true)
+}
+
+func (d *DB) tag(repo, tag, digest, user string, pushed bool) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	r := d.repos[repo]
@@ -2006,7 +2066,13 @@ func (d *DB) Tag(repo, tag, digest, user string) error {
 	if _, ok := r.Tags[tag]; ok && d.immutable(repo, tag) {
 		return immutableError{repo, tag}
 	}
-	return d.commit(entry{Op: "tag", Repo: repo, Tag: tag, Digest: digest}, d.event(user, "tag", ProjectOf(repo), repo, digest, tag, ""))
+	entries := []entry{{Op: "tag", Repo: repo, Tag: tag, Digest: digest}, d.event(user, "tag", ProjectOf(repo), repo, digest, tag, "")}
+	if pushed {
+		a, now := *r.Artifacts[digest], d.now().UTC()
+		a.LastPush = &now
+		entries = append(entries, entry{Op: "artifact", Repo: repo, Artifact: &a})
+	}
+	return d.commit(entries...)
 }
 
 // Untag removes a tag; its artifact stays.
@@ -2071,6 +2137,19 @@ func (d *DB) Referrers(repo, digest, artifactType string) []Artifact {
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Digest < out[j].Digest })
+	return out
+}
+
+// About are the artifacts of a repository about one, as people see them:
+// its referrers, and what cosign keeps by a tag of its digest.
+func (d *DB) About(repo, digest string) []Artifact {
+	out := d.Referrers(repo, digest, "")
+	arts, _ := d.Artifacts(repo)
+	for _, a := range arts {
+		if a.Subject == "" && a.About(a.Tags) == digest {
+			out = append(out, a.Artifact)
+		}
+	}
 	return out
 }
 

@@ -110,6 +110,31 @@ func TestAFirstListThatFailed(t *testing.T) {
 	}
 }
 
+// Two things that changed between two reports are both told, not the first
+// alone.
+func TestTwoChangesAtOnce(t *testing.T) {
+	l, now := New(), time.Now()
+	web := protocol.Workload{Kind: "Deployment", Namespace: "a", Name: "web", Desired: 2, Images: []string{"web:1"}, Generation: 3}
+	api := protocol.Workload{Kind: "DaemonSet", Namespace: "a", Name: "logs", Desired: 2, Images: []string{"logs:1"}, Generation: 3}
+	node, cron := protocol.Node{Name: "n1", Ready: true}, protocol.CronJob{Namespace: "a", Name: "clean", Schedule: "0 3 * * *", Suspended: true}
+	l.Observe("prod", snap(web, api, []protocol.Node{node}, []protocol.CronJob{cron}), now)
+	web.Images, web.Desired, web.Generation = []string{"web:2"}, 5, 5
+	api.Desired = 3 // a node more: nobody scaled it
+	node.Ready, node.Unschedulable, node.Pressure = false, true, []string{"DiskPressure"}
+	cron.Schedule, cron.Suspended = "0 5 * * *", false
+	l.Observe("prod", snap(web, api, []protocol.Node{node}, []protocol.CronJob{cron}), now)
+	const want = "CronJob/clean resumed >; CronJob/clean schedule 0 3 * * *>0 5 * * *; " +
+		"Deployment/web image web:1>web:2; Deployment/web replicas 2>5; Node/n1 cordoned >; Node/n1 not-ready >DiskPressure"
+	if got := summary(l.Recent(nil, 10)); got != want {
+		t.Errorf("changes:\n got %s\nwant %s", got, want)
+	}
+	node.Ready, node.Unschedulable, node.Pressure = true, false, nil
+	l.Observe("prod", snap(web, api, []protocol.Node{node}, []protocol.CronJob{cron}), now)
+	if got := summary(l.Recent(func(c Change) bool { return c.Kind == "Node" }, 2)); got != "Node/n1 ready >; Node/n1 uncordoned >" {
+		t.Errorf("back again: %s", got)
+	}
+}
+
 // Of an agent that sees some namespaces, one that cannot be read does not
 // keep the others' changes from being told.
 func TestANamespaceThatCannotBeListed(t *testing.T) {

@@ -287,7 +287,7 @@ func TestDatabaseReplication(t *testing.T) {
 		return v
 	}
 	v := ask()
-	if v.Replica || v.ReplayLag != nil || !v.SeesAll || len(v.Replicas) != 1 || v.Replicas[0].Name != "shop-replica-1" || *v.Replicas[0].Lag != 77.5 || v.Replicas[0].Logical {
+	if v.Replica || v.ReplayLag != nil || !v.SeesAll || len(v.Replicas) != 1 || v.Replicas[0].Name != "shop-replica-1" || *v.Replicas[0].Lag != 77.5 || v.Replicas[0].Logical || v.Replicas[0].WALOnly {
 		t.Errorf("%+v", v)
 	}
 	srv.Answer = func(sql string, args []string, simple bool) pgtest.Reply {
@@ -296,11 +296,12 @@ func TestDatabaseReplication(t *testing.T) {
 			return pgtest.Reply{Columns: []string{"a", "b", "c"}, Rows: [][]any{{"t", "12.25", "f"}}, Tag: "SELECT 1"}
 		case strings.Contains(sql, "kartal-gozu: replicas"):
 			// Without pg_monitor, a server says who, and no more.
-			return pgtest.Reply{Columns: make([]string, 7), Rows: [][]any{{"cdc", nil, nil, nil, nil, nil, "t"}}, Tag: "SELECT 1"}
+			return pgtest.Reply{Columns: make([]string, 8), Rows: [][]any{{"cdc", nil, nil, nil, nil, nil, "t", nil},
+				{"pg_receivewal", "10.0.0.9", "streaming", "async", nil, nil, "f", "t"}}, Tag: "SELECT 2"}
 		}
 		return (&pgtest.Sample{}).Answer(sql, args, simple)
 	}
-	if v = ask(); !v.Replica || *v.ReplayLag != 12.25 || v.SeesAll || !v.Replicas[0].Logical || v.Replicas[0].Lag != nil {
+	if v = ask(); !v.Replica || *v.ReplayLag != 12.25 || v.SeesAll || !v.Replicas[0].Logical || v.Replicas[0].Lag != nil || v.Replicas[0].WALOnly || !v.Replicas[1].WALOnly {
 		t.Errorf("%+v", v)
 	}
 }

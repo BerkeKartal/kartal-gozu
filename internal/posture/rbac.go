@@ -190,7 +190,7 @@ func (s *Scanner) Roles(rb RBAC) {
 		for _, sub := range b.Subjects {
 			who := subjectName(sub, ns)
 			holders, everyone := tokenHolders(sub, ns)
-			if anonymous(sub) && (len(ps) > 0 || (!known && !benignPublic[b.RoleRef.Name]) || readsAnything(rules)) {
+			if anonymous(sub) && (len(ps) > 0 || (!known && !benignPublic[b.RoleRef.Name]) || readsAnything(b.RoleRef.Name, rules)) {
 				severity := High
 				if len(ps) > 0 {
 					severity = Critical
@@ -272,10 +272,21 @@ var benignPublic = map[string]bool{
 	"system:webhook": true,
 }
 
-// readsAnything tells rules that let anyone read objects, the reviews of
-// access that everyone may ask for aside.
-func readsAnything(rules []PolicyRule) bool {
+// ownPublic are the resources that OpenShift's roles for anonymous users
+// name: the addresses that start a build, which hold a secret of their own,
+// and ending one's own token.
+var ownPublic = map[string][]string{
+	"system:webhook":             {"buildconfigs/webhooks"},
+	"system:oauth-token-deleter": {"oauthaccesstokens", "oauthauthorizetokens"},
+}
+
+// readsAnything tells rules of a role that let anyone read objects, the
+// reviews of access that everyone may ask for aside.
+func readsAnything(role string, rules []PolicyRule) bool {
 	for _, r := range rules {
+		if own := ownPublic[role]; own != nil && !slices.ContainsFunc(r.Resources, func(res string) bool { return !slices.Contains(own, res) }) {
+			continue
+		}
 		for _, g := range r.APIGroups {
 			if g == "authorization.k8s.io" || g == "authentication.k8s.io" {
 				continue

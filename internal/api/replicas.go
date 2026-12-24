@@ -94,9 +94,9 @@ func connected(v *protocol.DatabaseReplication) (names []string, at map[string]p
 			names = append(names, name)
 		}
 		at[name] = x
-		// What a logical slot feeds has some of the data, and cannot stand
-		// in for the server.
-		if !x.Logical {
+		// What a logical slot feeds has some of the data, what stores the
+		// log none of it as tables: neither can stand in for the server.
+		if !x.Logical && !x.WALOnly {
 			copies++
 		}
 	}

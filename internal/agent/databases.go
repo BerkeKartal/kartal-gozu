@@ -218,7 +218,8 @@ const (
 	sqlReplicas = `/* kartal-gozu: replicas */ select application_name, host(client_addr), state, sync_state,
  pg_wal_lsn_diff(case when pg_is_in_recovery() then pg_last_wal_receive_lsn() else pg_current_wal_lsn() end, replay_lsn),
  extract(epoch from replay_lag),
- exists (select 1 from pg_replication_slots s where s.active_pid = pg_stat_replication.pid and s.slot_type = 'logical') from pg_stat_replication order by 1, 2 limit 100`
+ exists (select 1 from pg_replication_slots s where s.active_pid = pg_stat_replication.pid and s.slot_type = 'logical'),
+ state = 'streaming' and replay_lsn is null from pg_stat_replication order by 1, 2 limit 100`
 
 	sqlSlots = `/* kartal-gozu: slots */ select slot_name, slot_type, active,
  pg_wal_lsn_diff(case when pg_is_in_recovery() then pg_last_wal_receive_lsn() else pg_current_wal_lsn() end, restart_lsn)
@@ -295,7 +296,7 @@ func (r row) maybeSecs(i int) *float64 {
 
 // replica is a row of sqlReplicas.
 func (r row) replica() protocol.DatabaseReplica {
-	return protocol.DatabaseReplica{Name: r.str(0), Client: r.str(1), State: r.str(2), Sync: r.str(3), Bytes: r.maybeNum(4), Lag: r.maybeSecs(5), Logical: r.yes(6)}
+	return protocol.DatabaseReplica{Name: r.str(0), Client: r.str(1), State: r.str(2), Sync: r.str(3), Bytes: r.maybeNum(4), Lag: r.maybeSecs(5), Logical: r.yes(6), WALOnly: r.yes(7) && !r.yes(6)}
 }
 
 // databaseReplication tells who follows a server, in as few questions as

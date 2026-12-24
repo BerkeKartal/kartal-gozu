@@ -83,6 +83,9 @@ type head struct {
 	lastT   []int64
 	seriesW *appendFile
 	chunksW *appendFile
+	// closed says its files are: a new head could not be opened after them,
+	// and is yet to be.
+	closed bool
 }
 
 // appendFile is a file written at its end alone, a whole record at a time.
@@ -341,6 +344,10 @@ func (h *head) cutOpen() error {
 // closeWriters cuts the open chunks, the day being over or the store
 // closing, and closes today's files.
 func (h *head) closeWriters() error {
+	if h.closed {
+		return nil
+	}
+	h.closed = true
 	err := h.cutOpen()
 	h.seriesW.f.Close()
 	h.chunksW.f.Close()
@@ -469,7 +476,7 @@ func (db *DB) Append(at time.Time, samples []Sample) error {
 	t := at.UnixMilli()
 	day := dayOf(t)
 	db.mu.RLock()
-	if day > db.head.day {
+	if day > db.head.day || db.head.closed {
 		db.mu.RUnlock()
 		if err := db.rollover(day); err != nil {
 			return err
@@ -507,37 +514,57 @@ func (db *DB) Append(at time.Time, samples []Sample) error {
 	return nil
 }
 
+// rollover makes a day the head's, or opens today's again.
 func (db *DB) rollover(day string) error {
 	db.mu.Lock()
 	defer db.mu.Unlock()
-	if day <= db.head.day {
-		return nil
-	}
 	db.hmu.Lock()
 	defer db.hmu.Unlock()
+	if err := db.reopen(); err != nil || day <= db.head.day {
+		return err
+	}
 	old := db.head
 	// Where the open chunks cannot be written, as on a full disk, the day
-	// goes on until they can: they are in memory alone.
+	// goes on until they can: they are in memory alone. So it does where
+	// there is no room for the new day.
 	if err := old.cutOpen(); err != nil {
 		return err
 	}
-	err := old.closeWriters()
+	h, err := openHead(db.root, day)
+	if err != nil {
+		return err
+	}
+	err = old.closeWriters()
 	old.block.close()
 	// The day is over: its index lets queries find its chunks without
 	// holding them all in memory. Should it fail, the day gets one when
 	// it is next read.
 	writeIndex(old.dir, old.series)
-	h, herr := openHead(db.root, day)
-	if herr != nil {
-		return herr
-	}
 	db.head = h
 	return err
+}
+
+// reopen opens the head's files again where that failed before, after a
+// deletion or a day written again; the locks are held.
+func (db *DB) reopen() error {
+	if !db.head.closed {
+		return nil
+	}
+	h, err := openHead(db.root, db.head.day)
+	if err != nil {
+		return err
+	}
+	db.head = h
+	return nil
 }
 
 // Flush writes today's open chunks to disk, beside the full ones.
 func (db *DB) Flush() error {
 	db.mu.RLock()
+	if db.head.closed {
+		db.mu.RUnlock()
+		return db.rollover("")
+	}
 	db.hmu.Lock()
 	err := db.head.flush()
 	db.hmu.Unlock()
@@ -940,6 +967,9 @@ func (db *DB) Delete(from, to int64) (DeleteResult, error) {
 	defer db.mu.Unlock()
 	db.hmu.Lock()
 	defer db.hmu.Unlock()
+	if err := db.reopen(); err != nil {
+		return res, err
+	}
 	before := db.bytes()
 	headDay := db.head.day
 	reopened := true
@@ -1059,6 +1089,9 @@ func (db *DB) compactHead() (string, error) {
 	defer db.mu.Unlock()
 	db.hmu.Lock()
 	defer db.hmu.Unlock()
+	if err := db.reopen(); err != nil {
+		return "", err
+	}
 	h := db.head
 	if frag, err := h.block.fragmented(); err != nil || !frag {
 		return "", err

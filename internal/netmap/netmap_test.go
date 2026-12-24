@@ -354,3 +354,52 @@ func TestExternalNameWithoutPorts(t *testing.T) {
 		t.Errorf("by a name the Service does not have: %v", got)
 	}
 }
+
+// A name server listens on one port over TCP and UDP: a route over UDP
+// leads to its UDP port; and an entry point that HTTP/3 comes in by too is
+// said to be reached once.
+func TestOnePortOfTwoProtocols(t *testing.T) {
+	snap := &protocol.Snapshot{
+		EndpointsKnown: true,
+		Workloads: []protocol.Workload{{Kind: "Deployment", Namespace: "edge", Name: "traefik", Traefik: &protocol.Traefik{CRD: true,
+			EntryPoints: []protocol.EntryPoint{{Name: "websecure", Port: 8443, Protocol: "tcp"}, {Name: "dns", Port: 5353, Protocol: "udp"}}}}},
+		Pods: []protocol.Pod{{Namespace: "edge", Name: "traefik-1", Phase: "Running", Node: "n1", Ready: 1, Total: 1, Owner: "Deployment/traefik"}},
+		Services: []protocol.Service{
+			{Namespace: "edge", Name: "traefik", Type: "LoadBalancer", ExternalIPs: []string{"203.0.113.10"},
+				Ports: []protocol.ServicePort{{Name: "websecure", Port: 443, TargetPort: "websecure", Protocol: "TCP", EndpointPort: 8443},
+					{Name: "http3", Port: 443, TargetPort: "websecure", Protocol: "UDP", EndpointPort: 8443}},
+				Endpoints: []protocol.Endpoint{{Pod: "traefik-1", Ready: true}}},
+			{Namespace: "ops", Name: "dns", Selector: map[string]string{"app": "dns"}, Ports: []protocol.ServicePort{{Name: "tcp", Port: 53, Protocol: "TCP"},
+				{Name: "udp", Port: 53, Protocol: "UDP"}}, Endpoints: []protocol.Endpoint{{IP: "10.1.0.9", Ready: true}}},
+		},
+		Routes: []protocol.Route{
+			{Kind: protocol.KindIngressRouteUDP, Namespace: "ops", Name: "dns", EntryPoints: []string{"dns"},
+				Rules: []protocol.RouteRule{{Services: []protocol.RouteService{{Name: "dns", Port: "53"}}}}},
+			{Kind: protocol.KindIngressRoute, Namespace: "ops", Name: "web", EntryPoints: []string{"websecure"},
+				Rules: []protocol.RouteRule{{Match: "Host(`x`)", Services: []protocol.RouteService{{Name: "dns", Port: "tcp"}}}}},
+		},
+	}
+	m := Build(snap, "", true)
+	to := ""
+	for _, l := range m.Links {
+		if strings.HasPrefix(l.From, "route:ops/IngressRouteUDP/dns#") {
+			to = l.To
+		}
+	}
+	if to != "svc:ops/dns#1" {
+		t.Errorf("the route over UDP leads to %q", to)
+	}
+	i := slices.IndexFunc(m.Boxes, func(b *Box) bool { return b.ID == "entry:edge/traefik:websecure" })
+	if i < 0 {
+		t.Fatal("no entry point")
+	}
+	n := 0
+	for _, f := range m.Boxes[i].Facts {
+		if f.Code == "viaLoadBalancer" {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Errorf("reached %d ways: %+v", n, m.Boxes[i].Facts)
+	}
+}

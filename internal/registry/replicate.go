@@ -140,13 +140,19 @@ func targetRepo(r meta.ReplicationRule, from string) string {
 var platformRE = regexp.MustCompile(`^[a-z0-9]+/[a-z0-9_]+(/[a-z0-9]+)?$`)
 
 // platformOK tells whether a rule keeps an image of a platform; one that
-// names none (an attestation's unknown/unknown) goes with any.
+// names none goes with any.
 func platformOK(r meta.ReplicationRule, p *manifest.Platform) bool {
 	if len(r.Platforms) == 0 || p == nil {
 		return true
 	}
 	short := p.OS + "/" + p.Architecture
 	return slices.Contains(r.Platforms, short) || (p.Variant != "" && slices.Contains(r.Platforms, short+"/"+p.Variant))
+}
+
+// attests tells whether an index lists a manifest as an attestation, which
+// buildx pushes with each image, for a platform unknown/unknown.
+func attests(d manifest.Descriptor) bool {
+	return d.Platform != nil && d.Platform.OS == "unknown" && d.Platform.Architecture == "unknown"
 }
 
 // ErrRule is a rule that cannot be as asked.
@@ -270,6 +276,10 @@ type copier struct {
 	// asked are the images, by where they are here, whose signatures were
 	// asked for: another tag of one needs no second time.
 	asked map[string]bool
+	// about are the tags cosign keeps an image's signatures, attestations
+	// and SBOM by, of those the rule does not pick itself; by the image, as
+	// repository@digest at the source.
+	about map[string][]string
 }
 
 // hold lets one worker pull a blob at a time; the others wait for it.
@@ -376,13 +386,20 @@ func (cp *copier) narrow(body []byte, mt, digest string) ([]byte, string, bool, 
 	if !m.Index() {
 		return body, digest, false, nil
 	}
+	kept := map[string]bool{}
+	for _, child := range m.Manifests {
+		if !attests(child) && platformOK(cp.rule, child.Platform) {
+			kept[child.Digest] = true
+		}
+	}
 	var keep []manifest.Descriptor
 	for _, child := range m.Manifests {
-		if platformOK(cp.rule, child.Platform) {
+		// How an image was built goes with the image.
+		if about := child.Annotations["vnd.docker.reference.digest"]; kept[child.Digest] || attests(child) && (about == "" || kept[about]) {
 			keep = append(keep, child)
 		}
 	}
-	if len(keep) == 0 {
+	if len(kept) == 0 && len(m.Manifests) > 0 {
 		return nil, "", false, errors.New("it has no image of the platforms the rule keeps")
 	}
 	if len(keep) == len(m.Manifests) {
@@ -485,6 +502,24 @@ func (cp *copier) referrers(ctx context.Context, from, to, digest string) error 
 			return err
 		}
 	}
+	for _, tag := range cp.about[from+"@"+digest] {
+		b, mt, d, err := cp.c.Manifest(ctx, from, tag)
+		if errors.Is(err, remote.ErrNotFound) {
+			continue // gone since it was listed
+		}
+		if err != nil {
+			return err
+		}
+		if here, ok := cp.s.cfg.DB.Resolve(to, tag); ok && here == d {
+			continue
+		}
+		if _, _, err := cp.manifest(ctx, from, to, b, mt, d); err != nil {
+			return err
+		}
+		if err := cp.s.cfg.DB.PushTag(to, tag, d, cp.user); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -546,7 +581,7 @@ func (cp *copier) one(ctx context.Context, img remote.Image, to string, dryRun b
 			item.Error = "its signatures and SBOMs: " + err.Error()
 		}
 	}
-	if err := s.cfg.DB.Tag(to, img.Tag, final, cp.user); err != nil {
+	if err := s.cfg.DB.PushTag(to, img.Tag, final, cp.user); err != nil {
 		if errors.Is(err, meta.ErrImmutable) {
 			item.Result, item.Error = itemKept, err.Error()
 			return item
@@ -584,14 +619,18 @@ func (s *Server) Replicate(ctx context.Context, ruleID string, dryRun bool, user
 	}
 	since := s.now().AddDate(0, 0, -r.Within)
 	var picked []remote.Image
+	about := map[string][]string{}
 	for _, img := range imgs {
 		if !tagMatch(r.Tags, img.Tag) || (r.Within > 0 && !img.Pushed.IsZero() && img.Pushed.Before(since)) {
+			if of := meta.TagAbout(img.Tag); of != "" {
+				about[img.Repo+"@"+of] = append(about[img.Repo+"@"+of], img.Tag)
+			}
 			continue
 		}
 		picked = append(picked, img)
 	}
 	rep.Picked = len(picked)
-	cp := &copier{s: s, c: c, rule: r, user: user, doing: map[string]chan struct{}{}}
+	cp := &copier{s: s, c: c, rule: r, user: user, doing: map[string]chan struct{}{}, about: about}
 	if r.BandwidthKiB > 0 {
 		cp.limit = &limiter{rate: float64(r.BandwidthKiB) * 1024}
 	}

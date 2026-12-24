@@ -35,6 +35,10 @@ var (
 	// htmlLink finds where a page links to: href, src, action and the
 	// like, quoted.
 	htmlLink = regexp.MustCompile(`(?i)\b(?:href|src|action|data-src|data-url|formaction)\s*=\s*(?:"([^"]{1,500})"|'([^']{1,500})')`)
+	// bareLink finds those without quotes, as pages made small have them
+	// (<script src=/js/app.js>): in a tag alone, as a script's text may
+	// well set a.href=b.
+	bareLink = regexp.MustCompile("(?i)<[a-z][a-z0-9-]*\\b(?:[^<>]{0,1000}?\\s)?(?:href|src|action|data-src|data-url|formaction)=([^\\s\"'`=<>]{1,500})")
 	// scriptPath finds addresses in scripts: quoted strings that start
 	// with / and look like paths.
 	scriptPath = regexp.MustCompile("[\"'`](/[A-Za-z0-9_~.\\-/]{1,200}(?:\\?[A-Za-z0-9_~.\\-=&%]{0,200})?)[\"'`]")
@@ -49,8 +53,8 @@ var (
 	fullURL = regexp.MustCompile(`https?://[A-Za-z0-9.\-:\[\]]+(?:/[A-Za-z0-9_~.\-/%]*)?(?:\?[A-Za-z0-9_~.\-=&%]*)?`)
 	formTag = regexp.MustCompile(`(?is)<form\b([^>]*)>(.*?)</form>`)
 	method  = regexp.MustCompile(`(?i)\bmethod\s*=\s*["']?\s*([a-z]+)`)
-	action  = regexp.MustCompile(`(?i)\baction\s*=\s*(?:"([^"]*)"|'([^']*)')`)
-	field   = regexp.MustCompile(`(?i)<(?:input|select|textarea)\b[^>]*\bname\s*=\s*(?:"([^"]{1,100})"|'([^']{1,100})')`)
+	action  = regexp.MustCompile(`(?i)\baction\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))`)
+	field   = regexp.MustCompile(`(?i)<(?:input|select|textarea)\b[^>]*\bname\s*=\s*(?:"([^"]{1,100})"|'([^']{1,100})'|([^\s"'>]{1,100}))`)
 	locTag  = regexp.MustCompile(`(?i)<loc>\s*([^<\s]{1,500})\s*</loc>`)
 )
 
@@ -279,6 +283,9 @@ func (s *scanner) follow(p *page) {
 		for _, m := range htmlLink.FindAllStringSubmatch(body, 500) {
 			links = append(links, html.UnescapeString(m[1]+m[2]))
 		}
+		for _, m := range bareLink.FindAllStringSubmatch(body, 500) {
+			links = append(links, html.UnescapeString(m[1]))
+		}
 		s.forms(p, body)
 	}
 	if p.script() || p.html() || p.data() {
@@ -431,7 +438,7 @@ func (s *scanner) forms(p *page, body string) {
 		}
 		target := ""
 		if a := action.FindStringSubmatch(attrs); a != nil {
-			target = html.UnescapeString(a[1] + a[2])
+			target = html.UnescapeString(a[1] + a[2] + a[3])
 		}
 		u, err := p.url.Parse(target)
 		if err != nil || !s.inScope(u) {
@@ -439,7 +446,7 @@ func (s *scanner) forms(p *page, body string) {
 		}
 		q := u.Query()
 		for _, f := range field.FindAllStringSubmatch(inner, 20) {
-			name := html.UnescapeString(f[1] + f[2])
+			name := html.UnescapeString(f[1] + f[2] + f[3])
 			if !q.Has(name) {
 				q.Set(name, "kartal")
 			}

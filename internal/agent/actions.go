@@ -67,17 +67,14 @@ func (e *Executor) objectEvents(ctx context.Context, cmd protocol.Command) (stri
 		if ev.Source.Host != "" {
 			source += " (" + ev.Source.Host + ")"
 		}
-		count := ev.Count
-		if count == 0 {
-			count = 1
-		}
+		count, last := seen(ev)
 		first := ev.FirstTimestamp
 		if first.IsZero() {
 			first = latest(ev.EventTime, ev.Metadata.CreationTimestamp)
 		}
 		out = append(out, protocol.ObjectEvent{
 			Type: ev.Type, Reason: ev.Reason, Message: ev.Message, Count: count, Source: source,
-			FirstSeen: first, LastSeen: latest(ev.LastTimestamp, ev.EventTime, ev.FirstTimestamp, ev.Metadata.CreationTimestamp),
+			FirstSeen: first, LastSeen: last,
 		})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].LastSeen.After(out[j].LastSeen) })

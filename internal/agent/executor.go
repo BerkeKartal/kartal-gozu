@@ -452,7 +452,8 @@ func encode(v any, indent bool) (string, error) {
 	return strings.TrimSuffix(buf.String(), "\n"), nil
 }
 
-// resources discovers every listable resource type, CRDs included.
+// resources discovers every listable resource type, CRDs included: each in
+// its group's preferred version, or in the first other one that has it.
 func (e *Executor) resources(ctx context.Context) (string, error) {
 	var core kube.APIResourceList
 	if err := e.Kube.Get(ctx, "/api/v1", &core); err != nil {
@@ -470,22 +471,44 @@ func (e *Executor) resources(ctx context.Context) (string, error) {
 	)
 	sem := make(chan struct{}, collectConcurrency)
 	for _, g := range groups.Groups {
+		versions := []string{g.PreferredVersion.Version}
+		for _, v := range g.Versions {
+			if !slices.Contains(versions, v.Version) {
+				versions = append(versions, v.Version)
+			}
+		}
+		lists := make([]kube.APIResourceList, len(versions))
+		var of sync.WaitGroup
+		for i, version := range versions {
+			of.Add(1)
+			sem <- struct{}{}
+			go func() {
+				defer of.Done()
+				defer func() { <-sem }()
+				if err := e.Kube.Get(ctx, "/apis/"+g.Name+"/"+version, &lists[i]); err != nil {
+					// One broken aggregated API must not hide all the others.
+					mu.Lock()
+					defer mu.Unlock()
+					errs = append(errs, g.Name+"/"+version+": "+err.Error())
+				}
+			}()
+		}
 		wg.Add(1)
-		sem <- struct{}{}
-		go func(group, version string) {
+		go func() {
 			defer wg.Done()
-			defer func() { <-sem }()
-			var list kube.APIResourceList
-			err := e.Kube.Get(ctx, "/apis/"+group+"/"+version, &list)
+			of.Wait()
+			var found []protocol.APIResource
+			for i, version := range versions {
+				for _, r := range appendResources(nil, g.Name, version, lists[i]) {
+					if !slices.ContainsFunc(found, func(have protocol.APIResource) bool { return have.Resource == r.Resource }) {
+						found = append(found, r)
+					}
+				}
+			}
 			mu.Lock()
 			defer mu.Unlock()
-			if err != nil {
-				// One broken aggregated API must not hide all the others.
-				errs = append(errs, group+"/"+version+": "+err.Error())
-				return
-			}
-			out = appendResources(out, group, version, list)
-		}(g.Name, g.PreferredVersion.Version)
+			out = append(out, found...)
+		}()
 	}
 	wg.Wait()
 	sort.Slice(out, func(i, j int) bool {
@@ -606,6 +629,20 @@ func (e *Executor) restart(ctx context.Context, cmd protocol.Command) (string, e
 	path, err := workloadPath(cmd.Namespace, cmd.Kind, cmd.Name, "deployment", "statefulset", "daemonset")
 	if err != nil {
 		return "", err
+	}
+	if strings.EqualFold(cmd.Kind, "deployment") {
+		var d struct {
+			Spec struct {
+				Paused bool `json:"paused"`
+			} `json:"spec"`
+		}
+		if err := e.Kube.Get(ctx, path, &d); err != nil {
+			return "", err
+		}
+		if d.Spec.Paused {
+			// Nothing would start again until somebody resumes it.
+			return "", fmt.Errorf("deployment/%s is paused; resume it before restarting it", cmd.Name)
+		}
 	}
 	patch := map[string]any{"spec": map[string]any{"template": map[string]any{"metadata": map[string]any{
 		"annotations": map[string]string{RestartAnnotation: e.now().UTC().Format(time.RFC3339)},

@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -455,7 +456,17 @@ func (s *Server) testAlerts(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
 	results := s.cfg.Alerts.Test(ctx)
-	u := userOf(r)
-	s.audit.add(AuditEntry{Time: s.now().UTC(), User: u.Name, Role: u.Role.String(), Action: "test-notification", Object: "alerts", OK: true})
+	var failed []string
+	for channel, said := range results {
+		if said != "ok" {
+			failed = append(failed, channel+": "+said)
+		}
+	}
+	var err error
+	if len(failed) > 0 {
+		slices.Sort(failed)
+		err = errors.New(strings.Join(failed, "; "))
+	}
+	s.note(r, "test-notification", "alerts", "", err)
 	writeJSON(w, http.StatusOK, results)
 }

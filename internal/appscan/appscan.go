@@ -70,6 +70,7 @@ const (
 var (
 	errBudget     = errors.New("the scan's requests ran out")
 	errOutOfScope = errors.New("the address is not the app's, or is one not asked for")
+	errLimited    = errors.New("it answers 429, too many requests")
 )
 
 // Options says what to scan, and how.
@@ -279,6 +280,10 @@ type scanner struct {
 	// crawlUntil is how many requests the crawl may have made when it
 	// stops: the rest are kept for the checks after it.
 	crawlUntil int
+	// waited is how long the scan has waited for an app that says it is
+	// asked too fast; limited are the requests it answered so all the same.
+	waited  time.Duration
+	limited int
 }
 
 type queued struct {
@@ -631,7 +636,47 @@ func (s *scanner) get(u *url.URL, who int, extra http.Header) (*page, error) {
 	return s.do(http.MethodGet, u, who, extra)
 }
 
+// An app, or what stands before it, may let itself be asked only so often,
+// and answer 429 to the rest: that is no answer of the address's own. The
+// scan waits as long as it says, asks again, and goes on slower: slowest is
+// the longest between two requests, maxWait all the waiting of a scan.
+const (
+	slowest = 2 * time.Second
+	maxWait = 3 * time.Minute
+)
+
 func (s *scanner) do(method string, u *url.URL, who int, extra http.Header) (*page, error) {
+	p, err := s.ask(method, u, who, extra)
+	for try := 0; err == nil && p.status == http.StatusTooManyRequests; try++ {
+		wait := retryAfter(p.header, s.opt.Now())
+		if try == 2 || s.waited+wait > maxWait {
+			s.limited++
+			return nil, errLimited
+		}
+		s.waited += wait
+		s.every = max(s.every, min(2*s.every, slowest))
+		if err := s.opt.Sleep(s.ctx, wait); err != nil {
+			return nil, err
+		}
+		p, err = s.ask(method, u, who, extra)
+	}
+	return p, err
+}
+
+// retryAfter is how long an answer asks to be left alone, in seconds or
+// until a time: at least a second, at most half a minute.
+func retryAfter(h http.Header, now time.Time) time.Duration {
+	wait := 5 * time.Second
+	v := strings.TrimSpace(h.Get("Retry-After"))
+	if n, err := strconv.Atoi(v); err == nil {
+		wait = time.Duration(min(max(n, 0), 60)) * time.Second
+	} else if t, err := http.ParseTime(v); err == nil {
+		wait = t.Sub(now)
+	}
+	return min(max(wait, time.Second), 30*time.Second)
+}
+
+func (s *scanner) ask(method string, u *url.URL, who int, extra http.Header) (*page, error) {
 	if s.used >= s.max {
 		return nil, errBudget
 	}
@@ -862,6 +907,10 @@ func (s *scanner) report() protocol.AppScanReport {
 	}
 	if s.used >= s.max {
 		r.Skipped = append(r.Skipped, "the scan made the "+strconv.Itoa(s.max)+" requests it may: what was left was not looked at; allow more, or name the paths to look at")
+	}
+	if s.limited > 0 {
+		r.Skipped = append(r.Skipped, fmt.Sprintf("the app answered %d requests with 429, too many requests, asked again too: what they asked for was not looked at; allow fewer requests a second",
+			s.limited))
 	}
 	if errors.Is(s.ctx.Err(), context.DeadlineExceeded) {
 		r.Skipped = append(r.Skipped, fmt.Sprintf("the scan ran out of time after %s: what was left was not looked at; allow more requests a second, or name fewer paths",

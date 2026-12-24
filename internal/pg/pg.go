@@ -489,7 +489,11 @@ func (c *Conn) finish(each func(kind byte, body []byte) error) error {
 	for {
 		kind, body, err := c.read()
 		if err != nil {
-			return c.fail(err)
+			// A server that ends the connection says why first.
+			if c.fail(err); refused != nil {
+				return refused
+			}
+			return err
 		}
 		switch kind {
 		case 'Z':

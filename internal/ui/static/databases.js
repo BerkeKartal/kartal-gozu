@@ -510,7 +510,7 @@ function statusTab({ d, now: v }, ui) {
       h('div', { class: 'issue' }, h('div', { class: 'what' }, v.replica ? t('dbx.isReplica', secs(ui, v.replayLag)) : t('dbx.isPrimary'),
         v.pod || v.address ? h('div', { class: 'detail' }, t('dbx.thisServer') + ' ', mono(v.pod || v.address)) : null)),
       v.replicas.length ? table(ui, ['replica', 'client', 'state', 'sync', '#behind', '#lag'], v.replicas.map(r => h('tr', null,
-        h('td', null, h('strong', null, r.name || '—'), r.logical ? h('div', { class: 'muted small-text' }, t('dbx.logical')) : null),
+        h('td', null, h('strong', null, r.name || '—'), r.logical || r.walOnly ? h('div', { class: 'muted small-text' }, t(r.logical ? 'dbx.logical' : 'dbx.walOnly')) : null),
         h('td', { class: 'mono' }, r.pod || r.client || '—', r.pod ? h('div', { class: 'muted small-text' }, r.client) : null),
         h('td', null, pill(r.state || '—', r.state === 'streaming' ? 'ok' : 'warn')), h('td', null, r.sync),
         num(ui, bytes(r.bytes)), num(ui, r.lag == null ? '—' : secs(ui, r.lag))))) : null]) : null,

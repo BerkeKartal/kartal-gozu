@@ -120,8 +120,11 @@ func (o *Objects) List(prefix string) ([]Object, error) {
 			}
 			out = append(out, Object{Name: name, Size: c.Size, Modified: c.LastModified})
 		}
-		if !page.IsTruncated || page.NextContinuationToken == "" {
+		if !page.IsTruncated {
 			return out, nil
+		}
+		if page.NextContinuationToken == "" || page.NextContinuationToken == token {
+			return nil, fmt.Errorf("S3 listing %s: %w", o.s.cfg.Prefix+prefix, errNoNextPage)
 		}
 		token = page.NextContinuationToken
 	}

@@ -474,6 +474,7 @@ const STRINGS = {
     'appDetail.Apache server status': 'Apache server status',
     'appDetail.nginx status': 'nginx status',
     'appNote.budget': 'the scan made the {0} requests it may: what was left was not looked at; allow more, or name the paths to look at',
+    'appNote.limited': 'the app answered {0} requests with 429, too many requests, asked again too: what they asked for was not looked at; allow fewer requests a second',
     'appNote.timeout': 'the scan ran out of time after {0}: what was left was not looked at; allow more requests a second, or name fewer paths',
     'appNote.compared': 'only the first {0} of the addresses signed-in users were answered were asked for again as anyone',
     'appNote.refused': 'the app refused {0}’s token (401): it may be wrong or have expired',
@@ -958,7 +959,7 @@ const STRINGS = {
     'dbx.f.endpoint': 'S3 address', 'dbx.f.bucket': 'Bucket', 'dbx.f.prefix': 'Folder', 'dbx.f.region': 'Region', 'dbx.f.pathStyle': 'Bucket in the path (MinIO and most others)', 'dbx.f.bucketSecret': 'Bucket’s Secret',
     'dbx.f.bucketSecretHelp': 'In the same namespace, with the keys accessKey and secretKey.', 'dbx.files': 'Files in the bucket',
     'dbx.f.replicas': 'Replicas there should be', 'dbx.f.replicasHelp': 'An alert when fewer are connected. 0: not watched.', 'dbx.f.lag': 'Replica may be behind (seconds)', 'dbx.f.lagHelp': 'An alert when one is further behind. 0: not watched.',
-    'dbx.replicasNow': 'replicas: {0}', 'dbx.lagNow': 'lag {0}', 'dbx.unwatched': 'Cannot be watched:', 'dbx.isPrimary': 'This server is the primary.', 'dbx.thisServer': 'Answered by', 'dbx.logical': 'logical: some tables, not a copy of the server',
+    'dbx.replicasNow': 'replicas: {0}', 'dbx.lagNow': 'lag {0}', 'dbx.unwatched': 'Cannot be watched:', 'dbx.isPrimary': 'This server is the primary.', 'dbx.thisServer': 'Answered by', 'dbx.logical': 'logical: some tables, not a copy of the server', 'dbx.walOnly': 'stores the WAL (pg_receivewal, Barman), not a replica',
     'bkt.off': 'The buckets module is off, or you are not an admin of a whole cluster. An admin of everything switches it on under Admin → Modules.',
     'dbx.found': 'Running in your clusters', 'dbx.podsReady': '{0}/{1} ready', 'dbx.addThis': 'Add',
     'dbx.foundHint': 'Every PostgreSQL server that runs in a cluster, as its pods show it: that takes no password. Add one to look inside it (sessions, statements, tables) or to back it up from here.',
@@ -1127,7 +1128,7 @@ const STRINGS = {
     'reg.deleteArtifact': 'Delete', 'reg.deleteArtifactConfirm': 'Delete {0}? Its tags go with it, and the signatures and SBOMs about it.', 'reg.artifactDeleted': 'Artifact deleted.',
     'reg.deleteNote': 'Deleting takes an artifact out of its repository; the space its layers alone take is given back by garbage collection.',
     'reg.kind.image': 'image', 'reg.kind.index': 'multi-arch', 'reg.kind.helm': 'Helm chart', 'reg.kind.signature': 'signature',
-    'reg.kind.sbom': 'SBOM', 'reg.kind.artifact': 'artifact',
+    'reg.kind.sbom': 'SBOM', 'reg.kind.artifact': 'artifact', 'reg.kind.attestation': 'attestation', 'reg.lastPush': 'Pushed again',
     'reg.digest': 'Digest', 'reg.mediaType': 'Media type', 'reg.artifactType': 'Artifact type', 'reg.created': 'Built',
     'reg.manifestSize': 'manifest {0}', 'reg.lastPullAgo': 'last {0} ago', 'reg.commit': 'Commit', 'reg.subject': 'About',
     'reg.children': 'Platforms', 'reg.labels': 'Labels', 'reg.layers': 'Layers', 'reg.manifest': 'Manifest',
@@ -1292,7 +1293,7 @@ const STRINGS = {
     'reg.keepOpt.latestPushed': 'the latest pushed', 'reg.keepOpt.latestPulled': 'the latest pulled',
     'reg.keepOpt.pushedWithin': 'pushed within (days)', 'reg.keepOpt.pulledWithin': 'pulled within (days)', 'reg.keepOpt.always': 'all',
     'reg.rulePicks': '{0}, tagged {1}', 'reg.rulePicksUntagged': '{0}, untagged', 'reg.rulePicksBoth': '{0}, tagged {1} or untagged',
-    'reg.allRepos': 'every repository', 'reg.rulesHelp': 'Patterns as for immutable tags: * is any run of characters (charts/*, v1.*), ** every repository or tag; an empty tag pattern picks the untagged only.',
+    'reg.allRepos': 'every repository', 'reg.rulesHelp': 'Patterns as for immutable tags: * is any run of characters (charts/*, v1.*), charts/** all below it, ** every repository or tag; an empty tag pattern picks the untagged only.',
     'reg.retentionSaved': 'Rules saved.', 'reg.retentionResult': 'Retention of {0}', 'reg.waitJob': 'Running…', 'reg.removedNone': 'Nothing to delete.',
     'reg.retentionSummary': '{0} picked, {1} kept, {2} protected (running or immutable), {3} deleted',
     'reg.retentionDrySummary': '{0} picked, {1} kept, {2} protected (running or immutable); {3} would be deleted',
@@ -1702,6 +1703,7 @@ const STRINGS = {
     'appDetail.Apache server status': 'Apache sunucu durumu',
     'appDetail.nginx status': 'nginx durumu',
     'appNote.budget': 'tarama izin verilen {0} isteği yaptı: kalanlara bakılmadı; daha fazlasına izin verin ya da bakılacak yolları yazın',
+    'appNote.limited': 'uygulama {0} isteği, yeniden sorulduğunda da, 429 (çok fazla istek) ile yanıtladı: istenenlere bakılamadı; saniyede daha az isteğe izin verin',
     'appNote.timeout': 'taramanın süresi {0} sonra doldu: kalanlara bakılmadı; saniyede daha fazla isteğe izin verin ya da daha az yol yazın',
     'appNote.compared': 'oturum açmış kullanıcılara yanıtlanan adreslerin yalnızca ilk {0} tanesi herkes olarak yeniden istendi',
     'appNote.refused': 'uygulama {0} kullanıcısının token’ını reddetti (401): yanlış ya da süresi dolmuş olabilir',
@@ -2189,7 +2191,7 @@ const STRINGS = {
     'dbx.f.endpoint': 'S3 adresi', 'dbx.f.bucket': 'Bucket', 'dbx.f.prefix': 'Klasör', 'dbx.f.region': 'Bölge', 'dbx.f.pathStyle': 'Bucket adı yolda (MinIO ve çoğu diğeri)', 'dbx.f.bucketSecret': 'Bucket’ın Secret’ı',
     'dbx.f.bucketSecretHelp': 'Aynı namespace’te; accessKey ve secretKey alanları olmalı.', 'dbx.files': 'Bucket’taki dosyalar',
     'dbx.f.replicas': 'Olması gereken replika sayısı', 'dbx.f.replicasHelp': 'Daha azı bağlıysa uyarı verilir. 0: izlenmez.', 'dbx.f.lag': 'Replika en çok kaç saniye geride olabilir', 'dbx.f.lagHelp': 'Daha geride kalırsa uyarı verilir. 0: izlenmez.',
-    'dbx.replicasNow': 'replika: {0}', 'dbx.lagNow': 'gecikme {0}', 'dbx.unwatched': 'İzlenemiyor:', 'dbx.isPrimary': 'Bu sunucu birincil.', 'dbx.thisServer': 'Yanıt veren:', 'dbx.logical': 'mantıksal: bazı tablolar, sunucunun kopyası değil',
+    'dbx.replicasNow': 'replika: {0}', 'dbx.lagNow': 'gecikme {0}', 'dbx.unwatched': 'İzlenemiyor:', 'dbx.isPrimary': 'Bu sunucu birincil.', 'dbx.thisServer': 'Yanıt veren:', 'dbx.logical': 'mantıksal: bazı tablolar, sunucunun kopyası değil', 'dbx.walOnly': 'WAL saklıyor (pg_receivewal, Barman), replika değil',
     'bkt.off': 'Bucket modülü kapalı ya da bir cluster’ın tamamında admin değilsiniz. Her şeyin admini onu Yönetim → Modüller’den açar.',
     'dbx.found': 'Cluster’larda çalışanlar', 'dbx.podsReady': '{0}/{1} hazır', 'dbx.addThis': 'Ekle',
     'dbx.foundHint': 'Cluster’larda çalışan bütün PostgreSQL sunucuları; pod’larından görülür, bunun için şifre gerekmez. İçine bakmak (oturumlar, sorgular, tablolar) ya da yedeğini buradan almak için ekleyin.',
@@ -2358,7 +2360,7 @@ const STRINGS = {
     'reg.deleteArtifact': 'Sil', 'reg.deleteArtifactConfirm': '{0} silinsin mi? Tag’leri ve hakkındaki imzalar ile SBOM’lar da gider.', 'reg.artifactDeleted': 'Artifact silindi.',
     'reg.deleteNote': 'Silmek bir artifact’i reposundan çıkarır; yalnızca onun kullandığı katmanların yerini çöp toplama geri verir.',
     'reg.kind.image': 'imaj', 'reg.kind.index': 'çok mimarili', 'reg.kind.helm': 'Helm chart', 'reg.kind.signature': 'imza',
-    'reg.kind.sbom': 'SBOM', 'reg.kind.artifact': 'artifact',
+    'reg.kind.sbom': 'SBOM', 'reg.kind.artifact': 'artifact', 'reg.kind.attestation': 'attestation', 'reg.lastPush': 'Yeniden push',
     'reg.digest': 'Digest', 'reg.mediaType': 'Media type', 'reg.artifactType': 'Artifact türü', 'reg.created': 'Derlendi',
     'reg.manifestSize': 'manifest {0}', 'reg.lastPullAgo': 'sonuncusu {0} önce', 'reg.commit': 'Commit', 'reg.subject': 'Hakkında',
     'reg.children': 'Platformlar', 'reg.labels': 'Etiketler', 'reg.layers': 'Katmanlar', 'reg.manifest': 'Manifest',
@@ -2523,7 +2525,7 @@ const STRINGS = {
     'reg.keepOpt.latestPushed': 'son push edilenler', 'reg.keepOpt.latestPulled': 'son pull edilenler',
     'reg.keepOpt.pushedWithin': 'şu kadar günde push edilenler', 'reg.keepOpt.pulledWithin': 'şu kadar günde pull edilenler', 'reg.keepOpt.always': 'hepsi',
     'reg.rulePicks': '{0}, tag’i {1}', 'reg.rulePicksUntagged': '{0}, tag’sizler', 'reg.rulePicksBoth': '{0}, tag’i {1} ya da tag’siz',
-    'reg.allRepos': 'tüm repolar', 'reg.rulesHelp': 'Desenler değişmez tag’lerdeki gibi: * herhangi bir karakter dizisi (charts/*, v1.*), ** tüm repolar ya da tag’ler; boş tag deseni yalnızca tag’sizleri seçer.',
+    'reg.allRepos': 'tüm repolar', 'reg.rulesHelp': 'Desenler değişmez tag’lerdeki gibi: * herhangi bir karakter dizisi (charts/*, v1.*), charts/** altındakilerin hepsi, ** tüm repolar ya da tag’ler; boş tag deseni yalnızca tag’sizleri seçer.',
     'reg.retentionSaved': 'Kurallar kaydedildi.', 'reg.retentionResult': '{0} saklaması', 'reg.waitJob': 'Çalışıyor…', 'reg.removedNone': 'Silinecek bir şey yok.',
     'reg.retentionSummary': '{0} seçildi, {1} tutuldu, {2} korundu (çalışıyor ya da değişmez), {3} silindi',
     'reg.retentionDrySummary': '{0} seçildi, {1} tutuldu, {2} korundu (çalışıyor ya da değişmez); {3} silinirdi',
@@ -6991,6 +6993,7 @@ function appTitle(f) {
 const APP_NOTES = [
   [/^the scan made the (\d+) requests it may: /, 'appNote.budget'],
   [/^the scan ran out of time after (\S+): /, 'appNote.timeout'],
+  [/^the app answered (\d+) requests with 429/, 'appNote.limited'],
   [/^only the first (\d+) of the addresses signed-in users were answered/, 'appNote.compared'],
   [/^the app refused (.+)'s token \(401\)/, 'appNote.refused'],
   [/^the app answered (.+) as it answers anyone: /, 'appNote.anyone'],
@@ -9753,8 +9756,9 @@ async function fetchQuery(q, { from, to, step, signal, vars }) {
 // legendName writes a series' name: the legend format with {{label}}
 // filled in, or its labels the way Prometheus writes them.
 function legendName(q, labels) {
-  // Elasticsearch's fields have dots: {{kubernetes.pod.name}}.
-  if (q.legend) return q.legend.replace(/\{\{\s*([a-zA-Z_@][a-zA-Z0-9_.@-]*)\s*\}\}/g, (_, k) => labels[k] || '');
+  // Elasticsearch's fields have dots, and slashes where a pod's label has
+  // them: {{kubernetes.labels.app.kubernetes.io/name}}.
+  if (q.legend) return q.legend.replace(/\{\{\s*([\p{L}\p{N}_@][^\s{}]*)\s*\}\}/gu, (_, k) => labels[k] || '');
   const { __name__: name = '', ...rest } = labels;
   const text = name + labelsText(rest);
   return text || q.expr.trim();

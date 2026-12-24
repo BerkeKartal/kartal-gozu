@@ -71,7 +71,16 @@ var klog = regexp.MustCompile(`^([IWEF])\d{4} \d{2}:\d{2}:\d{2}\.\d+ `)
 
 // jsonLevel finds the level field of a structured line, nested or not,
 // without reading the whole line as JSON: there are many lines.
-var jsonLevel = regexp.MustCompile(`(?i)"(?:level|lvl|severity|log\.level|loglevel|levelname)"\s*:\s*"([a-z]{1,12})"`)
+var jsonLevel = regexp.MustCompile(`(?i)"(?:level|lvl|severity|log\.level|loglevel|levelname|@l)"\s*:\s*(?:"([a-z]{1,12})"|(\d{1,2})\s*[,}])`)
+
+// numbered are the levels that some loggers write as numbers: syslog's, as
+// GELF has them, and those of Node's pino and bunyan.
+var numbered = map[string]Level{"0": LevelError, "1": LevelError, "2": LevelError, "3": LevelError, "4": LevelWarn, "5": LevelInfo, "6": LevelInfo, "7": LevelDebug,
+	"10": LevelDebug, "20": LevelDebug, "30": LevelInfo, "40": LevelWarn, "50": LevelError, "60": LevelError}
+
+// noTrouble are fields of a structured line named as a level is that say
+// there is nothing: "error":null is no error.
+var noTrouble = regexp.MustCompile(`(?i)"(?:fatal|panic|critical|error|err|warn|warning|info|notice|debug|trace)"\s*:\s*(?:null|""|false|0|\{\s*\}|\[\s*\])\s*[,}]`)
 
 // DetectLevel finds the level of a line: a structured line's level field,
 // or the first level word in its first 200 characters.
@@ -86,7 +95,11 @@ func DetectLevel(text string) Level {
 			if l, ok := ParseLevel(m[1]); ok {
 				return l
 			}
+			if l, ok := numbered[m[2]]; ok {
+				return l
+			}
 		}
+		t = noTrouble.ReplaceAllString(head, "")
 	}
 	if m := klog.FindStringSubmatch(t); m != nil {
 		return map[string]Level{"I": LevelInfo, "W": LevelWarn, "E": LevelError, "F": LevelError}[m[1]]

@@ -208,7 +208,7 @@ func (s *S3) doIn(ctx context.Context, method, key string, q url.Values, body io
 			if lastErr != nil {
 				err = lastErr
 			}
-			return nil, fmt.Errorf("S3 %s %s: %w", method, key, err)
+			return nil, notDone(method, key, err)
 		}
 		req, err := http.NewRequestWithContext(ctx, method, s.base.String(), http.NoBody)
 		if err != nil {
@@ -228,7 +228,15 @@ func (s *S3) doIn(ctx context.Context, method, key string, q url.Values, body io
 		signV4(req, s.cfg.AccessKey, s.cfg.SecretKey, s.cfg.Region, "s3", payload, s.now())
 		resp, err := s.client.Do(req)
 		if err != nil {
+			// Which request it was is said already, and its address is long.
+			if ue := (*url.Error)(nil); errors.As(err, &ue) {
+				err = fmt.Errorf("%s: %w", req.URL.Host, ue.Err)
+			}
 			lastErr = err
+			// A certificate that is not trusted will not be the next time.
+			if bad := (*tls.CertificateVerificationError)(nil); errors.As(err, &bad) {
+				break
+			}
 			continue
 		}
 		if resp.StatusCode >= 500 && resp.StatusCode != http.StatusNotImplemented || resp.StatusCode == http.StatusTooManyRequests {
@@ -237,7 +245,16 @@ func (s *S3) doIn(ctx context.Context, method, key string, q url.Values, body io
 		}
 		return resp, nil
 	}
-	return nil, fmt.Errorf("S3 %s %s: %w", method, key, lastErr)
+	return nil, notDone(method, key, lastErr)
+}
+
+// notDone is a request, for an object or for the bucket itself, that came
+// to nothing.
+func notDone(method, key string, err error) error {
+	if key == "" {
+		return fmt.Errorf("S3 %s: %w", method, err)
+	}
+	return fmt.Errorf("S3 %s %s: %w", method, key, err)
 }
 
 // s3Error reads the error a response says, and closes it.
@@ -519,12 +536,19 @@ func (s *S3) Walk(fn func(digest string, size int64, modified time.Time) error) 
 				return err
 			}
 		}
-		if !page.IsTruncated || page.NextContinuationToken == "" {
+		if !page.IsTruncated {
 			return nil
+		}
+		if page.NextContinuationToken == "" || page.NextContinuationToken == token {
+			return fmt.Errorf("S3 listing %s: %w", prefix, errNoNextPage)
 		}
 		token = page.NextContinuationToken
 	}
 }
+
+// errNoNextPage is a listing that breaks off: what it named so far must not
+// be taken for all there is.
+var errNoNextPage = errors.New("the bucket says that there is more, and not how to get it")
 
 // The uploads under way are on the disk.
 

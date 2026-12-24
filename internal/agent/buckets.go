@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"crypto/sha256"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"net/http"
@@ -153,7 +154,7 @@ func (e *Executor) bucket(ctx context.Context, cmd protocol.Command) (string, er
 		}
 		names, err := blobstore.BucketNames(ctx, cfg)
 		if err != nil {
-			return "", err
+			return "", bucketTrouble(req, err)
 		}
 		return marshal(names)
 	}
@@ -163,9 +164,18 @@ func (e *Executor) bucket(ctx context.Context, cmd protocol.Command) (string, er
 	}
 	out, err := bucketDo(ctx, b, req)
 	if err != nil {
-		return "", err
+		return "", bucketTrouble(req, err)
 	}
 	return marshal(out)
+}
+
+// bucketTrouble adds what to do about an error that only the Secret can
+// mend.
+func bucketTrouble(req protocol.BucketRequest, err error) error {
+	if unknown := (x509.UnknownAuthorityError{}); errors.As(err, &unknown) {
+		return fmt.Errorf("%w: put the CA that signed it into the key ca.crt of Secret %s/%s", err, req.Namespace, req.Secret)
+	}
+	return err
 }
 
 func bucketDo(ctx context.Context, b *blobstore.Bucket, req protocol.BucketRequest) (any, error) {

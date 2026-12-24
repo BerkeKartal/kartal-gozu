@@ -102,12 +102,14 @@ func TestLargeSteps(t *testing.T) {
 // Every day is every day, however it is written: the day of the week then
 // decides alone.
 func TestEveryDayInSteps(t *testing.T) {
-	s, err := Parse("0 3 */1 * mon")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := s.Next(time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC), time.UTC); got.Weekday() != time.Monday {
-		t.Errorf("on a %s", got.Weekday())
+	for _, expr := range []string{"0 3 */1 * mon", "0 3 1,* * mon", "0 3 *,*/10 * mon"} {
+		s, err := Parse(expr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := s.Next(time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC), time.UTC); got.Weekday() != time.Monday {
+			t.Errorf("%s: on a %s", expr, got.Weekday())
+		}
 	}
 }
 
