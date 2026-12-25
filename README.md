@@ -737,7 +737,7 @@ problem that is still there once more.
 | Agent offline | the agent has been silent longer than `KARTAL_STALE_AFTER` |
 | Node not ready | a node is not ready |
 | Node under pressure | a ready node reports `DiskPressure`, `MemoryPressure` or `PIDPressure`, and starts evicting pods |
-| Pod failing | `CrashLoopBackOff`, `ImagePullBackOff`, `ErrImagePull`, `OOMKilled`, `Evicted` and similar, in init containers too; a Job's finished pods are left to the Job, and a failed pod that its Deployment, StatefulSet or DaemonSet already replaced is only counted as left behind |
+| Pod failing | `CrashLoopBackOff`, `ImagePullBackOff`, `ErrImagePull`, `OOMKilled`, `Evicted` and similar, in init containers too; one that crashes again and again is told of once, and is over once it has not crashed for 10 minutes; a Job's finished pods are left to the Job, how a pod that runs once (`restartPolicy: Never`, as a CI job's) ended to who started it, and a failed pod that its Deployment, StatefulSet or DaemonSet already replaced is only counted as left behind |
 | Workload degraded | fewer replicas are ready than wanted |
 | Job failed | a Job gave up (its `Failed` condition); one still retrying is not a problem yet |
 | Volume claim unbound | a claim is not bound |
@@ -1836,7 +1836,8 @@ users, passwords, directory and roles the rest has.
   metadata, a job failed, the check found damaged or missing blobs, a
   project holds 90% of its quota or more, or an image that some workload
   runs has a critical vulnerability its project does not allow (one alert
-  an image, saying where it runs; allowing the vulnerability, or a
+  a repository, saying where its images run: a new build with the same
+  vulnerabilities is not told of again; allowing the vulnerability, or a
   silence, ends it). A project's alerts are for its people, the others for
   the registry's admins.
 
@@ -2065,7 +2066,7 @@ Clients set up with JSON take the same address and header:
 | Tool | Role | What it does |
 |---|---|---|
 | `list_clusters` | viewer | The clusters: agent status, versions, capacity and usage, counts of objects and problems, the actions their agent allows, active alerts |
-| `list_objects` | viewer | One kind (nodes, namespaces, workloads, pods, services, ingresses, configmaps, secrets by name, certificates, volumeclaims, jobs, cronjobs, events), optionally of a namespace and only what needs attention |
+| `list_objects` | viewer | One kind (nodes, namespaces, workloads, pods, services, ingresses, routes (Traefik's IngressRoutes), configmaps, secrets by name, certificates, volumeclaims, jobs, cronjobs, events), optionally of a namespace and only what needs attention |
 | `get_resource` | viewer | An object's full contents, or a list of any type (CRDs too), by kind (`Deployment`, `hpa`...) or by group/version/resource; Secrets without their values |
 | `pod_logs` | viewer | A container's last lines, or those of the one before its last restart |
 | `object_events` | viewer | Every event about one object |

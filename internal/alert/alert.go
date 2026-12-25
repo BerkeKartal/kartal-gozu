@@ -308,6 +308,8 @@ func (m *Manager) Observe(cluster string, snap *protocol.Snapshot, now time.Time
 			add(Alert{Kind: "NodeDiskFilling", Severity: sev, Object: n.Name + " (images)", Detail: detail})
 		}
 	}
+	// The pods that run again after a crash, and what they are of.
+	settling := map[string]bool{}
 	for _, p := range snap.Pods {
 		// A Job's finished pods are its history; the Job's own alert says
 		// how it ended. Its running pods can still crash-loop. A pod that
@@ -319,6 +321,15 @@ func (m *Manager) Observe(cluster string, snap *protocol.Snapshot, now time.Time
 		// An init container's trouble comes as "Init:CrashLoopBackOff" and
 		// the like.
 		reason := strings.TrimPrefix(p.Reason, "Init:")
+		if at := p.LastTerminatedAt; at != nil && !p.Terminating && now.Sub(*at) < settle {
+			settling[p.Namespace+"/"+p.Name], settling[p.Namespace+"/"+p.Owner] = true, true
+		}
+		// How a container ended that is not started again is the result of
+		// a run, such as a CI job's: it is for who started it, or for its
+		// Job, to tell of.
+		if reason == "Error" && p.RunsOnce && (p.Owner == "" || strings.HasPrefix(p.Owner, "Job/")) {
+			continue
+		}
 		if podFailing[reason] || (p.Phase == "Failed" && p.Owner != "") {
 			detail := p.Reason
 			if detail == "" {
@@ -366,8 +377,18 @@ func (m *Manager) Observe(cluster string, snap *protocol.Snapshot, now time.Time
 		}
 	}
 	unsaid := unsaidBy(snap)
-	m.update(cluster, found, func(a *Alert) bool { return !ownedElsewhere[a.Kind] && !unsaid(a) }, true, now)
+	// A crash loop runs for a while between two crashes: people who were
+	// told of it are not told each time that it is over, and then again.
+	loops := func(a *Alert) bool {
+		return a.Notified && (a.Kind == "PodFailing" || a.Kind == "WorkloadDegraded") && settling[a.Namespace+"/"+a.Object]
+	}
+	m.update(cluster, found, func(a *Alert) bool { return !ownedElsewhere[a.Kind] && !unsaid(a) && !loops(a) }, true, now)
 }
+
+// settle is how long after its last crash a pod that runs is taken for well
+// again. The kubelet waits up to five minutes before it starts a container
+// again, and forgets its crashes after ten.
+const settle = 10 * time.Minute
 
 // unsaidBy tells which alerts a snapshot says nothing about: those of a
 // list that could not be read this time, or of a disk whose kubelet did not
@@ -710,7 +731,8 @@ const (
 	RegistryQuota       = "RegistryQuota"
 	// RegistryVulnerableRunning is an image of the registry that some
 	// workload runs, with critical vulnerabilities its project does not
-	// allow; its Object is repository@digest.
+	// allow; its Object is the repository: a new build with the same
+	// vulnerabilities is no new problem.
 	RegistryVulnerableRunning = "RegistryVulnerableRunning"
 	// RegistryStoreFull is a blob store past 90% of its soft quota;
 	// RegistryStoreProblem one that does not answer as it should.

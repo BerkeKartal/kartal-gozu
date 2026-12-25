@@ -236,6 +236,12 @@ func (s *Store) Usage(cluster, key string) (Usage, bool) {
 		return Usage{}, false
 	}
 	u := Usage{Since: time.Unix(w.First, 0).UTC()}
+	if len(w.Days) > 0 {
+		// Known for longer, perhaps, than the days that are kept.
+		if day, err := time.Parse("2006-01-02", w.Days[0].Day); err == nil && day.After(u.Since) {
+			u.Since = day
+		}
+	}
 	for _, d := range w.Days {
 		u.CPU.merge(d.CPU)
 		u.Memory.merge(d.Memory)

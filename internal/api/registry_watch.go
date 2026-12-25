@@ -47,13 +47,19 @@ type place struct{ cluster, namespace string }
 // running is of for the images that run: what was last found to run where
 // the pods cannot be listed now (unlisted) may well run there still, and is
 // kept besides. What is said of the other places counts at once: an agent
-// that may not list some pods must not keep them from alerting.
-func (l *lastAlerts) running(found []runningAlert, unlisted func(place) bool, err error) []alert.Alert {
+// that may not list some pods must not keep them from alerting. What was
+// found of a repository of which an unscanned image runs is kept until its
+// scan says whether the new build is any better.
+func (l *lastAlerts) running(found []runningAlert, unscanned map[string]bool, unlisted func(place) bool, err error) []alert.Alert {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if err == nil {
 		for _, was := range l.runs {
 			i := slices.IndexFunc(found, func(f runningAlert) bool { return f.Object == was.Object })
+			if i < 0 && unscanned[was.Object] {
+				found = append(found, was)
+				continue
+			}
 			was.places = slices.DeleteFunc(slices.Clone(was.places), func(p place) bool {
 				return !unlisted(p) || i >= 0 && slices.Contains(found[i].places, p)
 			})
@@ -251,8 +257,8 @@ func (s *Server) registryAlerts(ctx context.Context) []alert.Alert {
 			snap := clusters[p.cluster]
 			return snap != nil && snap.MissedIn(p.namespace, "pods")
 		}
-		vuln, err := s.vulnerableRunningAlerts(ctx)
-		out = append(out, s.regAlerts.running(vuln, unlisted, err)...)
+		vuln, unscanned, err := s.vulnerableRunningAlerts(ctx)
+		out = append(out, s.regAlerts.running(vuln, unscanned, unlisted, err)...)
 	}
 	return out
 }

@@ -173,3 +173,34 @@ func TestPausedRollout(t *testing.T) {
 		t.Errorf("paused once stuck: %s", got)
 	}
 }
+
+// A Deployment keeps its old pods until the new ones are ready, by default:
+// they are ready, and as many as wanted, and the new version is not out.
+func TestRolloutBesideTheOldPods(t *testing.T) {
+	tr := New()
+	at := time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC)
+	step := func(d time.Duration, w protocol.Workload, outdated int32, pods ...protocol.Pod) {
+		w.Outdated = outdated
+		tr.Observe("prod", snap([]protocol.Workload{w}, pods...), at.Add(d))
+	}
+	pull := protocol.Pod{Namespace: "shop", Name: "web-x", Owner: "Deployment/web", Phase: "Pending", Reason: "ImagePullBackOff"}
+	step(0, web("web:1", 1, 1, 1, 1, 1), 0)
+	step(time.Minute, web("web:2", 2, 2, 1, 1, 1), 1, pull)
+	if r := tr.Recent(nil, 10); len(r) != 1 || r[0].State != "progressing" {
+		t.Fatalf("beside the old pod: %+v", r)
+	}
+	step(time.Minute+StuckAfter, web("web:2", 2, 2, 1, 1, 1), 1, pull)
+	if d := tr.Stuck("prod", at.Add(time.Minute+StuckAfter))["shop\x00Deployment/web"]; d != "1 of 1 ready after 10m0s, 1 of an earlier version: ImagePullBackOff" {
+		t.Errorf("stuck: %q", d)
+	}
+	step(20*time.Minute, web("web:2", 2, 2, 1, 1, 1), 0)
+	if r := tr.Recent(nil, 10); r[0].State != "done" || r[0].Finished.Sub(r[0].Started) != 19*time.Minute {
+		t.Errorf("out: %+v", r[0])
+	}
+	// A restart, which changes no image, is one too.
+	step(21*time.Minute, web("web:2", 3, 3, 1, 1, 1), 1)
+	step(22*time.Minute, web("web:2", 3, 3, 1, 1, 1), 0)
+	if r := tr.Recent(nil, 10); len(r) != 2 || r[0].Cause != "template" || r[0].State != "done" || r[0].Finished.Sub(r[0].Started) != time.Minute {
+		t.Errorf("a restart: %+v", r)
+	}
+}

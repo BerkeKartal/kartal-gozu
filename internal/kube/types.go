@@ -385,8 +385,10 @@ type Replicated struct {
 	} `json:"spec"`
 	Status struct {
 		ObservedGeneration int64 `json:"observedGeneration"`
-		ReadyReplicas      int32 `json:"readyReplicas"`
-		UpdatedReplicas    int32 `json:"updatedReplicas"`
+		// Replicas are the pods there are, of every version.
+		Replicas        int32 `json:"replicas"`
+		ReadyReplicas   int32 `json:"readyReplicas"`
+		UpdatedReplicas int32 `json:"updatedReplicas"`
 	} `json:"status"`
 }
 
@@ -460,6 +462,7 @@ type Pod struct {
 	Spec     struct {
 		NodeName         string      `json:"nodeName"`
 		HostNetwork      bool        `json:"hostNetwork"`
+		RestartPolicy    string      `json:"restartPolicy"`
 		Containers       []Container `json:"containers"`
 		InitContainers   []Container `json:"initContainers"`
 		ImagePullSecrets []struct {

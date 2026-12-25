@@ -29,14 +29,15 @@ type Advice struct {
 	CPU      Stat                `json:"cpu"`
 	Memory   Stat                `json:"memory"`
 	// Minutes is how much usage the advice is made from, in pod-minutes.
-	Minutes uint32    `json:"minutes"`
-	Since   time.Time `json:"since,omitempty"`
+	Minutes uint32 `json:"minutes"`
+	// Since is when that usage begins; nil when there is none.
+	Since *time.Time `json:"since,omitempty"`
 	// Suggested requests and limits; nil until enough usage is known. A
 	// CPU limit is suggested only to a workload that has one.
 	Suggested *Suggestion `json:"suggested,omitempty"`
 	// Issues are codes: oom, no-requests, memory-near-limit,
 	// cpu-near-limit, cpu-under, memory-under, cpu-over, memory-over,
-	// little-data.
+	// little-data (while it runs: without pods there is nothing to learn).
 	Issues  []string   `json:"issues"`
 	LastOOM *time.Time `json:"lastOOM,omitempty"`
 	// FreeCPU and FreeMemory are what the workload's requests would give
@@ -130,7 +131,7 @@ func (s *Store) Advise(cluster string, snap *protocol.Snapshot, keep func(namesp
 			a.Pods, a.Requests, a.Limits, a.LastOOM = pi.pods, pi.req, pi.lim, pi.lastOOM
 		}
 		if u, ok := s.Usage(cluster, key); ok {
-			a.CPU, a.Memory, a.Minutes, a.Since = statOf(u.CPU), statOf(u.Memory), u.Minutes, u.Since
+			a.CPU, a.Memory, a.Minutes, a.Since = statOf(u.CPU), statOf(u.Memory), u.Minutes, &u.Since
 		}
 		advise(&a)
 		out = append(out, a)
@@ -159,7 +160,9 @@ func advise(a *Advice) {
 		a.Issues = append(a.Issues, "no-requests")
 	}
 	if a.Minutes < MinMinutes {
-		a.Issues = append(a.Issues, "little-data")
+		if a.Pods > 0 {
+			a.Issues = append(a.Issues, "little-data")
+		}
 		return
 	}
 	sug := &Suggestion{

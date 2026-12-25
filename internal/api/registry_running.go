@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -228,46 +229,56 @@ func (s *Server) registryRunningVulnerable(w http.ResponseWriter, r *http.Reques
 }
 
 // vulnerableRunningAlerts are the images with critical vulnerabilities
-// their projects do not allow that some workload runs: one alert an
-// image, saying where.
-func (s *Server) vulnerableRunningAlerts(ctx context.Context) ([]runningAlert, error) {
+// their projects do not allow that some workload runs: one alert a
+// repository, saying where, so that each deployment of a new build does not
+// end one and start another. unscanned are the repositories of which an
+// image runs whose first scan is yet to end.
+func (s *Server) vulnerableRunningAlerts(ctx context.Context) (out []runningAlert, unscanned map[string]bool, err error) {
 	rows, err := s.runningVulnerable(ctx, nil, "kartal-server")
 	if err != nil {
 		s.log.Warn("asking the registry about running images", "err", err)
-		return nil, err
+		return nil, nil, err
 	}
+	unscanned = map[string]bool{}
 	type found struct {
 		critical int
 		where    []string
 		places   []place
 	}
-	byImage := map[string]*found{}
+	byRepo := map[string]*found{}
 	var order []string
 	for _, r := range rows {
 		if r.Critical == 0 {
+			if sc := r.Scan; sc != nil && sc.Summary == nil && (sc.Status == meta.ScanQueued || sc.Status == meta.ScanScanning) {
+				unscanned[r.Repo] = true
+			}
 			continue
 		}
-		key := r.Repo + "@" + r.Digest
-		if byImage[key] == nil {
-			byImage[key] = &found{critical: r.Critical}
-			order = append(order, key)
+		f := byRepo[r.Repo]
+		if f == nil {
+			f = &found{}
+			byRepo[r.Repo] = f
+			order = append(order, r.Repo)
 		}
-		byImage[key].where = append(byImage[key].where, r.Cluster+"/"+r.Namespace+" "+r.Workload)
-		byImage[key].places = append(byImage[key].places, place{r.Cluster, r.Namespace})
+		f.critical = max(f.critical, r.Critical)
+		// While a new build rolls out, a workload runs two of its images.
+		if at := r.Cluster + "/" + r.Namespace + " " + r.Workload; !slices.Contains(f.where, at) {
+			f.where = append(f.where, at)
+		}
+		if p := (place{r.Cluster, r.Namespace}); !slices.Contains(f.places, p) {
+			f.places = append(f.places, p)
+		}
 	}
-	var out []runningAlert
-	for _, key := range order {
-		f := byImage[key]
+	for _, repo := range order {
+		f := byRepo[repo]
 		where := f.where
 		more := ""
 		if len(where) > 5 {
 			more = fmt.Sprintf(" and %d more", len(where)-5)
 			where = where[:5]
 		}
-		repo, digest, _ := strings.Cut(key, "@")
-		out = append(out, runningAlert{places: f.places, Alert: alert.Alert{Kind: alert.RegistryVulnerableRunning, Severity: "warning",
-			Object: repo + "@" + strings.TrimPrefix(digest, "sha256:")[:12],
+		out = append(out, runningAlert{places: f.places, Alert: alert.Alert{Kind: alert.RegistryVulnerableRunning, Severity: "warning", Object: repo,
 			Detail: fmt.Sprintf("%d critical vulnerabilities its project does not allow; runs in %s%s", f.critical, strings.Join(where, ", "), more)}})
 	}
-	return out, nil
+	return out, unscanned, nil
 }

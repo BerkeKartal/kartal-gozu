@@ -53,6 +53,7 @@ func newMCPServer(t *testing.T) (*store.Store, *Server) {
 		Namespaces: []protocol.Namespace{{Name: "a"}, {Name: "b"}},
 		Pods: []protocol.Pod{{Name: "web-1", Namespace: "a", Phase: "Running"}, {Name: "db-1", Namespace: "b", Phase: "Running"},
 			{Name: "api-1", Namespace: "a", Phase: "Pending", Reason: "CrashLoopBackOff"}},
+		Routes:       []protocol.Route{{Namespace: "a", Name: "web-route", Hosts: []string{"web.example.org"}}},
 		Capabilities: []string{"write"},
 	}
 	if err := st.PutSnapshot("demo", snap, time.Now()); err != nil {
@@ -254,6 +255,16 @@ func TestMCPToolsCallTheAPI(t *testing.T) {
 	text, failed = call(t, s, viewerTok, "list_objects", map[string]any{"cluster": "demo", "kind": "PODS", "namespace": "a", "problems": true})
 	if failed || !strings.Contains(text, "api-1") || strings.Contains(text, "web-1") || strings.Contains(text, "db-1") {
 		t.Errorf("list_objects: %q", text)
+	}
+	// The API knows every kind the tool offers.
+	for _, kind := range listKinds {
+		if text, failed := call(t, s, viewerTok, "list_objects", map[string]any{"cluster": "demo", "kind": kind}); failed || !strings.HasPrefix(text, "[") {
+			t.Errorf("list_objects of %s: %q", kind, text)
+		}
+	}
+	// Traefik's routes, which list_clusters counts with the Ingresses.
+	if text, failed := call(t, s, viewerTok, "list_objects", map[string]any{"cluster": "demo", "kind": "routes"}); failed || !strings.Contains(text, "web.example.org") {
+		t.Errorf("list_objects of the routes: %q", text)
 	}
 	// A namespace's operator sees only that namespace.
 	text, failed = call(t, s, teamOperatorTok, "list_objects", map[string]any{"cluster": "demo", "kind": "pods"})

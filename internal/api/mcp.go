@@ -613,7 +613,7 @@ func namespaceArg() toolArg {
 	return toolArg{name: "namespace", typ: "string", doc: namespaceDoc, required: true}
 }
 
-var listKinds = []string{"nodes", "namespaces", "workloads", "pods", "services", "ingresses", "configmaps", "secrets",
+var listKinds = []string{"nodes", "namespaces", "workloads", "pods", "services", "ingresses", "routes", "configmaps", "secrets",
 	"certificates", "volumeclaims", "jobs", "cronjobs", "events"}
 
 var mcpTools = []tool{
@@ -627,7 +627,8 @@ var mcpTools = []tool{
 		name: "list_objects", title: "List objects", role: auth.Viewer, readOnly: true, repeat: true,
 		doc: "One kind of object in a cluster, from its agent's latest snapshot: names and status, not full specs. " +
 			"problems=true keeps only what needs attention (for nodes, workloads, pods, volumeclaims, certificates and jobs). " +
-			"Workloads are the Deployments, StatefulSets and DaemonSets. Secrets are listed by name; their values are never read.",
+			"Workloads are the Deployments, StatefulSets and DaemonSets. Ingresses are the Ingress objects only: Traefik's IngressRoutes, " +
+			"which list_clusters counts with them, are routes. Secrets are listed by name; their values are never read.",
 		args: []toolArg{clusterArg(),
 			{name: "kind", typ: "string", doc: "What to list.", required: true, enum: listKinds},
 			{name: "namespace", typ: "string", doc: "Only this namespace; all of those you may see without it."},

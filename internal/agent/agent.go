@@ -16,6 +16,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -50,6 +51,9 @@ type Agent struct {
 	// lastRound is when the report loop last finished a round, whether the
 	// report got through or not.
 	lastRound atomic.Int64
+	// partial are the errors of the last round's snapshot; the report loop's
+	// own.
+	partial []string
 }
 
 // Run blocks until ctx is cancelled, and what it was doing then has ended.
@@ -125,9 +129,7 @@ func (a *Agent) reportLoop(ctx context.Context) {
 func (a *Agent) reportOnce(ctx context.Context) error {
 	snap := a.Collector.Collect(ctx)
 	snap.Capabilities = a.Executor.Capabilities()
-	for _, e := range snap.Errors {
-		a.Log.Warn("partial collection", "err", e)
-	}
+	a.tellPartial(snap.Errors)
 	var buf bytes.Buffer
 	zw, _ := gzip.NewWriterLevel(&buf, gzip.BestSpeed)
 	if err := json.NewEncoder(zw).Encode(snap); err != nil {
@@ -151,6 +153,20 @@ func (a *Agent) reportOnce(ctx context.Context) error {
 		return statusError(resp)
 	}
 	return nil
+}
+
+// tellPartial logs what a snapshot could not read, once, not every round it
+// stays so, and that nothing is missing any more.
+func (a *Agent) tellPartial(errs []string) {
+	for _, e := range errs {
+		if !slices.Contains(a.partial, e) {
+			a.Log.Warn("partial collection", "err", e)
+		}
+	}
+	if len(errs) == 0 && len(a.partial) > 0 {
+		a.Log.Info("collection is complete again")
+	}
+	a.partial = errs
 }
 
 // commandLoop runs what the server asks for. Told to stop, as when its pod

@@ -141,7 +141,7 @@ func TestRunningVulnerableImages(t *testing.T) {
 	unlisted := &protocol.Snapshot{Errors: []string{"pods: context deadline exceeded"}}
 	put("lab", unlisted)
 	vuln := running()
-	if vuln.Object != "team-a/web@"+d[7:19] || vuln.Severity != "warning" || !strings.Contains(vuln.Detail, "1 critical") ||
+	if vuln.Object != "team-a/web" || vuln.Severity != "warning" || !strings.Contains(vuln.Detail, "1 critical") ||
 		!strings.Contains(vuln.Detail, "demo/shop Deployment/web") {
 		t.Fatalf("the alert: %+v", vuln)
 	}
@@ -244,26 +244,37 @@ func TestRunningAlertsKeepTheirClusters(t *testing.T) {
 		for _, c := range clusters {
 			places = append(places, place{c, "shop"})
 		}
-		return []runningAlert{{alert.Alert{Kind: alert.RegistryVulnerableRunning, Object: "team-a/web@1"}, places}}
+		return []runningAlert{{alert.Alert{Kind: alert.RegistryVulnerableRunning, Object: "team-a/web"}, places}}
 	}
 	listed := func(place) bool { return false }
-	l.running(web("demo", "lab"), listed, nil)
+	l.running(web("demo", "lab"), nil, listed, nil)
 	unlisted := func(p place) bool { return p.cluster == "lab" }
 	for range 5 {
 		// Some of lab's namespaces answer, and not others.
-		if got := l.running(web("demo", "lab"), unlisted, nil); len(got) != 1 || len(l.runs[0].places) != 2 {
+		if got := l.running(web("demo", "lab"), nil, unlisted, nil); len(got) != 1 || len(l.runs[0].places) != 2 {
 			t.Fatalf("%+v of %v", got, l.runs)
 		}
 	}
-	l.running(web("demo"), unlisted, nil)
-	if got := l.running(nil, unlisted, nil); len(got) != 1 {
+	l.running(web("demo"), nil, unlisted, nil)
+	if got := l.running(nil, nil, unlisted, nil); len(got) != 1 {
 		t.Errorf("it may run in lab still: %+v", got)
 	}
-	if got := l.running(nil, listed, context.DeadlineExceeded); len(got) != 1 {
+	if got := l.running(nil, nil, listed, context.DeadlineExceeded); len(got) != 1 {
 		t.Errorf("a registry that does not answer: %+v", got)
 	}
-	if got := l.running(nil, listed, nil); len(got) != 0 {
+	if got := l.running(nil, nil, listed, nil); len(got) != 0 {
 		t.Errorf("it runs nowhere: %+v", got)
+	}
+	// A new build that is yet to be scanned says nothing of the old one's
+	// vulnerabilities.
+	l.running(web("demo"), nil, listed, nil)
+	for range 3 {
+		if got := l.running(nil, map[string]bool{"team-a/web": true}, listed, nil); len(got) != 1 {
+			t.Errorf("while the new build is scanned: %+v", got)
+		}
+	}
+	if got := l.running(nil, map[string]bool{"team-a/api": true}, listed, nil); len(got) != 0 {
+		t.Errorf("the new build is well: %+v", got)
 	}
 }
 

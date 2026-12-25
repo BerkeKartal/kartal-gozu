@@ -224,12 +224,15 @@ type Namespace struct {
 }
 
 type Workload struct {
-	Kind      string    `json:"kind"`
-	Namespace string    `json:"namespace"`
-	Name      string    `json:"name"`
-	Desired   int32     `json:"desired"`
-	Ready     int32     `json:"ready"`
-	Updated   int32     `json:"updated"`
+	Kind      string `json:"kind"`
+	Namespace string `json:"namespace"`
+	Name      string `json:"name"`
+	Desired   int32  `json:"desired"`
+	Ready     int32  `json:"ready"`
+	Updated   int32  `json:"updated"`
+	// Outdated are the pods of an earlier version that still run, which a
+	// Deployment keeps until the new ones are ready: they count as Ready.
+	Outdated  int32     `json:"outdated,omitempty"`
 	Images    []string  `json:"images"`
 	CreatedAt time.Time `json:"createdAt"`
 	// InitImages are its init containers', when it has any.
@@ -301,9 +304,9 @@ type ContainerProbes struct {
 }
 
 // RolledOut reports whether every replica runs the current spec and is
-// ready, as the controller has seen that spec.
+// ready, as the controller has seen that spec, and none runs an earlier one.
 func (w Workload) RolledOut() bool {
-	return w.ObservedGeneration >= w.Generation && w.Updated >= w.Desired && w.Ready >= w.Desired
+	return w.ObservedGeneration >= w.Generation && w.Updated >= w.Desired && w.Outdated == 0 && w.Ready >= w.Desired
 }
 
 // Degraded reports whether fewer replicas are ready than desired.
@@ -323,6 +326,9 @@ type Pod struct {
 	Total       int    `json:"total"`
 	Restarts    int32  `json:"restarts"`
 	Owner       string `json:"owner,omitempty"`
+	// RunsOnce says that its containers are not started again once they
+	// end, as those of a CI job or of most Jobs.
+	RunsOnce bool `json:"runsOnce,omitempty"`
 	// Containers are those that run as long as the pod does, sidecars
 	// (init containers that keep running) too; Total counts them.
 	Containers []string   `json:"containers"`

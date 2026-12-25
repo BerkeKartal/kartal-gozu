@@ -43,8 +43,11 @@ func TestPodStateAsKubectl(t *testing.T) {
 		}
 	}
 	p := toPod(read[kube.Pod](t, `{"spec":{`+side+`},"status":{"phase":"Running"}}`))
-	if got := strings.Join(p.Containers, " "); got != "side a" {
-		t.Errorf("containers: %q", got)
+	if got := strings.Join(p.Containers, " "); got != "side a" || p.RunsOnce {
+		t.Errorf("containers: %q, runs once: %v", got, p.RunsOnce)
+	}
+	if p := toPod(read[kube.Pod](t, `{"spec":{"restartPolicy":"Never",`+side+`},"status":{"phase":"Running"}}`)); !p.RunsOnce {
+		t.Error("a pod that is not started again")
 	}
 }
 

@@ -42,7 +42,9 @@ type Rollout struct {
 	// seen; Manual says its new pods wait for someone (see protocol.Workload).
 	Ready   int32 `json:"ready"`
 	Desired int32 `json:"desired"`
-	Manual  bool  `json:"manual,omitempty"`
+	// Outdated are those of the Ready of an earlier version.
+	Outdated int32 `json:"outdated,omitempty"`
+	Manual   bool  `json:"manual,omitempty"`
 	// Problems are what its troubled pods say, such as ImagePullBackOff.
 	Problems []string `json:"problems,omitempty"`
 	// WasStuck says it was stuck before it finished.
@@ -155,7 +157,7 @@ func (t *Tracker) Observe(cluster string, snap *protocol.Snapshot, now time.Time
 			cur.active = r
 		}
 		if a := cur.active; a != nil && !a.Done() {
-			a.Ready, a.Desired, a.Manual = w.Ready, w.Desired, w.ManualRollout
+			a.Ready, a.Desired, a.Outdated, a.Manual = w.Ready, w.Desired, w.Outdated, w.ManualRollout
 			a.Problems = problems[w.Namespace+"/"+w.Kind+"/"+w.Name]
 			if w.ManualRollout || a.waited.IsZero() {
 				a.waited, a.State = now, "progressing"
@@ -226,6 +228,9 @@ func (t *Tracker) Stuck(cluster string, now time.Time) map[string]string {
 			continue
 		}
 		detail := fmt.Sprintf("%d of %d ready after %s", r.Ready, r.Desired, now.Sub(r.Started).Round(time.Minute))
+		if r.Outdated > 0 {
+			detail += fmt.Sprintf(", %d of an earlier version", r.Outdated)
+		}
 		if len(r.Problems) > 0 {
 			detail += ": " + strings.Join(r.Problems, ", ")
 		}

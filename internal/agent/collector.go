@@ -37,6 +37,7 @@ type Collector struct {
 
 	volumes slowPart[kubeletStats]
 	certs   slowPart[[]protocol.Certificate]
+	used    usageKeeper
 }
 
 // collectConcurrency bounds parallel API calls; they share one HTTP/2
@@ -191,6 +192,7 @@ func (c *Collector) Collect(ctx context.Context) *protocol.Snapshot {
 	if c.VolumeStats {
 		c.addVolumeStats(ctx, snap)
 	}
+	podUsage = c.used.fill(c.now(), snap, nodeUsage, podUsage)
 	podsPerNode := map[string]int{}
 	nodeRequests := map[string]*protocol.Resources{}
 	nodeLimits := map[string]*protocol.Resources{}
@@ -402,6 +404,7 @@ func replicatedWorkload(kind string, r kube.Replicated) protocol.Workload {
 		Desired:            desired,
 		Ready:              r.Status.ReadyReplicas,
 		Updated:            r.Status.UpdatedReplicas,
+		Outdated:           max(0, r.Status.Replicas-r.Status.UpdatedReplicas),
 		Images:             images(r.Spec.Template),
 		InitImages:         initImages(r.Spec.Template),
 		Generation:         r.Metadata.Generation,
@@ -597,6 +600,7 @@ func toPod(p kube.Pod) protocol.Pod {
 		Node:      p.Spec.NodeName,
 		IP:        p.Status.PodIP,
 		Owner:     ownerOf(p.Metadata),
+		RunsOnce:  p.Spec.RestartPolicy == "Never",
 	}
 	out.Requests, out.Limits = podResources(p)
 	out.Unlimited = unlimited(p)

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/BerkeKartal/kartal-gozu/internal/disk"
@@ -52,6 +53,13 @@ func (m *Manager) Restore(path string, known func(cluster string) bool, now time
 		}
 		x := a
 		x.Resolved, x.Silenced, x.restored = nil, false, true
+		if x.Kind == RegistryVulnerableRunning {
+			// An earlier version had one for each image of a repository.
+			x.Object, _, _ = strings.Cut(x.Object, "@")
+			if o := m.active[x.key()]; o != nil && (o.Notified || !x.Notified) {
+				continue
+			}
+		}
 		m.active[x.key()] = &x
 	}
 	if len(k.Recent) > keepRecent {

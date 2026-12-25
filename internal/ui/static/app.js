@@ -216,7 +216,7 @@ const STRINGS = {
     'sz.memory-over': 'memory over-requested', 'sz.cpu-over': 'CPU over-requested', 'sz.little-data': 'learning',
     szSince: 'watched for {0}', szCopy: 'Copy YAML', szAllFine: 'No workload needs a change.', szNothing: 'No workloads here.',
     szPerPod: 'Values are per pod. A pod with several containers shares them out among its containers.',
-    'ro.done': 'out in {0}', 'ro.wasStuck': 'was stuck', 'ro.progressing': '{0} · {1} of {2} ready', 'ro.stuck': 'stuck for {0} · {1} of {2} ready',
+    'ro.done': 'out in {0}', 'ro.wasStuck': 'was stuck', 'ro.progressing': '{0} · {1} of {2} ready', 'ro.stuck': 'stuck for {0} · {1} of {2} ready', 'ro.outdated': '{0} still of the earlier version',
     'ro.replaced': 'replaced by a newer version', 'ro.deleted': 'workload deleted',
     'ro.manual': 'OnDelete or partitioned: new pods come as old ones are deleted by hand',
     'ro.paused': 'Paused: new pods come once someone resumes it',
@@ -1445,7 +1445,7 @@ const STRINGS = {
     'sz.memory-over': 'bellek isteği fazla', 'sz.cpu-over': 'CPU isteği fazla', 'sz.little-data': 'öğreniliyor',
     szSince: '{0} süredir izleniyor', szCopy: 'YAML kopyala', szAllFine: 'Değişiklik gereken iş yükü yok.', szNothing: 'Burada iş yükü yok.',
     szPerPod: 'Değerler pod başınadır. Birden çok container’lı pod’da bunları container’lar arasında paylaştırın.',
-    'ro.done': '{0} içinde çıktı', 'ro.wasStuck': 'takılmıştı', 'ro.progressing': '{0} · {1}/{2} hazır', 'ro.stuck': '{0} süredir takılı · {1}/{2} hazır',
+    'ro.done': '{0} içinde çıktı', 'ro.wasStuck': 'takılmıştı', 'ro.progressing': '{0} · {1}/{2} hazır', 'ro.stuck': '{0} süredir takılı · {1}/{2} hazır', 'ro.outdated': '{0} pod hâlâ eski sürümde',
     'ro.replaced': 'yerine daha yeni sürüm geldi', 'ro.deleted': 'iş yükü silindi',
     'ro.manual': 'OnDelete ya da partition: yeni pod’lar eskiler elle silindikçe gelir',
     'ro.paused': 'Duraklatılmış: yeni pod’lar biri devam ettirince gelir',
@@ -7444,7 +7444,7 @@ function renderSizing({ workloads, metrics, kept }) {
               a.minutes ? h('div', { class: 'muted small-text' }, t('szUse', memQ(a.memory.p95), memQ(a.memory.max))) : null),
             h('td', { class: 'small-text' }, h('div', { class: 'chips' }, a.issues.map(x => h('span', {
               class: 'label-chip ' + (RISKY.has(x) ? 'off' : x === 'little-data' ? '' : 'warn'),
-              title: x === 'oom' && a.lastOOM ? new Date(when(a.lastOOM)).toLocaleString() : x === 'little-data' ? t('szSince', ago(a.since)) : null,
+              title: x === 'oom' && a.lastOOM ? new Date(when(a.lastOOM)).toLocaleString() : x === 'little-data' && a.since ? t('szSince', ago(a.since)) : null,
             }, t('sz.' + x))))),
             h('td', { class: 'actions-cell' }, s ? button(t('szCopy'), () => copyText(sizingYAML(a)), 'small') : null));
         })))) : h('div', { class: 'empty-note' }, workloads.length ? (all ? t('noMatch') : t('szAllFine')) : t('szNothing')),
@@ -7505,7 +7505,7 @@ function tags(images) {
 
 function rolloutState(r) {
   const took = r.finished ? span(when(r.finished) - when(r.started)) : span(Date.now() - when(r.started));
-  const problems = (r.problems || []).join(', ');
+  const problems = [r.outdated ? t('ro.outdated', r.outdated) : '', ...(r.problems || [])].filter(Boolean).join(', ');
   switch (r.state) {
     case 'done':
       return h('span', { class: r.wasStuck ? 'status-warn' : 'status-ok' }, '✓ ' + t('ro.done', took), r.wasStuck ? ' · ' + t('ro.wasStuck') : '');

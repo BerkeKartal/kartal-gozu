@@ -263,3 +263,30 @@ func TestSaveTwiceAtOnce(t *testing.T) {
 		t.Errorf("the file holds %d clusters, not %d", len(again.data), len(s.data))
 	}
 }
+
+// What a workload used is known for as long as its days are kept, and one
+// that runs no pod is not being learned about.
+func TestSinceAndScaledToNothing(t *testing.T) {
+	s := New()
+	start := time.Date(2026, 12, 1, 15, 30, 0, 0, time.UTC)
+	for d := 0; d <= Days; d++ {
+		s.Record("prod", snapAt(pod("a", 10, 64*mib)), start.AddDate(0, 0, d))
+		want := start
+		if d == Days {
+			want = time.Date(2026, 12, 2, 0, 0, 0, 0, time.UTC)
+		}
+		if u, _ := s.Usage("prod", "shop/Deployment/web"); !u.Since.Equal(want) {
+			t.Errorf("day %d: since %s, want %s", d, u.Since, want)
+		}
+	}
+	at := start.AddDate(0, 0, Days)
+	if a := s.Advise("prod", snapAt(pod("a", 10, 64*mib)), nil, at)[0]; !slices.Contains(a.Issues, "little-data") || a.Since == nil {
+		t.Errorf("while it runs: %+v", a)
+	}
+	for name, st := range map[string]*Store{"scaled to nothing": s, "never ran": New()} {
+		a := st.Advise("prod", snapAt(), nil, at)[0]
+		if len(a.Issues) != 0 || a.Suggested != nil || (a.Since == nil) != (name == "never ran") {
+			t.Errorf("%s: %+v", name, a)
+		}
+	}
+}
