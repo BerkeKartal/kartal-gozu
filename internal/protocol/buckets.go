@@ -358,6 +358,12 @@ type BucketUsage struct {
 	Largest []BucketFile `json:"largest"`
 	Newest  *BucketFile  `json:"newest,omitempty"`
 	Next    string       `json:"next,omitempty"`
+	// By is the service, such as MinIO, whose own count it is, and not one
+	// of the files' listing: some time old, old versions in it, and with no
+	// file's name nor how many files a directory has.
+	By string `json:"by,omitempty"`
+	// Own is the service's own count beside a listing that is not done.
+	Own *BucketUsage `json:"own,omitempty"`
 }
 
 // BucketDir is what a directory holds, with what is below it.
@@ -380,7 +386,7 @@ const (
 func (u *BucketUsage) Add(v BucketUsage) {
 	u.Files += v.Files
 	u.Bytes += v.Bytes
-	u.Next = v.Next
+	u.Next, u.By = v.Next, v.By
 	at := map[string]int{}
 	for i, d := range u.Dirs {
 		at[d.Name] = i

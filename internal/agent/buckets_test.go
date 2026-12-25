@@ -8,7 +8,9 @@ import (
 	"log"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -234,5 +236,62 @@ func TestAServiceThatIsNotTrusted(t *testing.T) {
 		BucketTarget: protocol.BucketTarget{Namespace: "shop", BucketPlace: protocol.BucketPlace{Endpoint: srv.URL, PathStyle: true, Secret: "tls"}}}})
 	if res.OK || strings.Contains(res.Error, "ca.crt") || !strings.Contains(res.Error, "404") {
 		t.Errorf("with the CA: %+v", res)
+	}
+}
+
+// A MinIO's own count stands in for a listing that takes too long.
+func TestBucketMeasureOwn(t *testing.T) {
+	e, _, s3 := bucketAgent(t)
+	s3.MinIO, s3.Page = true, 1
+	s3.Objects["reports/b.txt"] = s3test.Object{Data: []byte("more"), Mod: time.Now()}
+	s3.Objects["reports/c.txt"] = s3test.Object{Data: []byte("!"), Mod: time.Now()}
+	var slow atomic.Bool
+	s3.Slow = func(q url.Values) time.Duration {
+		if slow.Load() && q.Get("delimiter") == "" {
+			return time.Minute
+		}
+		return 0
+	}
+	b, err := e.openBucket(context.Background(), protocol.BucketTarget{Namespace: "shop",
+		BucketPlace: protocol.BucketPlace{Endpoint: s3.URL, Bucket: s3.Bucket, PathStyle: true, Secret: "files"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	quick := measureTimes{own: 5 * time.Second, enough: 0, known: 200 * time.Millisecond, unknown: 200 * time.Millisecond}
+	u, err := measure(context.Background(), b, "", quick)
+	if err != nil || u.Files != 1 || u.By != "" || u.Next == "" || u.Own == nil || u.Own.Files != 3 || u.Own.Bytes != 10 || u.Own.By != "MinIO" {
+		t.Fatalf("a listing under way: %+v %v", u, err)
+	}
+	// It is asked for once, not with every round.
+	if u, err = measure(context.Background(), b, u.Next, quick); err != nil || u.Files != 1 || u.Next == "" || u.Own != nil {
+		t.Errorf("%+v %v", u, err)
+	}
+	// A listing that is done is all there is to say.
+	s3.Do(func(f *s3test.Fake) { f.Page = 1000 })
+	if u, err = measure(context.Background(), b, "", quick); err != nil || u.Files != 3 || u.By != "" || u.Own != nil {
+		t.Errorf("%+v %v", u, err)
+	}
+	slow.Store(true)
+	if u, err = measure(context.Background(), b, "", quick); err != nil || u.Files != 3 || u.Bytes != 10 || u.By != "MinIO" || u.Next != "" || u.Own != nil ||
+		len(u.Dirs) != 1 || u.Dirs[0].Name != "reports/" {
+		t.Errorf("a slow listing: %+v %v", u, err)
+	}
+	// Without a count of its own, why there is none is said in words.
+	s3.Do(func(f *s3test.Fake) { f.MinIO = false })
+	_, err = measure(context.Background(), b, "", quick)
+	if err == nil {
+		t.Fatal("counted")
+	}
+	req := protocol.BucketRequest{BucketTarget: protocol.BucketTarget{BucketPlace: protocol.BucketPlace{Endpoint: s3.URL}}}
+	if text := bucketTrouble(req, err).Error(); !strings.Contains(text, "did not answer in time") || strings.Contains(text, "context") || !strings.Contains(text, s3.URL) {
+		t.Error(text)
+	}
+	// Keys that may not list are a trouble to see, whatever it counted.
+	slow.Store(false)
+	s3.Do(func(f *s3test.Fake) {
+		f.MinIO, f.Verify = true, func(r *http.Request) bool { return r.URL.Query().Get("list-type") == "" }
+	})
+	if u, err := measure(context.Background(), b, "", quick); err == nil || !strings.Contains(err.Error(), "403") {
+		t.Errorf("%+v %v", u, err)
 	}
 }

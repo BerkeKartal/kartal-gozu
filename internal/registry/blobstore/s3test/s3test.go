@@ -11,6 +11,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"encoding/xml"
 	"fmt"
 	"io"
@@ -60,7 +61,11 @@ type Fake struct {
 	// gives at once.
 	Others    []string
 	NamesPage int
-	asked     []string
+	// MinIO has it say what its buckets hold where a MinIO does; Slow is
+	// how long a listing takes it. Both are set before it is asked.
+	MinIO bool
+	Slow  func(q url.Values) time.Duration
+	asked []string
 }
 
 // Object is an object of the bucket.
@@ -152,12 +157,22 @@ func sha256Hex(b []byte) string {
 }
 
 func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
+	if q := r.URL.Query(); f.Slow != nil && q.Get("list-type") == "2" {
+		select {
+		case <-time.After(f.Slow(q)):
+		case <-r.Context().Done():
+			return
+		}
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.asked = append(f.asked, r.Method+" "+r.URL.EscapedPath()+"?"+r.URL.RawQuery)
 	if f.Fail > 0 {
 		f.Fail--
 		f.error(w, http.StatusInternalServerError, "InternalError", "try again")
+		return
+	}
+	if f.MinIO && r.URL.Path == "/minio/health/live" {
 		return
 	}
 	q := r.URL.Query()
@@ -182,6 +197,10 @@ func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 	bucket, key, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/")
 	if bucket == "" && key == "" && r.Method == http.MethodGet {
 		f.names(w, q)
+		return
+	}
+	if f.MinIO && r.URL.Path == "/minio/admin/v3/accountinfo" {
+		f.account(w)
 		return
 	}
 	if bucket != f.Bucket {
@@ -404,6 +423,21 @@ func (f *Fake) lifecycle(w http.ResponseWriter, r *http.Request, body []byte) {
 		f.Lifecycle, f.Transition = "", ""
 		w.WriteHeader(http.StatusNoContent)
 	}
+}
+
+// account is what a MinIO tells of the buckets that the keys see, as it
+// counted them: a file at the top is there beside the directories.
+func (f *Fake) account(w http.ResponseWriter) {
+	var size int64
+	tops := map[string]int64{}
+	for k, o := range f.Objects {
+		top, _, _ := strings.Cut(k, "/")
+		size, tops[top] = size+o.size(), tops[top]+o.size()
+	}
+	json.NewEncoder(w).Encode(map[string]any{"AccountName": f.Access, "Buckets": []map[string]any{
+		{"name": "another", "size": 7, "objects": 1, "prefixUsage": map[string]int64{"x": 7}},
+		{"name": f.Bucket, "size": size, "objects": len(f.Objects), "prefixUsage": tops, "details": map[string]bool{"versioning": false}},
+	}})
 }
 
 // names is the list of the service's buckets.

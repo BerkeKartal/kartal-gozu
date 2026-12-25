@@ -51,13 +51,19 @@ func (s *Server) routeBuckets(mux *http.ServeMux) {
 
 const (
 	// measureEvery is how often a bucket's files are counted, and
-	// measureAgain how long after a count that failed.
+	// measureAgain how long after a count that failed, twice as long each
+	// time it does: a service that is slow is not helped by more of it.
 	measureEvery = 6 * time.Hour
 	measureAgain = 20 * time.Minute
-	// measureRounds bounds one count: each has the agent count for ten
-	// seconds, some hundred thousand files.
+	// measureRounds and measureFor bound one count: each round has the
+	// agent count for ten seconds, some hundred thousand files, or longer
+	// when the service is slow. Where the service keeps count itself, the
+	// files are listed as long as that takes ownRounds at most.
 	measureRounds = 30
+	measureFor    = 10 * time.Minute
+	ownRounds     = 6
 	bucketWithin  = 40 * time.Second
+	measureWithin = 100 * time.Second
 )
 
 var (
@@ -154,7 +160,9 @@ type bucketLook struct {
 	asked   time.Time
 	usage   *protocol.BucketUsage
 	at      time.Time
-	err     string
+	// err is why the last count failed, and fails how many have in a row.
+	err   string
+	fails int
 	// soon asks for a count at the next turn.
 	soon bool
 }
@@ -182,7 +190,7 @@ func (l *bucketLook) due(now time.Time) bool {
 	case l.soon || l.asked.IsZero():
 		return true
 	case l.err != "":
-		return !now.Before(l.asked.Add(measureAgain))
+		return !now.Before(l.asked.Add(min(measureAgain<<min(max(l.fails-1, 0), 5), measureEvery)))
 	}
 	return !now.Before(l.asked.Add(measureEvery))
 }
@@ -227,7 +235,7 @@ func (s *Server) scheduleBuckets(now time.Time) {
 				if err := guard.Do(s.log, "counting a bucket's files", func() { s.measureBucket(next.Bucket, l) }); err != nil {
 					s.bucketLooks.mu.Lock()
 					defer s.bucketLooks.mu.Unlock()
-					l.running, l.err = false, err.Error()
+					l.running, l.err, l.fails = false, err.Error(), l.fails+1
 				}
 			}()
 		}
@@ -241,11 +249,14 @@ func (s *Server) scheduleBuckets(now time.Time) {
 	}
 }
 
-// measureBucket counts what a bucket holds.
+// measureBucket counts what a bucket holds: by listing its files, or, when
+// that would take long and the service keeps count itself, as it says.
 func (s *Server) measureBucket(b settings.Bucket, l *bucketLook) {
 	var sum protocol.BucketUsage
+	var own *protocol.BucketUsage
+	start := time.Now()
 	err := func() error {
-		for range measureRounds {
+		for round := int64(1); round <= measureRounds; round++ {
 			res, err := s.askBucket(context.Background(), b, protocol.BucketRequest{Op: protocol.BucketMeasure, Next: sum.Next})
 			if err != nil {
 				return err
@@ -254,19 +265,35 @@ func (s *Server) measureBucket(b settings.Bucket, l *bucketLook) {
 			if err := json.Unmarshal([]byte(res.Output), &u); err != nil {
 				return fmt.Errorf("the agent's answer cannot be read: %w", err)
 			}
+			if u.Own != nil {
+				own = u.Own
+			}
 			sum.Add(u)
-			if sum.Next == "" || !s.moduleOn(ModuleBuckets) {
+			if sum.Next == "" || !s.moduleOn(ModuleBuckets) || time.Since(start) > measureFor {
+				break
+			}
+			if own != nil && sum.Files*ownRounds < own.Files*round {
 				break
 			}
 		}
 		return nil
 	}()
+	if own != nil && (err != nil || sum.Next != "") {
+		sum, err = *own, nil
+	}
 	s.bucketLooks.mu.Lock()
 	defer s.bucketLooks.mu.Unlock()
 	l.running, l.err = false, ""
 	if err != nil {
 		l.err = err.Error()
-		return
+		l.fails++
+		// What was counted until then is of use when it is more than what is
+		// known: it holds as much at least.
+		if sum.Files == 0 || l.usage != nil && l.usage.Files >= sum.Files {
+			return
+		}
+	} else {
+		l.fails = 0
 	}
 	sum.Trim(protocol.MaxUsageDirs)
 	if sum.Dirs == nil {
@@ -296,10 +323,12 @@ type bucketView struct {
 	bucketEntry
 	Address string `json:"address"`
 	// Files and Bytes are what it held at Counted; More says that there is
-	// more than was counted. Problem is why the last count failed.
+	// more than was counted, and By whose own count it is, when the files
+	// were not listed. Problem is why the last count failed.
 	Files    *int64     `json:"files,omitempty"`
 	Bytes    *int64     `json:"bytes,omitempty"`
 	More     bool       `json:"more,omitempty"`
+	By       string     `json:"by,omitempty"`
 	Counted  *time.Time `json:"counted,omitempty"`
 	Counting bool       `json:"counting,omitempty"`
 	Problem  string     `json:"problem,omitempty"`
@@ -315,7 +344,7 @@ func (s *Server) bucketView(b bucketEntry, whole bool) bucketView {
 	v.Counting, v.Problem = l.running, l.err
 	if u := l.usage; u != nil {
 		at := l.at
-		v.Files, v.Bytes, v.More, v.Counted = &u.Files, &u.Bytes, u.Next != "", &at
+		v.Files, v.Bytes, v.More, v.By, v.Counted = &u.Files, &u.Bytes, u.Next != "", u.By, &at
 		if whole {
 			c := *u
 			c.Next = ""
@@ -467,7 +496,11 @@ func (s *Server) removeBucket(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) askBucket(ctx context.Context, b settings.Bucket, req protocol.BucketRequest) (protocol.Result, error) {
 	req.BucketTarget = buckets.Target(b)
-	return s.askWithin(ctx, b.Cluster, protocol.Command{Type: protocol.CommandBucket, Bucket: &req}, bucketWithin)
+	within := bucketWithin
+	if req.Op == protocol.BucketMeasure {
+		within = measureWithin
+	}
+	return s.askWithin(ctx, b.Cluster, protocol.Command{Type: protocol.CommandBucket, Bucket: &req}, within)
 }
 
 func (s *Server) bucketFiles(w http.ResponseWriter, r *http.Request) {

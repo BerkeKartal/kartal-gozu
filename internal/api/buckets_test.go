@@ -4,6 +4,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -268,6 +269,131 @@ func TestBucketCounting(t *testing.T) {
 	time.Sleep(20 * time.Millisecond)
 	if n := rounds(); n != 0 {
 		t.Errorf("counted with the module off, in %d rounds", n)
+	}
+}
+
+// A count that could not be finished says what it came to, or what the
+// service counted itself.
+func TestBucketCountingSlow(t *testing.T) {
+	e := newBucketServer(t, true)
+	var mu sync.Mutex
+	var answers []any
+	give := func(a ...any) {
+		mu.Lock()
+		defer mu.Unlock()
+		answers = a
+	}
+	left := func() int {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(answers)
+	}
+	give(errors.New("too slow"))
+	e.answer(func(cmd protocol.Command) (any, error) {
+		if cmd.Bucket == nil || cmd.Bucket.Op != protocol.BucketMeasure {
+			return bucketAnswers(cmd)
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		a := answers[0]
+		if len(answers) > 1 {
+			answers = answers[1:]
+		}
+		if err, ok := a.(error); ok {
+			return nil, err
+		}
+		return a, nil
+	})
+	e.call("POST", bucketsPath, adminTok, filesBucket, 201, nil)
+	see := func() (v bucketView) {
+		e.call("GET", bucketsPath+"/files", adminTok, "", 200, &v)
+		return v
+	}
+	settled := func() bucketView {
+		t.Helper()
+		for range 400 {
+			if v := see(); !v.Counting && (v.Counted != nil || v.Problem != "") {
+				return v
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		t.Fatal("it was not counted")
+		return bucketView{}
+	}
+	count := func(a ...any) bucketView {
+		t.Helper()
+		settled()
+		give(a...)
+		e.call("POST", bucketsPath+"/files/measure", adminTok, "", 202, nil)
+		return settled()
+	}
+	some := func(n int64, next string, own *protocol.BucketUsage) protocol.BucketUsage {
+		return protocol.BucketUsage{Files: n, Bytes: 10 * n, Next: next, Own: own}
+	}
+	own := func(n int64) *protocol.BucketUsage {
+		return &protocol.BucketUsage{Files: n, Bytes: 10 * n, By: "MinIO", Dirs: []protocol.BucketDir{{Name: "a/", Bytes: n}}}
+	}
+	if v := settled(); v.Problem != "too slow" || v.Files != nil {
+		t.Fatalf("%+v", v)
+	}
+	failed := func(want int) {
+		t.Helper()
+		e.s.bucketLooks.mu.Lock()
+		defer e.s.bucketLooks.mu.Unlock()
+		for _, l := range e.s.bucketLooks.of {
+			if l.fails != want {
+				t.Errorf("%d counts in a row are said to have failed, not %d", l.fails, want)
+			}
+		}
+	}
+	failed(1)
+	if v := count(some(5, "n1", nil), some(4, "n2", nil), errors.New("too slow")); v.Problem != "too slow" || v.Files == nil || *v.Files != 9 || *v.Bytes != 90 || !v.More || v.By != "" {
+		t.Errorf("part of it: %+v", v)
+	}
+	// Less than is known already is not shown in its place.
+	if v := count(some(3, "n1", nil), errors.New("slower")); v.Problem != "slower" || *v.Files != 9 {
+		t.Errorf("less of it: %+v", v)
+	}
+	failed(3)
+	if v := count(some(100, "n1", own(600)), some(500, "", nil)); v.Problem != "" || *v.Files != 600 || v.More || v.By != "" {
+		t.Errorf("a listing that was quick enough: %+v", v)
+	}
+	failed(0)
+	if v := count(some(3, "n1", nil), errors.New("slow")); v.Problem != "slow" || *v.Files != 600 || v.More {
+		t.Errorf("part of it, when all of it is known: %+v", v)
+	}
+	if v := count(some(700, "n1", nil), errors.New("slow")); *v.Files != 700 || !v.More {
+		t.Errorf("part of it, more than all there was: %+v", v)
+	}
+	// 100 files a round would be 7 of them.
+	if v := count(some(100, "n1", own(601)), some(1, "n2", nil), errors.New("asked on")); v.Problem != "" || *v.Files != 601 || v.More || v.By != "MinIO" || v.Usage.Own != nil || len(v.Usage.Dirs) != 1 {
+		t.Errorf("a listing that would take long: %+v", v)
+	} else if left() != 2 {
+		t.Error("the listing went on")
+	}
+	if v := count(some(300, "n1", own(700)), some(10, "n2", nil), some(10, "n3", nil), some(10, "n4", nil), errors.New("asked on")); v.Problem != "" || *v.Files != 700 || v.By != "MinIO" || left() != 2 {
+		t.Errorf("a listing that became slow: %+v, %d answers left", v, left())
+	}
+	if v := count(some(300, "n1", own(800)), errors.New("too slow")); v.Problem != "" || *v.Files != 800 || v.By != "MinIO" {
+		t.Errorf("a listing that failed: %+v", v)
+	}
+	if v := count(*own(900)); v.Problem != "" || *v.Files != 900 || v.By != "MinIO" || v.More {
+		t.Errorf("its own count at once: %+v", v)
+	}
+}
+
+// Counting that fails is tried again less and less often.
+func TestBucketCountingAgain(t *testing.T) {
+	at := time.Now()
+	l := &bucketLook{asked: at, err: "too slow"}
+	for fails, wait := range map[int]time.Duration{1: 20 * time.Minute, 2: 40 * time.Minute, 4: 160 * time.Minute, 5: 320 * time.Minute, 6: 6 * time.Hour, 500: 6 * time.Hour} {
+		if l.fails = fails; l.due(at.Add(wait-time.Second)) || !l.due(at.Add(wait)) {
+			t.Errorf("after %d failures it is not tried again after %s", fails, wait)
+		}
+	}
+	l.err, l.fails = "", 0
+	if l.due(at.Add(6*time.Hour-time.Second)) || !l.due(at.Add(6*time.Hour)) {
+		t.Error("counted, it is not counted again after 6 hours")
 	}
 }
 

@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -395,5 +396,94 @@ func TestBucketFileOfUnknownSize(t *testing.T) {
 	}
 	if f, err := b.Stat(context.Background(), "f"); err == nil || !strings.Contains(err.Error(), "how large") {
 		t.Errorf("%+v %v", f, err)
+	}
+}
+
+// A MinIO says itself what a bucket holds, and its word for what is at the
+// top of one is not taken for directories.
+func TestBucketOwnCount(t *testing.T) {
+	f := newFakeS3(t)
+	f.Do(func(f *s3test.Fake) {
+		for i := range 5 {
+			f.Objects[fmt.Sprintf("docs/%d", i)] = s3test.Object{Size: 100}
+			f.Objects[fmt.Sprintf("img/a/%d", i)] = s3test.Object{Size: 1000}
+		}
+		f.Objects["top.pdf"] = s3test.Object{Size: 7}
+	})
+	ctx := context.Background()
+	b := testBucket(t, f, "")
+	if u := b.OwnCount(ctx); u != nil {
+		t.Errorf("another service's own count: %+v", u)
+	}
+	for _, r := range f.Requests() {
+		if strings.Contains(r, "/admin/") {
+			t.Errorf("one that is no MinIO was asked %s", r)
+		}
+	}
+	f.Do(func(f *s3test.Fake) { f.MinIO = true })
+	u := b.OwnCount(ctx)
+	if u == nil || u.Files != 11 || u.Bytes != 5507 || u.By != "MinIO" || u.Next != "" || u.Largest == nil ||
+		fmt.Sprint(u.Dirs) != "[{img/ 0 5000} {docs/ 0 500} { 0 7}]" {
+		t.Fatalf("%+v", u)
+	}
+	if u := testBucket(t, f, "docs").OwnCount(ctx); u != nil {
+		t.Errorf("of a directory: %+v", u)
+	}
+	// Where not all that is at the top fits a page, nothing is said of what
+	// is in no directory.
+	f.Do(func(f *s3test.Fake) { f.Page, f.Objects["a.pdf"] = 2, s3test.Object{Size: 1} })
+	if u := b.OwnCount(ctx); u == nil || u.Files != 12 || fmt.Sprint(u.Dirs) != "[{docs/ 0 500}]" {
+		t.Errorf("%+v", u)
+	}
+	// One that has not counted yet says 0.
+	f.Do(func(f *s3test.Fake) { f.Objects = map[string]s3test.Object{} })
+	if u := b.OwnCount(ctx); u != nil {
+		t.Errorf("before it has counted: %+v", u)
+	}
+}
+
+// What was counted before the service became too slow is not lost, and a
+// directory that takes it too long comes in smaller pages.
+func TestBucketSlowStore(t *testing.T) {
+	f := newFakeS3(t)
+	f.Page = 100
+	f.Do(func(f *s3test.Fake) {
+		for i := range 250 {
+			f.Objects[fmt.Sprintf("a/%03d", i)] = s3test.Object{Size: 1}
+		}
+	})
+	var slow atomic.Bool
+	f.Slow = func(q url.Values) time.Duration {
+		if n, _ := strconv.Atoi(q.Get("max-keys")); slow.Load() && n > smallPage || q.Get("continuation-token") != "" && q.Get("delimiter") == "" && slow.Load() {
+			return time.Minute
+		}
+		if q.Get("continuation-token") == "" && q.Get("delimiter") == "" {
+			// The pages after the first one are.
+			slow.Store(true)
+		}
+		return 0
+	}
+	b := testBucket(t, f, "")
+	short := func() context.Context {
+		ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+		t.Cleanup(cancel)
+		return ctx
+	}
+	u, err := b.Measure(short(), "", time.Now().Add(time.Minute))
+	if err != nil || u.Files != 100 || u.Next == "" || len(u.Dirs) != 1 {
+		t.Fatalf("%+v %v", u, err)
+	}
+	if u, err := b.Measure(short(), u.Next, time.Now().Add(time.Minute)); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("nothing was counted: %+v %v", u, err)
+	}
+	slow.Store(false)
+	rest, err := b.Measure(context.Background(), u.Next, time.Now().Add(time.Minute))
+	if err != nil || rest.Files != 150 || rest.Next != "" {
+		t.Errorf("the rest: %+v %v", rest, err)
+	}
+	slow.Store(true)
+	l, err := b.List(short(), "a/", "")
+	if err != nil || len(l.Files) != smallPage || l.Next == "" {
+		t.Errorf("%+v %v", l, err)
 	}
 }

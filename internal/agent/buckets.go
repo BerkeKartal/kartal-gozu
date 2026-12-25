@@ -23,11 +23,17 @@ import (
 
 const (
 	bucketTimeout = 25 * time.Second
-	// measureFor is how long one look at a whole bucket counts files.
-	measureFor = 10 * time.Second
 	// maxBucketClients bounds the clients kept for the CAs of the Secrets.
 	maxBucketClients = 32
 )
+
+// measureTimes are how long one look at a whole bucket takes: the service
+// is asked for its own count for so long, files are counted until enough,
+// and a page of them is waited for until known at most when the service
+// has a count, and until unknown when only the listing tells.
+type measureTimes struct{ own, enough, known, unknown time.Duration }
+
+var usualTimes = measureTimes{own: 10 * time.Second, enough: 10 * time.Second, known: 15 * time.Second, unknown: time.Minute}
 
 var (
 	errBucketsDisabled     = errors.New("looking at buckets is disabled on this agent (KARTAL_BUCKETS=false)")
@@ -145,7 +151,11 @@ func (e *Executor) bucket(ctx context.Context, cmd protocol.Command) (string, er
 			return "", errBucketRulesDisabled
 		}
 	}
-	ctx, cancel := context.WithTimeout(ctx, bucketTimeout)
+	within := bucketTimeout
+	if req.Op == protocol.BucketMeasure {
+		within += usualTimes.unknown
+	}
+	ctx, cancel := context.WithTimeout(ctx, within)
 	defer cancel()
 	if req.Op == protocol.BucketNamesOp {
 		cfg, err := e.bucketConfig(ctx, req.BucketTarget)
@@ -170,12 +180,43 @@ func (e *Executor) bucket(ctx context.Context, cmd protocol.Command) (string, er
 }
 
 // bucketTrouble adds what to do about an error that only the Secret can
-// mend.
+// mend, and says in words that the service was too slow.
 func bucketTrouble(req protocol.BucketRequest, err error) error {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return fmt.Errorf("the S3 service at %s did not answer in time: its disk, or the network to it, may be slow", req.Endpoint)
+	}
 	if unknown := (x509.UnknownAuthorityError{}); errors.As(err, &unknown) {
 		return fmt.Errorf("%w: put the CA that signed it into the key ca.crt of Secret %s/%s", err, req.Namespace, req.Secret)
 	}
 	return err
+}
+
+// measure counts what a bucket holds, from where next says. A service that
+// keeps count itself is asked for that first: what a listing would take too
+// long for is known all the same.
+func measure(ctx context.Context, b *blobstore.Bucket, next string, t measureTimes) (*protocol.BucketUsage, error) {
+	var own *protocol.BucketUsage
+	if next == "" {
+		asking, cancel := context.WithTimeout(ctx, t.own)
+		own = b.OwnCount(asking)
+		cancel()
+	}
+	within := t.unknown
+	if own != nil {
+		within = t.known
+	}
+	ctx, cancel := context.WithTimeout(ctx, within)
+	defer cancel()
+	u, err := b.Measure(ctx, next, time.Now().Add(t.enough))
+	switch {
+	case own != nil && errors.Is(err, context.DeadlineExceeded):
+		return own, nil
+	case err != nil:
+		return nil, err
+	case u.Next != "":
+		u.Own = own
+	}
+	return u, nil
 }
 
 func bucketDo(ctx context.Context, b *blobstore.Bucket, req protocol.BucketRequest) (any, error) {
@@ -183,7 +224,7 @@ func bucketDo(ctx context.Context, b *blobstore.Bucket, req protocol.BucketReque
 	case protocol.BucketList:
 		return b.List(ctx, req.Dir, req.Next)
 	case protocol.BucketMeasure:
-		return b.Measure(ctx, req.Next, time.Now().Add(measureFor))
+		return measure(ctx, b, req.Next, usualTimes)
 	case protocol.BucketStat:
 		return b.Stat(ctx, req.Name)
 	case protocol.BucketRead:

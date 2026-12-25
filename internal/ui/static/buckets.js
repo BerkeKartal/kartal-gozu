@@ -75,6 +75,7 @@ function counted(b, ui) {
   const { h, t, ago } = ui;
   return [
     b.counting ? h('div', { class: 'muted small-text' }, '⏳ ' + t('bkt.counting')) : b.counted ? h('div', { class: 'muted small-text' }, t('dbx.agoSpan', ago(b.counted))) : null,
+    b.by ? h('div', { class: 'muted small-text', title: t('bkt.byHint', b.by) }, t('bkt.by', b.by)) : null,
     b.problem ? h('div', { class: 'status-bad small-text dbx-why' }, '⚠ ' + b.problem) : null,
     !b.counted && !b.counting && !b.problem ? h('div', { class: 'muted small-text' }, t('bkt.notCounted')) : null,
   ];
@@ -429,7 +430,7 @@ function usageTab({ b, c, base: at }, ui) {
   const again = h('button', {
     type: 'button', class: 'btn', disabled: b.counting || !c.capable || !c.online, onclick: () => act(ui, () => ui.api(at + '/measure', { method: 'POST' })),
   }, b.counting ? '⏳ ' + t('bkt.counting') : t('bkt.countNow'));
-  const head = h('section', { class: 'panel' }, h('div', { class: 'issue' }, h('div', { class: 'what' }, h('div', { class: 'detail' }, t('bkt.usageHint')),
+  const head = h('section', { class: 'panel' }, h('div', { class: 'issue' }, h('div', { class: 'what' }, h('div', { class: 'detail' }, b.by ? t('bkt.byHint', b.by) : t('bkt.usageHint')),
     b.problem ? h('div', { class: 'status-bad' }, '⚠ ' + b.problem) : null), h('div', { class: 'actions' }, again)));
   if (!u) return [head, b.problem ? null : ui.emptyState(t(b.counting ? 'bkt.counting' : 'bkt.notCounted'))];
   const card = (label, value, small) => h('div', { class: 'card' }, h('div', { class: 'label' }, label), h('div', { class: 'value' }, value, small ? h('small', null, ' ' + small) : null));
@@ -440,14 +441,14 @@ function usageTab({ b, c, base: at }, ui) {
     h('div', { class: 'cards' },
       card(t('bkt.col.size'), atLeast(b, bytes(u.bytes))),
       card(t('bkt.col.files'), atLeast(b, count(u.files))),
-      card(t('bkt.newest'), u.newest ? t('dbx.agoSpan', ago(u.newest.modified)) : '—'),
+      b.by ? null : card(t('bkt.newest'), u.newest ? t('dbx.agoSpan', ago(u.newest.modified)) : '—'),
       card(t('bkt.col.counted'), t('dbx.agoSpan', ago(b.counted)))),
     u.dirs.length ? panel(t('bkt.byDir'), [h('div', { class: 'table-wrap' }, h('table', { class: 'flat' },
       h('thead', null, h('tr', null, h('th', null, t('bkt.col.dir')), h('th', { class: 'num' }, t('bkt.col.size')), h('th', { class: 'num' }, t('bkt.col.files')))),
       h('tbody', null, u.dirs.map(d => h('tr', null,
         h('td', null, d.name ? h('a', { class: 'ns-link', href: pageOf(ui, b, 'files', d.name) }, d.name) : h('span', { class: 'muted' }, t('bkt.noDir')),
           h('div', { class: 'bar' }, h('span', { style: { width: Math.round(100 * d.bytes / (u.bytes || 1)) + '%' } }))),
-        h('td', { class: 'num' }, bytes(d.bytes)), h('td', { class: 'num' }, count(d.files))))))),
+        h('td', { class: 'num' }, bytes(d.bytes)), h('td', { class: 'num' }, b.by ? '—' : count(d.files))))))),
     u.moreDirs ? h('div', { class: 'more-note' }, t('bkt.moreDirs', count(u.moreDirs))) : null]) : null,
     u.largest.length ? panel(t('bkt.largest'), h('div', { class: 'table-wrap' }, h('table', { class: 'flat' },
       h('thead', null, h('tr', null, h('th', null, t('bkt.col.name')), h('th', { class: 'num' }, t('bkt.col.size')), h('th', { class: 'num' }, t('bkt.col.modified')))),

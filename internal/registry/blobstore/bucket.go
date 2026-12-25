@@ -136,9 +136,22 @@ func class(s string) string {
 	return s
 }
 
+// smallPage is how much of a directory is asked for when a whole page takes
+// the service too long.
+const smallPage = 50
+
 // List is a page of a directory: empty, or ending in "/".
 func (b *Bucket) List(ctx context.Context, dir, next string) (*protocol.BucketListing, error) {
-	p, err := b.page(ctx, dir, next, false, protocol.MaxBucketPage)
+	first, cancel := ctx, func() {}
+	if end, ok := ctx.Deadline(); ok {
+		first, cancel = context.WithDeadline(ctx, time.Now().Add(time.Until(end)/2))
+	}
+	p, err := b.page(first, dir, next, false, protocol.MaxBucketPage)
+	cancel()
+	if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+		// Some read every file's record from a slow disk for it.
+		p, err = b.page(ctx, dir, next, false, smallPage)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -149,14 +162,20 @@ func (b *Bucket) List(ctx context.Context, dir, next string) (*protocol.BucketLi
 const maxMeasuredDirs = 50_000
 
 // Measure counts what the bucket holds, from where next says until enough,
-// when it says where to go on.
+// when it says where to go on. What it counted before a page that could not
+// be had is worth as much: that page is where to go on then.
 func (b *Bucket) Measure(ctx context.Context, next string, enough time.Time) (*protocol.BucketUsage, error) {
 	u := &protocol.BucketUsage{Dirs: []protocol.BucketDir{}, Largest: []protocol.BucketFile{}}
 	at := map[string]int{}
 	for {
 		p, err := b.page(ctx, "", next, true, 1000)
-		if err != nil {
+		if err != nil && u.Files == 0 {
 			return nil, err
+		}
+		if err != nil {
+			u.Next = next
+			u.Trim(protocol.MaxCountedDirs)
+			return u, nil
 		}
 		for _, f := range p.files {
 			u.Files++

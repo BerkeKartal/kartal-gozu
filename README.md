@@ -1547,7 +1547,9 @@ asks the bucket, with keys that stay in the cluster.
 **Its size** is counted by listing it, every six hours or on request: S3 has
 no other way to ask. A count that takes too long goes on where it ended, and
 the page says when it is not of every file. The directories and the files
-that take the most room are listed.
+that take the most room are listed. A MinIO keeps count itself: when listing
+a bucket of one would take minutes, or its disk is too slow for it, what it
+says is shown, which may be hours old and names no files.
 
 **Downloads** go from the bucket through the agent and the server to the
 browser, up to 2 GiB a file and two at a time for each cluster. **A link**
