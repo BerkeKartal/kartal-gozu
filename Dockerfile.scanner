@@ -20,6 +20,8 @@ RUN go build -trimpath -ldflags "-s -w -X main.version=${VERSION}" -o /out/karta
 
 FROM ${TRIVY_IMAGE}
 COPY --from=build /out/kartal-scanner /usr/local/bin/kartal-scanner
+# Kartal Gözü's license (Trivy's is the same), and the notices of others.
+COPY LICENSE internal/ui/static/licenses.txt /licenses/
 # Trivy keeps its databases and what it learned of layers here (a volume),
 # and works in /tmp.
 ENV KARTAL_SCANNER_CACHE_DIR=/var/cache/trivy HOME=/tmp

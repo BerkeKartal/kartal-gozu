@@ -300,7 +300,9 @@ var rules = []rule{
 	{id: "azure-sas-token", title: "Azure shared access signature", severity: High, value: 1,
 		pattern: hinted(`[?&=]sv=\d{4}-\d{2}-\d{2}[^\s"'<>#;]{0,1000}?[?&]sig=([A-Za-z0-9%+/=]{16,300})`, 1, 3+10+4*1000+5+300, "sv=")},
 	{id: "azure-client-secret", title: "Microsoft Entra ID client secret", severity: High, value: 1,
-		pattern: hinted("(?:^|[\\\\'\"`\\s>=:(,)])([a-zA-Z0-9_~.]{3}\\dQ~[a-zA-Z0-9_~.-]{31,34})(?:$|[\\\\'\"`\\s<),])", 5, 2+34+1, "Q~")},
+		// Three characters, the version of the format (a digit), Q~, and the
+		// rest: 40 in all today, 37 in the ones made first.
+		pattern: hinted(`(?:^|[^A-Za-z0-9_~.\-])([A-Za-z0-9_~.\-]{3}[0-9]Q~[A-Za-z0-9_~.\-]{31,34})(?:$|[^A-Za-z0-9_~.\-])`, 4+4, 2+34+4, "Q~")},
 	{id: "nuget-api-key", title: "NuGet API key", severity: High, value: 1,
 		pattern: hinted(`\b(oy2[a-z0-9]{43})\b`, 0, 3+43, "oy2")},
 	{id: "aspnet-machine-key", title: "ASP.NET machine key", severity: Critical, value: 2, key: 1,

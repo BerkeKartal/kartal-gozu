@@ -18,6 +18,9 @@ RUN go build -trimpath -ldflags "-s -w -X main.version=${VERSION}" -o /out/karta
 
 FROM ${RUNTIME_IMAGE}
 COPY --from=build /out/ /usr/local/bin/
+# Kartal Gözü's license, and those of what the programs hold: Go's standard
+# library asks that every copy of a program comes with its own.
+COPY LICENSE internal/ui/static/licenses.txt /licenses/
 USER 65532:65532
 EXPOSE 8080 8081 5000 5001 8088 8089
 ENTRYPOINT ["/usr/local/bin/kartal-server"]

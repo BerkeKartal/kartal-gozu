@@ -2351,5 +2351,17 @@ Copyright 2026 Ozan Berke Kartal
 
 Licensed under the [Apache License 2.0](LICENSE).
 
-The web UI comes with its typefaces, Mona Sans and JetBrains Mono, which are
-under the SIL Open Font License 1.1: see [internal/ui/fonts](internal/ui/fonts).
+Kartal Gözü has no dependencies but Go's standard library. The licenses of
+what it comes with (that library, the web UI's typefaces, some of its icons
+and colors) are in [licenses.txt](internal/ui/static/licenses.txt), which
+every image holds in `/licenses` and the server shows at `_ui/licenses.txt`,
+linked from the Updates page.
+
+The typefaces, Kartal Gozu Sans and Kartal Gozu Mono, are made from GitLab
+Sans (made from Inter) and GitLab Mono (made from JetBrains Mono) by
+[build.py](internal/ui/fonts/build.py), and are under the SIL Open Font
+License 1.1: see [internal/ui/fonts](internal/ui/fonts).
+
+The names of other products and services in this document and in the UI
+belong to their owners, and only say what Kartal Gözü works with or is
+compared to; none of their owners is affiliated with it or endorses it.

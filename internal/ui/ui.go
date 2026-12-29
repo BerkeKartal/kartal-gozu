@@ -37,6 +37,7 @@ var contentTypes = map[string]string{
 	".css":  "text/css; charset=utf-8",
 	".js":   "text/javascript; charset=utf-8",
 	".svg":  "image/svg+xml",
+	".txt":  "text/plain; charset=utf-8",
 	// The page's own typefaces, so text looks the same on every machine.
 	".woff2": "font/woff2",
 }

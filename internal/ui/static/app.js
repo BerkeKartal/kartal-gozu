@@ -652,7 +652,7 @@ const STRINGS = {
     updHint: 'What runs, and what is newer. Your browser asks GitHub and OSV.dev, the open source vulnerability database, itself: the server may have no way out to the internet. Only the repositories’ names (Kartal Gözü’s and Kubernetes’) and the version numbers are sent.',
     updOff: 'Looking up what is newer is turned off on this server (KARTAL_VERSION_LOOKUPS=false): the versions are only compared with each other.',
     updAgain: 'Look again', updLooking: 'Looking up…', updChecked: 'checked {0} ago', updFailed: 'Could not look it up: {0}',
-    updServer: 'This server', updFrom: 'built from {0}', updCurrent: 'up to date', updBehind: '{0} newer changes', updOneBehind: '1 newer change',
+    updServer: 'This server', updFrom: 'built from {0}', updLicenses: 'Licenses', updCurrent: 'up to date', updBehind: '{0} newer changes', updOneBehind: '1 newer change',
     updMore: 'and {0} more', updAll: 'All changes on GitHub', updDirty: 'built with changes that were not committed',
     'upd.noVersion': 'This server was built without a version, so it cannot be compared: build it with VERSION set, as make image does.',
     'upd.notRecent': '{0} is not one of the newest {1} commits of the repository: an older build, or one of changes that are not there.',
@@ -1885,7 +1885,7 @@ const STRINGS = {
     updHint: 'Çalışan sürümler ve daha yenileri. GitHub’a ve açık kaynak zafiyet veritabanı OSV.dev’e tarayıcınız kendisi sorar, çünkü sunucunun internete çıkışı olmayabilir. Yalnızca depoların adları (Kartal Gözü’nün ve Kubernetes’in) ve sürüm numaraları gönderilir.',
     updOff: 'Bu sunucuda yeni sürüm sorgusu kapalı (KARTAL_VERSION_LOOKUPS=false): sürümler yalnızca birbiriyle karşılaştırılıyor.',
     updAgain: 'Tekrar bak', updLooking: 'Sorgulanıyor…', updChecked: '{0} önce bakıldı', updFailed: 'Sorgulanamadı: {0}',
-    updServer: 'Bu sunucu', updFrom: '{0} deposundan derlenmiş', updCurrent: 'güncel', updBehind: '{0} yeni değişiklik var', updOneBehind: '1 yeni değişiklik var',
+    updServer: 'Bu sunucu', updFrom: '{0} deposundan derlenmiş', updLicenses: 'Lisanslar', updCurrent: 'güncel', updBehind: '{0} yeni değişiklik var', updOneBehind: '1 yeni değişiklik var',
     updMore: 've {0} tane daha', updAll: 'Tüm değişiklikler GitHub’da', updDirty: 'commit edilmemiş değişikliklerle derlenmiş',
     'upd.noVersion': 'Bu sunucu sürüm bilgisi olmadan derlenmiş, karşılaştırılamıyor: VERSION vererek derleyin (make image bunu yapar).',
     'upd.notRecent': '{0}, deponun en yeni {1} commit’i arasında yok: ya daha eski bir derleme ya da depoda olmayan değişikliklerden derlenmiş.',
@@ -4240,7 +4240,8 @@ function navItem(id, counts, other) {
 // ---------------------------------------------------------------- menu icons
 
 // NAV_ICONS draws each view's icon on a 24-unit grid, in lines: paths (a
-// string) and circles ([x, y, r]) and rectangles ([x, y, w, h, r]).
+// string) and circles ([x, y, r]) and rectangles ([x, y, w, h, r]). Some have
+// the outlines of icons of Tabler Icons and Iconoir: licenses.txt says which.
 const NAV_ICONS = {
   overview: [[3.5, 3.5, 7, 7, 1.5], [13.5, 3.5, 7, 7, 1.5], [3.5, 13.5, 7, 7, 1.5], [13.5, 13.5, 7, 7, 1.5]],
   pods: ['M12 3l8 4.5v9L12 21l-8-4.5v-9z', 'M4 7.5l8 4.5 8-4.5', 'M12 12v9'],
@@ -8061,7 +8062,8 @@ function updSelf(page) {
   const rows = [h('div', { class: 'issue' },
     h('div', { class: 'what' },
       h('div', { class: 'title' }, t('updServer'), ' ', mono(s.version || 'dev')),
-      h('div', { class: 'detail' }, t('updFrom', s.repo), ' · ', outLink('https://github.com/' + s.repo, 'GitHub'),
+      h('div', { class: 'detail' }, t('updFrom', s.repo), ' · ', outLink('https://github.com/' + s.repo, 'GitHub'), ' · ',
+        h('a', { href: '_ui/licenses.txt', target: '_blank' }, t('updLicenses')),
         v && v.dirty ? ' · ' + t('updDirty') : null,
         got && !got.error ? ' · ' + t('updChecked', ago(got.at)) : null),
       v && v.state === 'unknown' ? h('div', { class: 'detail status-warn' }, t('upd.' + v.reason, v.sha || v.ref || '', v.count || 0)) : null),

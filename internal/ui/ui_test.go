@@ -7,6 +7,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -181,6 +183,84 @@ func TestScriptsDeclareEachNameOnce(t *testing.T) {
 				t.Errorf("%s declares %s twice at its top level", name, m[1])
 			}
 			seen[m[1]] = true
+		}
+	}
+}
+
+// What others made comes with their notices: every copy of the program holds
+// them, as it holds their work.
+func TestLicenses(t *testing.T) {
+	rec := get(Assets(), "/_ui/licenses.txt")
+	if rec.Code != http.StatusOK || !strings.HasPrefix(rec.Header().Get("Content-Type"), "text/plain") {
+		t.Fatalf("%d %q", rec.Code, rec.Header().Get("Content-Type"))
+	}
+	text := rec.Body.String()
+	for _, want := range []string{
+		"SIL OPEN FONT LICENSE Version 1.1", "Copyright 2009 The Go Authors.", "Redistributions in binary form must reproduce",
+		"Tabler Icons: Copyright", "Iconoir: Copyright", "Permission is hereby granted, free of charge, to any person obtaining a copy\nof this software",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("licenses.txt lacks %q", want)
+		}
+	}
+	for _, m := range regexp.MustCompile(`@font-face \{ font-family: "([^"]+)"`).FindAllStringSubmatch(string(assets["app.css"].body), -1) {
+		if !strings.Contains(text, m[1]) {
+			t.Errorf("licenses.txt does not name the typeface %s", m[1])
+		}
+	}
+	// The notices of the typefaces' authors, as their own files have them.
+	files, _ := filepath.Glob("fonts/OFL-*.txt")
+	if len(files) == 0 {
+		t.Error("no licenses in fonts")
+	}
+	for _, f := range files {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, line := range strings.Split(strings.ReplaceAll(string(b), "\r", ""), "\n") {
+			if (strings.HasPrefix(line, "Copyright ") || strings.HasPrefix(line, "Portions Copyright ")) && !strings.Contains(text, line) {
+				t.Errorf("licenses.txt lacks %q of %s", line, f)
+			}
+		}
+	}
+	if app := string(assets["app.js"].body); !strings.Contains(app, "'_ui/licenses.txt'") {
+		t.Error("no page links to licenses.txt")
+	}
+}
+
+// Chrome draws the text of what scrolls without subpixel smoothing unless it
+// has a solid background of its own: then all of it looks soft on a plain
+// screen.
+func TestWhatScrollsHasABackground(t *testing.T) {
+	css := regexp.MustCompile(`(?s)/\*.*?\*/`).ReplaceAllString(string(assets["app.css"].body), "")
+	scrolls, solid := map[string]bool{}, map[string]bool{}
+	scroll := regexp.MustCompile(`overflow(?:-[xy])?:\s*(?:auto|scroll)`)
+	background := regexp.MustCompile(`background(?:-color)?:\s*var\(--(?:bg|side|panel|panel-2|term-bg)\)`)
+	for _, m := range regexp.MustCompile(`([^{}]+)\{([^{}]*)\}`).FindAllStringSubmatch(css, -1) {
+		for _, sel := range strings.Split(m[1], ",") {
+			sel = strings.TrimSpace(sel)
+			if scroll.MatchString(m[2]) {
+				scrolls[sel] = true
+			}
+			if background.MatchString(m[2]) {
+				solid[sel] = true
+			}
+		}
+	}
+	if !scrolls[".main"] || !scrolls[".side"] {
+		t.Fatalf("the page's own scrollers were not found: %v", scrolls)
+	}
+	// The see-through layer dialogs lie on; their text has their background.
+	delete(scrolls, ".overlay")
+	for sel := range scrolls {
+		// .dialog.wide is a .dialog.
+		base := sel
+		if i := strings.LastIndex(sel, "."); i > 0 && sel[i-1] != ' ' {
+			base = sel[:i]
+		}
+		if !solid[sel] && !solid[base] {
+			t.Errorf("%s scrolls without a background of its own", sel)
 		}
 	}
 }
