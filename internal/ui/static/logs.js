@@ -644,7 +644,7 @@ function renderPatterns(data, ui) {
         open ? h('tr', null, h('td', { colspan: '5' },
           h('pre', { class: 'mono lg-full' }, p.sample.m),
           h('div', { class: 'muted small-text' }, where(streams[p.sample.s]) + ' · ' + new Date(msOf(p.sample.t)).toLocaleString()),
-          h('div', { class: 'dialog-actions' }, h('button', { type: 'button', class: 'btn small', onclick: () => go(ui, 'logsearch', { ...data.s, text: phrase(p.template) }) }, t('lg.showLines'))))) : null];
+          h('div', { class: 'dialog-actions' }, h('button', { type: 'button', class: 'btn small', onclick: () => go(ui, 'logsearch', { ...data.s, text: [data.s.text, phrase(p.template, p.sample.m)].filter(Boolean).join(' ') }) }, t('lg.showLines'))))) : null];
       })))) : h('div', { class: 'empty-note' }, t('lg.none')));
 }
 
@@ -656,12 +656,15 @@ function levelBar(h, levels, total) {
   })));
 }
 
-// phrase is the longest steady part of a pattern, to search its lines by.
-function phrase(template) {
-  const parts = template.split(/#|"…"/).map(p => p.trim()).filter(p => p.length > 2);
+// phrase is the longest steady part of a pattern, to search its lines by. It
+// is quoted, so that nothing in it means something to the search: a - before
+// it, a = in it. What a JSON line may write in another way than its message
+// reads (quotes, a letter as \u0131) is no part of it.
+function phrase(template, sample) {
+  const split = String(sample || '').trim().startsWith('{') ? /#|"…"|[^ -~]|["\\'<>&+`]/ : /#|"…"|["\\]/;
+  const parts = template.split(split).map(p => p.trim()).filter(p => p.length > 2);
   parts.sort((a, b) => b.length - a.length);
-  const p = (parts[0] || template).slice(0, 80).replace(/"/g, '');
-  return /\s/.test(p) ? '"' + p + '"' : p;
+  return parts.length ? '"' + parts[0].slice(0, 80).trim() + '"' : '';
 }
 
 // ---------------------------------------------------------------- by pod

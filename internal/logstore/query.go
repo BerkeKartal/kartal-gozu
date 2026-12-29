@@ -835,14 +835,23 @@ func (s *Store) Patterns(ctx context.Context, q Query) (*PatternResult, error) {
 	return res, nil
 }
 
-// variable finds what changes between lines of the same kind: UUIDs,
-// addresses, hexadecimal IDs, numbers, quoted values.
-var variable = regexp.MustCompile(`[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}` +
+// variable finds what changes between lines of the same kind: dates, UUIDs,
+// addresses, hexadecimal IDs, numbers, quoted values. It finds two things
+// besides that stay as they are, so that nothing else is taken for a part of
+// them: an apostrophe within a word, which opens no quote, and a word that
+// could be an ID but has no digit.
+var variable = regexp.MustCompile(`\b(?:(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun),? +)?(?:\d{1,2}[ /-]` + month + `[ /-]\d{2,4}|` + month + ` +\d{1,2})\b` +
+	`|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}` +
 	`|\b\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?\b` +
 	`|\b0x[0-9a-fA-F]+\b` +
 	`|\b[0-9a-fA-F]*[0-9][0-9a-fA-F]*[a-fA-F][0-9a-fA-F]*\b` +
+	`|\b[a-fA-F][0-9a-fA-F]{7,}\b` +
 	`|\d+(?:[.,]\d+)*` +
-	`|"[^"]{0,200}"|'[^']{0,200}'`)
+	`|(?:\pL\pL|\bI)'\pL` +
+	`|"[^"]*"|'[^']*'`)
+
+// month is a month's name as dates in logs have it.
+const month = `(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)`
 
 // template is a line with what changes between lines like it taken out;
 // of a JSON line, its message.
@@ -862,10 +871,19 @@ func template(text string) string {
 		// The first line of a stack trace says what it is.
 		t = t[:i]
 	}
-	t = start(t, 400)
+	if cut := start(t, 400); cut != t {
+		t = cut
+		// Nor is half a quoted value left at the end.
+		if strings.Count(t, `"`)%2 == 1 {
+			t = t[:strings.LastIndexByte(t, '"')] + `""`
+		}
+	}
 	t = variable.ReplaceAllStringFunc(t, func(m string) string {
-		if m[0] == '"' || m[0] == '\'' {
+		switch {
+		case m[0] == '"' || m[0] == '\'':
 			return `"…"`
+		case !strings.ContainsAny(m, "0123456789"):
+			return m
 		}
 		return "#"
 	})

@@ -277,6 +277,48 @@ func TestTemplateEndsWhole(t *testing.T) {
 	}
 }
 
+// Lines that differ only in what changes have one template: whatever the day
+// and the month, the ID, the length of what is quoted, or an apostrophe
+// before it.
+func TestTemplatesOfLinesAlike(t *testing.T) {
+	long := strings.Repeat("a", 250)
+	for want, lines := range map[string][]string{
+		"# - - [#:#:#:# +#] \"…\" # #": {
+			`10.0.0.1 - - [31/Dec/2026:23:59:59 +0300] "GET /a HTTP/1.1" 200 81`,
+			`10.0.0.2 - - [01/Jan/2027:00:00:01 +0300] "GET /` + long + ` HTTP/1.1" 200 7`,
+		},
+		"# #:#:# node kernel: up":  {"Dec 31 23:59:59 node kernel: up", "Jan  1 00:00:00 node kernel: up"},
+		"# #:#:# # started":        {"Thu Dec 31 23:59:59 2026 started", "Fri Jan  1 00:00:00 2027 started"},
+		"at # #:#:# GMT":           {"at Thu, 31 Dec 2026 23:59:59 GMT", "at Fri, 01 Jan 2027 00:00:00 GMT"},
+		"# #:#:# INFO done":        {"31-Dec-2026 23:59:59.100 INFO done", "01-Jan-2027 00:00:00.001 INFO done"},
+		"commit # built":           {"commit abcd1234 built", "commit 12ab34cd built", "commit deadbee7 built"},
+		"can't open \"…\": gone":   {"can't open 'a.pdf': gone", "can't open 'b.pdf': gone"},
+		"Ayşe'nin kaydı \"…\" yok": {"Ayşe'nin kaydı 'x' yok", "Ayşe'nin kaydı 'y' yok"},
+		"I'm at b\"…\"":            {"I'm at b'one'", "I'm at b'two'"},
+	} {
+		for _, line := range lines {
+			if got := template(line); got != want {
+				t.Errorf("%s\n got %s\nwant %s", line, got, want)
+			}
+		}
+	}
+	if got := template("Marking 5 May Decade 3 feedface"); got != "Marking # May Decade # feedface" {
+		t.Error(got)
+	}
+	// Cut within a quoted value, it still is one.
+	a, b := template(`{"path":"x"} "GET /`+strings.Repeat("a", 500)+`"`), template(`{"path":"x"} "GET /`+strings.Repeat("b", 500)+`"`)
+	if a != b {
+		t.Errorf("%s\n%s", a, b)
+	}
+}
+
+func BenchmarkTemplate(b *testing.B) {
+	for range b.N {
+		template(`10.0.0.1 - - [31/Dec/2026:23:59:59 +0300] "GET /api/orders/4711 HTTP/1.1" 200 81 "-" "Mozilla/5.0" rt=0.063`)
+		template("2026-12-31 23:59:59.100 INFO request 7f3c9a21-1111-4222-8333-444455556666 of user 42 done in 13ms")
+	}
+}
+
 // A search whose time is over ends within a chunk, however many lines the
 // chunk has, with what it found so far.
 func TestSearchEndsWithinAChunk(t *testing.T) {
