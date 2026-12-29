@@ -252,8 +252,8 @@ a.nav-item.active .nav-icon { color: var(--text); }
 .nav-count { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; min-width: 22px; text-align: right; font-weight: 400; }
 /* How many need attention: a soft tint, not a filled badge. */
 .nav-alert { font-size: 12px; font-weight: 600; padding: 0 6px; border-radius: 2px; line-height: 16px; font-variant-numeric: tabular-nums; }
-.nav-alert.bad { color: var(--bad); background: color-mix(in srgb, var(--bad) 15%, transparent); }
-.nav-alert.warn { color: var(--warn); background: color-mix(in srgb, var(--warn) 15%, transparent); }
+.nav-alert.bad { color: var(--bad); background: color-mix(in srgb, var(--bad) 10%, var(--panel)); }
+.nav-alert.warn { color: var(--warn); background: color-mix(in srgb, var(--warn) 10%, var(--panel)); }
 .nav-other { font-size: 12px; color: var(--muted); border: 1px solid var(--line); border-radius: 2px; padding: 0 4px; line-height: 15px; }
 .nav-star {
   position: absolute; right: 4px; top: 50%; transform: translateY(-50%); padding: 2px 4px;
@@ -336,9 +336,12 @@ a.card:hover { z-index: 1; border-color: var(--accent); }
   font-family: var(--font-head); font-size: 15px; font-weight: 600;
   margin: 0; padding: 12px 14px 8px 0; border-bottom: 1px solid var(--line); display: flex; gap: 6px; align-items: center;
 }
-.issue { display: flex; align-items: center; gap: 10px; padding: 9px 14px; border-bottom: 1px solid var(--line); }
+/* What leaves no room for the text beside it goes below it. */
+.issue { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 9px 14px; border-bottom: 1px solid var(--line); }
 .issue:last-child { border-bottom: 0; }
-.issue .what { flex: 1; min-width: 0; }
+.issue .what { flex: 1 1 240px; min-width: 0; }
+.issue > .actions { flex-wrap: wrap; margin-left: auto; }
+.issue > .actions > .btn { white-space: nowrap; }
 .issue .what .title { font-weight: 600; overflow-wrap: anywhere; }
 .issue .what .detail { color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
 .ok-note { padding: 14px; color: var(--ok); }
@@ -573,12 +576,12 @@ pre.yaml div, .diff div { white-space: pre; min-height: 1.5em; }
 
 .check { display: inline-flex; gap: 6px; align-items: center; color: var(--muted); font-size: 14px; }
 
-.dialog { width: min(420px, 92vw); background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 18px; display: grid; gap: 12px; box-shadow: 0 20px 60px rgba(0, 0, 0, .4); }
+.dialog { width: min(420px, 92vw); max-height: 84vh; overflow-y: auto; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 18px; display: grid; gap: 12px; box-shadow: 0 20px 60px rgba(0, 0, 0, .4); }
 .dialog h2 { margin: 0; font-family: var(--font-head); font-size: 18px; font-weight: 600; }
 .dialog p { margin: 0; color: var(--muted); overflow-wrap: anywhere; }
 .dialog-actions { display: flex; justify-content: flex-end; gap: 8px; }
-.btn.primary.danger-primary { background: var(--bad); border-color: var(--bad); color: #fff; }
-.dialog.wide { width: min(560px, 92vw); max-height: 84vh; overflow-y: auto; }
+.btn.primary.danger-primary { background: var(--bad); border-color: var(--bad); color: var(--accent-ink); }
+.dialog.wide { width: min(560px, 92vw); }
 .dialog .field { display: grid; gap: 4px; align-content: start; }
 .dialog .field > span:first-child { font-size: 14px; color: var(--muted); }
 .dialog input[type="text"], .dialog input[type="password"], .dialog input[type="url"], .dialog input[type="number"], .dialog input[type="datetime-local"],

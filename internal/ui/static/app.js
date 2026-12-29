@@ -2612,8 +2612,13 @@ let lang = readStore('localStorage', 'kartal.lang') ||
 
 function t(key, ...args) {
   const s = (STRINGS[lang] && STRINGS[lang][key]) || STRINGS.en[key] || key;
-  return args.length ? s.replace(/\{(\d)\}/g, (_, i) => String(args[i])) : s;
+  if (!args.length) return s;
+  return s.replace(COUNTED, (_, i, noun) => '{' + i + '} ' + (String(args[i]) === '1' ? noun === 'repositories' ? 'repository' : noun.slice(0, -1) : noun))
+    .replace(/\{(\d)\}/g, (_, i) => String(args[i]));
 }
+// COUNTED finds what the English texts count, which is "1 day" and not
+// "1 days"; of a number among others ("0 of 1 pods") it stays as it is.
+const COUNTED = /(?<!of |of the |its |\/)\{(\d)\} (days|nodes|pods|lines|patterns|streams|namespaces|workloads|restarts|tables|rows|projects|repositories|artifacts|tags|times|packages|images|blobs)\b(?! that| are)/g;
 
 // h builds an element. Text always goes in as text nodes, never as HTML.
 function h(tag, props, ...children) {
@@ -4227,7 +4232,7 @@ function navItem(id, counts, other) {
       },
     },
       navIcon(id),
-      h('span', { class: 'nav-label' }, t(id)),
+      h('span', { class: 'nav-label', title: t(id) }, t(id)),
       other ? h('span', { class: 'nav-other' }, t(SPACE_NAME[spaceOf(id)])) : null,
       problems ? h('span', { class: 'nav-alert ' + (id === 'events' || id === 'updates' ? 'warn' : 'bad'), title: t('navNeedsAttention', problems) }, problems) : null,
       total != null ? h('span', { class: 'nav-count' }, total) : null),
@@ -4346,7 +4351,7 @@ function objectRow(key) {
   const gvr = KIND_API[kind];
   return h('div', { class: 'row' },
     starButton(true, () => toggleFav('obj', key)),
-    gvr
+    opens(kind)
       ? h('button', { type: 'button', class: 'name', title: kind + ' ' + (ns ? ns + '/' : '') + name, onclick: () => openDetail({ gvr, ns, name }) },
         name, h('span', { class: 'muted' }, ' · ' + kind + (ns ? ' · ' + ns : '')))
       : h('span', { class: 'name' }, name),
@@ -4547,21 +4552,28 @@ function nsLink(ns) {
   if (!ns) return '—';
   return h('a', { class: 'ns-link', href: routeHash({ ns, q: state.q, problems: state.problems, rest: state.rest }), title: t('scopeTo', ns) }, ns);
 }
-// nameLink opens an object's details.
+// Kinds of no namespace: their objects are for those with a role in the whole
+// cluster, whatever the object that names one is in.
+const CLUSTER_KINDS = new Set(['Node', 'Namespace']);
+// opens tells whether an object of a kind has details that this user may see.
+function opens(kind) {
+  return !!KIND_API[kind] && (!CLUSTER_KINDS.has(kind) || canIn('viewer', ''));
+}
+// openLink opens an object's details; where they cannot be, it is the label.
+function openLink(kind, ns, name, label, title) {
+  if (!opens(kind) || !name) return label;
+  const ref = { gvr: KIND_API[kind], ns: CLUSTER_KINDS.has(kind) ? '' : ns || '', name };
+  return h('button', { type: 'button', class: 'link-button', title: title || null, onclick: () => openDetail(ref) }, label);
+}
+// nameLink is an object's name, which opens its details.
 function nameLink(kind, ns, name, extra) {
-  const gvr = KIND_API[kind];
-  if (!gvr) return h('strong', null, name);
-  return h('button', { type: 'button', class: 'link-button', title: extra || null, onclick: () => openDetail({ gvr, ns, name }) }, h('strong', null, name));
+  return openLink(kind, ns, name, h('strong', null, name), extra);
 }
 // objectLink turns an event's "Kind/name" into a link to that object.
 function objectLink(ns, object) {
   object = object || '';
   const i = object.indexOf('/');
-  const kind = object.slice(0, i);
-  const name = object.slice(i + 1);
-  const gvr = KIND_API[kind];
-  if (i < 0 || !gvr || !name) return object || '—';
-  return h('button', { type: 'button', class: 'link-button', onclick: () => openDetail({ gvr, ns: kind === 'Node' ? '' : ns, name }) }, object);
+  return i < 0 ? object || '—' : openLink(object.slice(0, i), ns, object.slice(i + 1), object);
 }
 // siteURL is the address of a host the cluster serves; it throws for a
 // host that cannot be one.
@@ -4621,7 +4633,7 @@ function countCell(total, bad) {
 }
 function detailButton(kind, ns, name) {
   const gvr = KIND_API[kind];
-  return gvr ? button(t('details'), () => openDetail({ gvr, ns, name })) : null;
+  return opens(kind) ? button(t('details'), () => openDetail({ gvr, ns, name })) : null;
 }
 
 // levels are where the server's alerts begin, for volumes, node disks and
@@ -5189,7 +5201,7 @@ function renderResources({ type, items }) {
     for (const [g, list] of groups) {
       out.push(h('div', { class: 'group-title' }, g));
       out.push(h('div', { class: 'resource-grid' }, list.map(r => h('a', { class: 'row', href: routeHash({ view: 'resources', rest: [g, r.version, r.resource] }) },
-        h('span', { class: 'name' }, r.kind), h('span', { class: 'muted mono' }, r.resource),
+        h('span', { class: 'name', title: r.kind }, r.kind), h('span', { class: 'muted mono', title: r.resource }, r.resource),
         r.namespaced ? null : h('span', { class: 'badge' }, t('clusterScoped'))))));
     }
     return out.length ? out : emptyState(t('noMatch'));
@@ -5549,9 +5561,7 @@ function alertObject(a) {
   if (a.kind === 'WorkloadDegraded') [kind, name] = a.object.split('/');
   // An image disk's alert names its node with " (images)".
   if (a.kind === 'NodeDiskFilling') name = name.replace(/ \(images\)$/, '');
-  const gvr = KIND_API[kind];
-  if (!gvr) return a.object;
-  return h('button', { type: 'button', class: 'link-button', onclick: () => openDetail({ gvr, ns: kind === 'Node' ? '' : a.namespace, name }) }, a.object);
+  return openLink(kind, a.namespace, name, a.object);
 }
 
 async function testNotification() {
@@ -5868,11 +5878,11 @@ async function namespacesOf(pattern) {
 // scopePicker picks a cluster or a namespace: all of them (*), one from a
 // list that can change (setNames), or a pattern typed in ("team-*").
 const TYPED = '\u0001typed';
-function scopePicker(value, allLabel, onchange) {
+function scopePicker(value, label, allLabel, onchange) {
   let current = value || '*';
   let typing = false; // chosen, not only for want of the name in the list
-  const sel = h('select');
-  const text = h('input', { type: 'text', class: 'mono', placeholder: 'team-*', spellcheck: 'false', autocomplete: 'off' });
+  const sel = h('select', { 'aria-label': label });
+  const text = h('input', { type: 'text', class: 'mono', 'aria-label': label, placeholder: 'team-*', spellcheck: 'false', autocomplete: 'off' });
   const el = h('span', { class: 'scope-pick' }, sel, text);
   el.read = () => sel.value === TYPED ? text.value.trim() || '*' : sel.value;
   el.setNames = names => {
@@ -5906,7 +5916,7 @@ function grantsEditor(grants) {
   const regEmpty = h('div', { class: 'empty-note' }, t('admin.noRegistryGrants'));
   const sync = () => { empty.hidden = rows.children.length > 0; regEmpty.hidden = regRows.children.length > 0; };
   function addRow(role = 'viewer', cluster = '*', ns = '*') {
-    const roleSel = h('select', null, ['viewer', 'operator', 'admin'].map(r => h('option', { value: r, selected: r === role }, t('role.' + r))));
+    const roleSel = h('select', { 'aria-label': t('userRole') }, ['viewer', 'operator', 'admin'].map(r => h('option', { value: r, selected: r === role }, t('role.' + r))));
     // The namespaces offered are those of the cluster picked; the last
     // answer to arrive must be the one asked last.
     let asked = 0;
@@ -5915,9 +5925,9 @@ function grantsEditor(grants) {
       const names = await namespacesOf(c.read());
       if (mine === asked) n.setNames(names);
     };
-    const c = scopePicker(cluster, t('admin.allClusters'), loadNs);
+    const c = scopePicker(cluster, t('cluster'), t('admin.allClusters'), loadNs);
     c.setNames((state.clusters || []).map(x => x.name));
-    const n = scopePicker(ns, t('allNamespaces') + ' (*)');
+    const n = scopePicker(ns, t('namespace'), t('allNamespaces') + ' (*)');
     loadNs();
     const row = h('div', { class: 'grant-row' }, roleSel, c, h('span', { class: 'muted' }, '/'), n,
       h('button', { type: 'button', class: 'btn', title: t('dsRemove'), onclick: () => { row.remove(); sync(); } }, '✕'));
@@ -5929,8 +5939,8 @@ function grantsEditor(grants) {
   // A project of the image registry: viewers pull, operators push and
   // delete, admins run the project.
   function addRegistryRow(role = 'viewer', project = '*') {
-    const roleSel = h('select', null, ['viewer', 'operator', 'admin'].map(r => h('option', { value: r, selected: r === role }, t('admin.regRole.' + r))));
-    const pick = scopePicker(project, t('admin.allProjects'));
+    const roleSel = h('select', { 'aria-label': t('userRole') }, ['viewer', 'operator', 'admin'].map(r => h('option', { value: r, selected: r === role }, t('admin.regRole.' + r))));
+    const pick = scopePicker(project, t('regproject'), t('admin.allProjects'));
     registryProjects().then(names => pick.setNames(names));
     const row = h('div', { class: 'grant-row reg-grant' }, roleSel, h('span', { class: 'muted' }, t('regproject') + ':'), pick,
       h('button', { type: 'button', class: 'btn', title: t('dsRemove'), onclick: () => { row.remove(); sync(); } }, '✕'));
@@ -7801,12 +7811,9 @@ function changeText(c) {
 
 // changeObject names what changed, as a link while it is still there.
 function changeObject(c) {
-  const gvr = KIND_API[c.kind];
   const gone = c.what === 'deleted' || c.what === 'delete';
   return [
-    gvr && !gone
-      ? h('button', { type: 'button', class: 'link-button', onclick: () => openDetail({ gvr, ns: c.namespace || '', name: c.name }) }, h('strong', null, c.name))
-      : h('strong', null, c.name),
+    gone ? h('strong', null, c.name) : nameLink(c.kind, c.namespace, c.name),
     h('span', { class: 'muted' }, ' · ' + c.kind + (c.namespace && !state.ns ? ' · ' + c.namespace : '')),
   ];
 }
@@ -8331,8 +8338,7 @@ function watchPath(ns, id) {
 // targetLink opens the workload or pod a watch reads.
 function targetLink(ns, target) {
   const [kind, name] = target.split('/');
-  const gvr = KIND_API[kind];
-  return gvr ? h('button', { type: 'button', class: 'link-button', onclick: () => openDetail({ gvr, ns, name }) }, target) : target;
+  return openLink(kind, ns, name, target);
 }
 
 function renderAppMetrics({ watches, where, loadError }, store) {
@@ -11348,7 +11354,7 @@ function exportDashboard() {
 function importDashboard() {
   const area = h('textarea', { rows: '12', class: 'mono', spellcheck: 'false', placeholder: t('dbImportPaste'), 'aria-label': t('dbImportPaste') });
   const note = formNote();
-  const file = h('input', { type: 'file', accept: '.json,application/json' });
+  const file = h('input', { type: 'file', accept: '.json,application/json', 'aria-label': t('dbImport') });
   file.addEventListener('change', () => {
     const f = file.files[0];
     if (!f) return;
@@ -12315,14 +12321,12 @@ function ownerLinks(md, ns) {
       kind = 'Deployment';
       name = name.slice(0, -hash.length - 1);
     }
-    const gvr = KIND_API[kind];
-    return gvr
-      ? h('button', { type: 'button', class: 'link-button', title: o.kind + '/' + o.name, onclick: () => openDetail({ gvr, ns, name }) }, kind + '/' + name)
-      : o.kind + '/' + o.name;
+    // A static pod, as the API server's, is its Node's.
+    return openLink(kind, ns, name, (KIND_API[kind] ? kind : o.kind) + '/' + name, o.kind + '/' + o.name);
   });
 }
 function nodeLink(name) {
-  return name ? h('button', { type: 'button', class: 'link-button', onclick: () => openDetail({ gvr: KIND_API.Node, ns: '', name }) }, name) : '—';
+  return name ? openLink('Node', '', name, name) : '—';
 }
 // ingressBackendText writes an Ingress's backend: a Service's port, or the
 // kind and name of a resource.
