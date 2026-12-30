@@ -13372,10 +13372,14 @@ function renderScrapeTab() {
   portIn.addEventListener('keydown', onEnter);
   pathIn.addEventListener('keydown', onEnter);
   const list = h('div');
+  const key = 'scrape ' + s.pod + ' ' + s.port + ' ' + s.path;
+  // Only an address that answers is one to collect from.
+  const seen = detail.cache[key];
+  const answers = seen && seen.value !== undefined && !seen.error;
   const toolbar = h('div', { class: 'detail-toolbar' },
     podPick, portIn, h('datalist', { id: 'scrape-ports' }, ports.map(p => h('option', { value: p.port }, p.name))), pathIn,
     button(t('readMetrics'), read),
-    s.asked && state.storeOn && canIn('operator', ref.ns) ? button(t('collectAlways'), () => collectDialog({
+    s.asked && answers && state.storeOn && canIn('operator', ref.ns) ? button(t('collectAlways'), () => collectDialog({
       ns: ref.ns, owner: kind === 'Pod' ? podOwner(obj) : kind + '/' + ref.name, pod: s.pod, port: s.port, path: s.path,
     })) : null,
     s.asked ? h('input', {
@@ -13390,7 +13394,6 @@ function renderScrapeTab() {
     fill(els.detailBody, toolbar, h('p', { class: 'muted' }, t('scrapeHint')));
     return;
   }
-  const key = 'scrape ' + s.pod + ' ' + s.port + ' ' + s.path;
   if (!detail.cache[key]) {
     const q = new URLSearchParams({ port: s.port, path: s.path });
     fetchInto(key, () => api(clusterPath() + '/namespaces/' + enc(ref.ns) + '/pods/' + enc(s.pod) + '/scrape?' + q));

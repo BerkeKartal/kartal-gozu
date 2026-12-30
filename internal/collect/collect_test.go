@@ -272,3 +272,61 @@ func TestStoppingRecordsNothing(t *testing.T) {
 		t.Errorf("up recorded while stopping: %+v", got)
 	}
 }
+
+// Pods that are read at two addresses are up when one of them answers: a
+// wrong address is an error of its own, and no pod that comes and goes.
+func TestUpAtAnyAddress(t *testing.T) {
+	for _, x := range []struct {
+		name  string
+		wrong map[string]bool
+		away  bool
+		up    float64
+	}{
+		{"both answer", nil, false, 1},
+		{"the first does not", map[string]bool{"/a": true}, false, 1},
+		{"the second does not", map[string]bool{"/b": true}, false, 1},
+		{"none does", map[string]bool{"/a": true, "/b": true}, false, 0},
+		{"the agent does not either", nil, true, 0},
+	} {
+		c := newCollector(t)
+		c.Attach(pods, func(_ context.Context, _ string, cmd protocol.Command) (protocol.Result, error) {
+			if x.away {
+				return protocol.Result{}, errors.New("the agent is away")
+			}
+			var out []protocol.PodMetrics
+			for _, p := range cmd.Pods {
+				// As web-1's page is too big to come with others.
+				m := protocol.PodMetrics{Pod: p, Text: "a 1\n", Alone: p == "web-1" && len(cmd.Pods) > 1}
+				if x.wrong[cmd.Path] {
+					m.Text, m.Error = "", "HTTP status 403"
+				}
+				out = append(out, m)
+			}
+			b, _ := json.Marshal(out)
+			return protocol.Result{OK: true, Output: string(b)}, nil
+		})
+		for _, path := range []string{"/a", "/b"} {
+			addTarget(t, c, settings.CollectTarget{Cluster: "prod", Namespace: "shop", Target: "Deployment/web", Port: "9090", Path: path})
+		}
+		now := time.Now().Truncate(time.Second)
+		c.Now = func() time.Time { return now }
+		c.Round(context.Background())
+		now = now.Add(30 * time.Second)
+		c.Round(context.Background())
+		ups := selectAll(t, c, "up")
+		if len(ups) != 2 {
+			t.Errorf("%s: %d series, want one for each pod", x.name, len(ups))
+		}
+		for _, s := range ups {
+			if len(s.Points) != 2 || s.Points[0].V != x.up || s.Points[1].V != x.up {
+				t.Errorf("%s: %s is up %v, want %v once a round", x.name, s.Labels.Get("pod"), s.Points, x.up)
+			}
+		}
+		// The address that does not answer still says so.
+		for _, s := range c.List(func(settings.CollectTarget) bool { return true }) {
+			if failed := x.away || x.wrong[s.Path]; failed != (s.Error != "") || failed != (s.Failed == 2) {
+				t.Errorf("%s: %s: %+v", x.name, s.Path, s)
+			}
+		}
+	}
+}

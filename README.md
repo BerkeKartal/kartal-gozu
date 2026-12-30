@@ -1110,7 +1110,9 @@ store small: only `http_.*|process_.*`, say, or everything but `go_gc_.*`.
 Each round, every collected pod's whole page is read and stored with four
 labels added: `cluster`, `namespace`, `pod` and `workload` (a label of the
 pod's own with one of those names is kept as `exported_<name>`), and an `up`
-series says whether the pod answered. The **Metrics** page lists the
+series says whether the pod answered; one that is collected at several
+addresses is up when any of them answered. **Collect always** is offered once
+an address answered with metrics. The **Metrics** page lists the
 collected workloads with how many pods answered, how many samples they gave
 and any error. When the connection to a pod was dropped on the way
 (`i/o timeout`, `context deadline exceeded`), the row offers to check the

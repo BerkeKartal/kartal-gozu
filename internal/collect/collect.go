@@ -222,8 +222,16 @@ func (c *Collector) readCluster(ctx context.Context, cluster string, list []sett
 	}
 	sem := make(chan struct{}, perCluster)
 	var wg sync.WaitGroup
-	for _, t := range list {
-		ps := podsOf(t, pods)
+	reads := make([][]protocol.Pod, len(list))
+	seen := &sightings{left: map[string]int{}, up: map[string]bool{}}
+	for i, t := range list {
+		reads[i] = podsOf(t, pods)
+		for _, p := range reads[i] {
+			seen.left[p.Namespace+"/"+p.Name]++
+		}
+	}
+	for i, t := range list {
+		ps := reads[i]
 		if len(ps) == 0 {
 			c.set(t, Status{Last: c.Now().UnixMilli(), Error: "no running pod of " + t.Target})
 			continue
@@ -231,12 +239,34 @@ func (c *Collector) readCluster(ctx context.Context, cluster string, list []sett
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if err := guard.Do(c.log, "collecting metrics", func() { c.set(t, c.readTarget(ctx, cluster, t, ps, sem)) }); err != nil {
+			if err := guard.Do(c.log, "collecting metrics", func() { c.set(t, c.readTarget(ctx, cluster, t, ps, sem, seen)) }); err != nil {
 				c.set(t, Status{Last: c.Now().UnixMilli(), Error: err.Error()})
 			}
 		}()
 	}
 	wg.Wait()
+}
+
+// sightings joins what the targets of a round saw of each pod: one that is
+// read at several addresses is up when any of them answered. A wrong
+// address is the target's error, and does not make the pod look down.
+type sightings struct {
+	mu sync.Mutex
+	// left are the targets that have yet to read a pod; up, whether one
+	// that did got an answer.
+	left map[string]int
+	up   map[string]bool
+}
+
+// saw notes a target's reading of a pod. The last one of the round gets
+// what to say of the pod.
+func (s *sightings) saw(ns, pod string, answered bool) (up, last bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	key := ns + "/" + pod
+	s.left[key]--
+	s.up[key] = s.up[key] || answered
+	return s.up[key], s.left[key] <= 0
 }
 
 // podsOf are the running pods a target reads, by name.
@@ -275,7 +305,7 @@ func (f filter) keep(name string) bool {
 
 // readTarget reads a target's pods a few at a time and stores what they
 // answered, each command's samples at the moment it was sent.
-func (c *Collector) readTarget(ctx context.Context, cluster string, t settings.CollectTarget, pods []protocol.Pod, sem chan struct{}) Status {
+func (c *Collector) readTarget(ctx context.Context, cluster string, t settings.CollectTarget, pods []protocol.Pod, sem chan struct{}, seen *sightings) Status {
 	start := c.Now()
 	st := Status{Last: start.UnixMilli()}
 	owner := map[string]string{}
@@ -288,6 +318,17 @@ func (c *Collector) readTarget(ctx context.Context, cluster string, t settings.C
 		if st.Error == "" {
 			st.Error = msg
 		}
+	}
+	saw := func(samples []tsdb.Sample, pod string, answered bool) []tsdb.Sample {
+		is, last := seen.saw(t.Namespace, pod, answered)
+		if !last {
+			return samples
+		}
+		v := 0.0
+		if is {
+			v = 1
+		}
+		return append(samples, up(cluster, t, pod, owner[pod], v))
 	}
 	var alone []string
 	ask := func(batch []string) {
@@ -311,7 +352,7 @@ func (c *Collector) readTarget(ctx context.Context, cluster string, t settings.C
 			st.Failed += len(batch)
 			fail(agentError(err))
 			for _, p := range batch {
-				samples = append(samples, up(cluster, t, p, owner[p], 0))
+				samples = saw(samples, p, false)
 			}
 		}
 		for _, a := range answers {
@@ -334,11 +375,10 @@ func (c *Collector) readTarget(ctx context.Context, cluster string, t settings.C
 				if a.Truncated {
 					st.Truncated++
 				}
-				samples = append(samples, up(cluster, t, a.Pod, owner[a.Pod], 1))
 			} else {
 				st.Failed++
-				samples = append(samples, up(cluster, t, a.Pod, owner[a.Pod], 0))
 			}
+			samples = saw(samples, a.Pod, ok)
 		}
 		if err := c.db.Append(at, samples); err != nil {
 			fail("the metric store: " + err.Error())
@@ -383,7 +423,8 @@ func Samples(fams []protocol.MetricFamily, cluster string, t settings.CollectTar
 	return append(out, up(cluster, t, pod, owner, 1))
 }
 
-// up says whether a pod could be read, as Prometheus's own metric does.
+// up says whether a pod could be read, as Prometheus's own metric does; at
+// any of its addresses, when several are collected.
 func up(cluster string, t settings.CollectTarget, pod, owner string, v float64) tsdb.Sample {
 	return tsdb.Sample{Labels: tsdb.FromMap("up", targetLabels(cluster, t, pod, owner)), Type: "gauge", Value: v}
 }
