@@ -141,7 +141,7 @@ func TestRunningVulnerableImages(t *testing.T) {
 	unlisted := &protocol.Snapshot{Errors: []string{"pods: context deadline exceeded"}}
 	put("lab", unlisted)
 	vuln := running()
-	if vuln.Object != "team-a/web" || vuln.Severity != "warning" || !strings.Contains(vuln.Detail, "1 critical") ||
+	if vuln.Object != "team-a/web" || vuln.Severity != "warning" || !strings.Contains(vuln.Detail, "1 critical vulnerability its") ||
 		!strings.Contains(vuln.Detail, "demo/shop Deployment/web") {
 		t.Fatalf("the alert: %+v", vuln)
 	}

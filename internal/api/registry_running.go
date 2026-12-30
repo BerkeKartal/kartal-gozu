@@ -277,8 +277,12 @@ func (s *Server) vulnerableRunningAlerts(ctx context.Context) (out []runningAler
 			more = fmt.Sprintf(" and %d more", len(where)-5)
 			where = where[:5]
 		}
+		vulnerabilities := "vulnerabilities"
+		if f.critical == 1 {
+			vulnerabilities = "vulnerability"
+		}
 		out = append(out, runningAlert{places: f.places, Alert: alert.Alert{Kind: alert.RegistryVulnerableRunning, Severity: "warning", Object: repo,
-			Detail: fmt.Sprintf("%d critical vulnerabilities its project does not allow; runs in %s%s", f.critical, strings.Join(where, ", "), more)}})
+			Detail: fmt.Sprintf("%d critical %s its project does not allow; runs in %s%s", f.critical, vulnerabilities, strings.Join(where, ", "), more)}})
 	}
 	return out, unscanned, nil
 }
