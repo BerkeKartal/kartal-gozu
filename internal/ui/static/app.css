@@ -915,7 +915,7 @@ details.db-var summary::after { content: '▾'; color: var(--muted); }
 .db-view-body .db-legend { max-height: 160px; }
 .db-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 10px; height: 100%; align-content: center; }
 .db-stats.one { grid-template-columns: minmax(0, 1fr); }
-.db-stat { display: grid; justify-items: center; align-content: center; gap: 2px; min-width: 0; text-align: center; }
+.db-stat { container-type: inline-size; display: grid; justify-items: center; align-content: center; gap: 2px; min-width: 0; text-align: center; }
 .db-stat-value { font-family: var(--font-head); font-weight: 600; line-height: 1.1; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .db-stat-name { max-width: 100%; font-size: 12px; color: var(--muted); font-family: var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .db-stat.ok { color: var(--ok); }
@@ -932,6 +932,8 @@ details.db-var summary::after { content: '▾'; color: var(--muted); }
 .db-logs .ex-log-doc { margin-left: 8px; }
 .db-empty { grid-column: 1 / -1; grid-row: span 2; display: grid; place-content: center; justify-items: center; gap: 10px; border: 1px dashed var(--line); border-radius: var(--radius); }
 .db-list-head { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 10px 14px; border-bottom: 1px solid var(--line); }
+/* What a list is, beside its buttons, not above them. */
+.db-list-head > .small-text { flex: 20 1 320px; }
 a.db-link { font-weight: 600; color: var(--text); }
 a.db-link:hover { color: var(--accent); }
 .db-list-desc { max-width: 640px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

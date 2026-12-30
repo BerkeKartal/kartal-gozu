@@ -639,7 +639,7 @@ const STRINGS = {
     silComment: 'Why', silCommentHint: 'such as the deploy or the ticket', silEndBefore: 'It must end after it starts.',
     silSaved: 'Silenced until {0}.', silEnd: 'End', silEndTitle: 'End the silence', silEndConfirm: 'The alerts it covers are notified again, from the next check.',
     silEnded: 'Silence ended.', silOn: 'on', silAhead: 'ahead', silNone: 'No silence is on or ahead.', silCovers: 'Covers', silWhen: 'When', silBy: 'By',
-    'alert.LogLimit': 'Log lines past their limit',
+    'alert.LogLimit': 'Log lines past their limit', 'alert.SLOBurn': 'Error budget burning',
     'alert.AgentVersion': 'Agent version differs',
     'alert.RegistryUnreachable': 'Image registry unreachable', 'alert.RegistryMetadata': 'Image registry cannot save its metadata',
     'alert.RegistryJobFailed': 'Image registry job failed', 'alert.RegistryDamaged': 'Image registry blobs damaged',
@@ -681,6 +681,21 @@ const STRINGS = {
     lrFiring: 'past its limit', lrOk: 'within its limit', lrWaiting: 'not counted yet', lrFailed: 'not counted',
     lrTry: 'Count now', lrTried: '{0} lines in the last {1}.', lrSaved: 'Log rule saved.',
     lrRemoveTitle: 'Remove log rule', lrRemoveConfirm: 'Remove the log rule {0}, with its alert?', lrRemoved: 'Log rule removed.',
+    slos: 'SLOs and error budgets', sloAdd: 'SLO', sloNew: 'New SLO', sloEdit: 'Edit SLO', sloNone: 'No SLO yet.',
+    sloHint: 'An SLO promises that so many of a service’s requests go well over some days; the rest is its error budget. It is measured every minute, and a budget that burns too fast is an alert.',
+    sloBoard: 'SLO dashboard', sloName: 'Name', sloService: 'Service', sloTarget: 'Target (%)', sloWindow: 'Window', sloSource: 'Requests counted in',
+    sloStore: 'Traefik (own metrics)', sloProm: 'Traefik ({0})', sloAPM: 'Elastic APM ({0})',
+    sloServiceTraefik: 'As Traefik’s metrics name it. A * is anything between two dashes, such as the hash that changes with the route’s rule. A 5xx is a failed request.',
+    sloServiceAPM: 'As APM names it (service.name). Transactions with the outcome failure are the failed ones; those of unknown outcome are left out.',
+    sloAllows: 'Of 10,000 requests, {0} may fail.', sloNoCritical: 'With so low a target the burn rate never gets past 14.4: only warnings, no critical alert.',
+    sloNoAlert: 'With so low a target the burn rate never gets past 6: it cannot alert.',
+    sloLeft: 'Error budget left', sloBurn: 'Burn rate', sloOver: '{0} over {1}', sloOf: '{0} of {1} requests failed',
+    sloNoData: 'no data', sloNoDataHelp: 'No request in the window: nothing can be told, not even that it works.',
+    sloShort: 'There is data for the last {0} only, less than the window of {1}.', sloFailed: 'not measured', sloWaiting: 'not measured yet',
+    sloOk: 'within its budget', sloSpent: 'budget used up', sloBurning: 'burning too fast', sloDays: '{0} days', sloDay: '1 day',
+    sloTry: 'Measure now', sloTried: 'SLI {0}, {1} of the error budget left.', sloSaved: 'SLO saved.',
+    sloRemoveTitle: 'Remove SLO', sloRemoveConfirm: 'Remove the SLO {0}, with its alert?', sloRemoved: 'SLO removed.',
+    sloNoSource: 'This server keeps no metrics itself: connect a Prometheus or an Elasticsearch data source first, in Explore.',
     appmetrics: 'Metrics', 'tab.scrape': 'App metrics', 'capMissing.scrape': 'This cluster’s agent does not read the metrics of pods (KARTAL_POD_METRICS=false).',
     scrapeHint: 'Applications often expose metrics of their own, such as requests, errors or queue lengths, at an address like :9100/metrics. Choose the port and read them.',
     readMetrics: 'Read', port: 'Port', path: 'Path', metricsFilter: 'Filter metrics', nSeries: '{0} series', moreSeries: '… and {0} more series',
@@ -1335,7 +1350,7 @@ const STRINGS = {
     dbEditPanel: 'Edit panel', dbNewPanel: 'New panel', dbPanelTitle: 'Title', dbType: 'Type',
     'dbType.graph': 'Graph', 'dbType.stat': 'Number', 'dbType.table': 'Table', 'dbType.logs': 'Logs', 'dbType.text': 'Text',
     dbWidth: 'Width (of 12)', dbHeight: 'Height (rows)', dbReduce: 'Value',
-    'dbReduce.last': 'last', 'dbReduce.mean': 'mean', 'dbReduce.max': 'maximum', 'dbReduce.min': 'minimum', 'dbReduce.sum': 'sum',
+    'dbReduce.last': 'last', 'dbReduce.now': 'now (nothing older)', 'dbReduce.mean': 'mean', 'dbReduce.max': 'maximum', 'dbReduce.min': 'minimum', 'dbReduce.sum': 'sum',
     dbWarn: 'Warning at', dbCrit: 'Critical at', dbText: 'Text',
     dbTextHelp: 'Lines starting with # are headings, with - list items; **bold**, `code` and [links](address) work.',
     dbQueries: 'Queries', dbInExplore: 'Edit the queries in Explore', dbESHint: 'its form is in Explore',
@@ -1872,7 +1887,7 @@ const STRINGS = {
     silComment: 'Neden', silCommentHint: 'deploy ya da kayıt numarası gibi', silEndBefore: 'Bitiş başlangıçtan sonra olmalı.',
     silSaved: 'Susturuldu, bitiş: {0}.', silEnd: 'Bitir', silEndTitle: 'Susturmayı bitir', silEndConfirm: 'Kapsadığı uyarılar bir sonraki kontrolden itibaren yeniden bildirilir.',
     silEnded: 'Susturma bitti.', silOn: 'açık', silAhead: 'ileride', silNone: 'Açık ya da ileride bir susturma yok.', silCovers: 'Kapsam', silWhen: 'Zaman', silBy: 'Kuran',
-    'alert.LogLimit': 'Log satırları sınırı aştı',
+    'alert.LogLimit': 'Log satırları sınırı aştı', 'alert.SLOBurn': 'Hata bütçesi hızla tükeniyor',
     'alert.AgentVersion': 'Agent sürümü farklı',
     'alert.RegistryUnreachable': 'İmaj deposuna ulaşılamıyor', 'alert.RegistryMetadata': 'İmaj deposu metadata’sını kaydedemiyor',
     'alert.RegistryJobFailed': 'İmaj deposu görevi başarısız', 'alert.RegistryDamaged': 'İmaj deposunda bozuk blob’lar',
@@ -1914,6 +1929,21 @@ const STRINGS = {
     lrFiring: 'sınırı aştı', lrOk: 'sınırın altında', lrWaiting: 'henüz sayılmadı', lrFailed: 'sayılamadı',
     lrTry: 'Şimdi say', lrTried: 'Son {1} içinde {0} satır.', lrSaved: 'Log kuralı kaydedildi.',
     lrRemoveTitle: 'Log kuralını kaldır', lrRemoveConfirm: '{0} log kuralı uyarısıyla birlikte kaldırılsın mı?', lrRemoved: 'Log kuralı kaldırıldı.',
+    slos: 'SLO ve hata bütçesi', sloAdd: 'SLO', sloNew: 'Yeni SLO', sloEdit: 'SLO’yu düzenle', sloNone: 'Henüz SLO yok.',
+    sloHint: 'SLO, bir servisin isteklerinin birkaç günlük sürede ne kadarının başarılı olacağına dair sözdür; geri kalanı hata bütçesidir. Dakikada bir ölçülür, bütçe fazla hızlı tükenirse uyarı olur.',
+    sloBoard: 'SLO panosu', sloName: 'Ad', sloService: 'Servis', sloTarget: 'Hedef (%)', sloWindow: 'Pencere', sloSource: 'İsteklerin sayıldığı yer',
+    sloStore: 'Traefik (kendi metriklerimiz)', sloProm: 'Traefik ({0})', sloAPM: 'Elastic APM ({0})',
+    sloServiceTraefik: 'Traefik metriklerindeki adı. *, iki tire arasında ne varsa onun yerine geçer; örneğin yönlendirme kuralıyla birlikte değişen hash. 5xx yanıtlar hatalı istektir.',
+    sloServiceAPM: 'APM’deki adı (service.name). Sonucu failure olan işlemler hatalı sayılır; sonucu unknown olanlar hesaba katılmaz.',
+    sloAllows: 'Her 10.000 istekten {0} tanesi hata verebilir.', sloNoCritical: 'Hedef bu kadar düşükken burn rate 14,4’ü hiç aşamaz: yalnızca uyarı çıkar, kritik çıkmaz.',
+    sloNoAlert: 'Hedef bu kadar düşükken burn rate 6’yı hiç aşamaz: uyarı çıkmaz.',
+    sloLeft: 'Kalan hata bütçesi', sloBurn: 'Burn rate', sloOver: '{1} için {0}', sloOf: '{1} istekten {0} tanesi hatalı',
+    sloNoData: 'veri yok', sloNoDataHelp: 'Pencerede hiç istek yok: servis hakkında bir şey söylenemez, çalıştığı bile.',
+    sloShort: 'Yalnızca son {0} için veri var; pencere {1}.', sloFailed: 'ölçülemedi', sloWaiting: 'henüz ölçülmedi',
+    sloOk: 'bütçesi içinde', sloSpent: 'bütçe bitti', sloBurning: 'fazla hızlı tükeniyor', sloDays: '{0} gün', sloDay: '1 gün',
+    sloTry: 'Şimdi ölç', sloTried: 'SLI {0}, hata bütçesinden kalan {1}.', sloSaved: 'SLO kaydedildi.',
+    sloRemoveTitle: 'SLO’yu kaldır', sloRemoveConfirm: '{0} SLO’su uyarısıyla birlikte kaldırılsın mı?', sloRemoved: 'SLO kaldırıldı.',
+    sloNoSource: 'Bu sunucu metrik saklamıyor: önce Keşfet’te bir Prometheus ya da Elasticsearch veri kaynağı bağlayın.',
     appmetrics: 'Metrikler', 'tab.scrape': 'Metrikler', 'capMissing.scrape': 'Bu cluster’ın agent’ı podların metriklerini okumuyor (KARTAL_POD_METRICS=false).',
     scrapeHint: 'Uygulamalar çoğu zaman istek, hata ya da kuyruk uzunluğu gibi kendi metriklerini :9100/metrics gibi bir adreste yayınlar. Portu seçip okuyun.',
     readMetrics: 'Oku', port: 'Port', path: 'Yol', metricsFilter: 'Metriklerde ara', nSeries: '{0} seri', moreSeries: '… ve {0} seri daha',
@@ -2568,7 +2598,7 @@ const STRINGS = {
     dbEditPanel: 'Paneli düzenle', dbNewPanel: 'Yeni panel', dbPanelTitle: 'Başlık', dbType: 'Tür',
     'dbType.graph': 'Grafik', 'dbType.stat': 'Sayı', 'dbType.table': 'Tablo', 'dbType.logs': 'Loglar', 'dbType.text': 'Metin',
     dbWidth: 'Genişlik (12 üzerinden)', dbHeight: 'Yükseklik (satır)', dbReduce: 'Değer',
-    'dbReduce.last': 'son', 'dbReduce.mean': 'ortalama', 'dbReduce.max': 'en büyük', 'dbReduce.min': 'en küçük', 'dbReduce.sum': 'toplam',
+    'dbReduce.last': 'son', 'dbReduce.now': 'şu anki (eskisi değil)', 'dbReduce.mean': 'ortalama', 'dbReduce.max': 'en büyük', 'dbReduce.min': 'en küçük', 'dbReduce.sum': 'toplam',
     dbWarn: 'Uyarı eşiği', dbCrit: 'Kritik eşik', dbText: 'Metin',
     dbTextHelp: '# ile başlayan satırlar başlık, - ile başlayanlar liste olur; **kalın**, `kod` ve [bağlantı](adres) kullanılabilir.',
     dbQueries: 'Sorgular', dbInExplore: 'Sorguları Keşfet’te düzenle', dbESHint: 'formu Keşfet’te',
@@ -5266,6 +5296,7 @@ function renderAlerts(st) {
       h('tbody', null, shown.map(alertRow))), moreRows(shown, active)] : h('div', { class: 'ok-note' }, '✓ ' + t('noAlerts'))),
     silencesPanel(st.silences || []),
     logRulesPanel(st.logRules),
+    sloPanel(st.slos),
     recent.length ? panel(t('alertsRecent'), [h('table', null,
       h('thead', null, h('tr', null, ['time', 'problem', 'cluster', 'object', 'detail'].map(k => h('th', null, t('col.' + k))))),
       h('tbody', null, recent.slice(0, 100).map(a => h('tr', null,
@@ -5284,9 +5315,10 @@ function renderAlerts(st) {
 }
 
 // alertPlace is where an alert about no cluster comes from: the log rules,
-// the URL checks or the image registry, a link to it.
+// the SLOs, the URL checks or the image registry, a link to it.
 function alertPlace(a) {
   if (a.kind === 'LogLimit') return t('logRules');
+  if (a.kind === 'SLOBurn') return 'SLO';
   if (a.kind.startsWith('Registry')) {
     // Each leads to the page that shows what it is about.
     const to = a.kind === 'RegistryQuota' ? { view: 'regproject', rest: [a.object] }
@@ -5301,7 +5333,7 @@ function alertPlace(a) {
 // ---- silences
 
 const ALERT_KINDS = ['AgentOffline', 'NodeNotReady', 'NodePressure', 'NodeDiskFilling', 'PodFailing', 'WorkloadDegraded', 'JobFailed',
-  'VolumeClaimUnbound', 'VolumeFilling', 'CertificateExpiring', 'URLDown', 'MetricLimit', 'LogLimit', 'RolloutStuck', 'AgentVersion',
+  'VolumeClaimUnbound', 'VolumeFilling', 'CertificateExpiring', 'URLDown', 'MetricLimit', 'LogLimit', 'SLOBurn', 'RolloutStuck', 'AgentVersion',
   'RegistryUnreachable', 'RegistryMetadata', 'RegistryJobFailed', 'RegistryDamaged', 'RegistryQuota', 'RegistryVulnerableRunning',
   'RegistryStoreFull', 'RegistryStoreProblem', 'SecurityFinding', 'AppFinding', 'BackupFailed', 'BackupLate', 'RestoreFailed',
   'ReplicaBehind', 'ReplicaMissing', 'DatabaseUnwatched'];
@@ -5529,6 +5561,216 @@ async function removeLogRule(r) {
     return;
   }
   toast(t('lrRemoved'));
+  refresh();
+}
+
+// ---- SLOs
+
+const SLO_WINDOWS = [7, 14, 28, 30, 90];
+const APM_INDEX = 'metrics-apm.transaction.1m-*';
+
+// sloPart writes a part of all as a percentage, never rounded up: 99.9996%
+// is not 100%, and a budget with nothing left is not 0.1%.
+function sloPart(v, digits) {
+  const d = 10 ** digits;
+  return Math.floor(+(v * 100 * d).toFixed(4)) / d + '%';
+}
+const sloDays = n => (n === 1 ? t('sloDay') : t('sloDays', n));
+const sloSpan = w => span(rangeMs(w));
+
+// sloPanel lists the SLOs with how each is doing. Only who sees metrics
+// gets them, from a server that has them.
+function sloPanel(st) {
+  if (!st) return null;
+  const list = st.slos;
+  const state = o => {
+    const r = o.last;
+    if (!r) return h('span', { class: 'muted' }, t('sloWaiting'));
+    const none = r.sli == null;
+    return [
+      o.firing ? pill(t('sloBurning'), o.firing === 'critical' ? 'bad' : 'warn') : null,
+      !none && r.remaining <= 0 ? pill(t('sloSpent'), 'bad') : null,
+      !none && r.remaining > 0 && !o.firing ? pill(t('sloOk'), 'ok') : null,
+      none && !r.error ? h('span', { class: 'state idle', title: t('sloNoDataHelp') }, t('sloNoData')) : null,
+      r.error ? [none ? pill(t('sloFailed'), 'warn') : null, h('div', { class: 'status-bad small-text' }, r.error)] : null,
+      r.since ? h('div', { class: 'status-warn small-text' }, t('sloShort', span(ageOf(r.since)), sloDays(o.window))) : null,
+    ];
+  };
+  const burn = r => {
+    const of = w => (r.burns || []).find(b => b.window === w);
+    const hour = of('1h');
+    if (!hour || hour.rate == null) return '—';
+    return h('span', { title: r.burns.filter(b => b.rate != null).map(b => t('sloOver', compact(b.rate), sloSpan(b.window))).join('\n') },
+      compact(hour.rate), h('div', { class: 'muted small-text' }, sloSpan('1h')));
+  };
+  const row = o => {
+    const r = o.last || {};
+    return h('tr', { class: o.firing === 'critical' ? 'problem' : null },
+      // Without a value there is nothing of it on the dashboard.
+      h('td', null, h('strong', null, st.dashboard && r.sli != null
+        ? h('a', { href: routeHash({ view: 'dashboards', rest: [st.dashboard], x: JSON.stringify({ r: '7d', v: { slo: [o.name] } }) }) }, o.name) : o.name),
+      h('div', { class: 'muted small-text' }, mono(o.service), o.dataSourceName ? ' · ' + o.dataSourceName : '')),
+      h('td', null, o.target + '%', h('div', { class: 'muted small-text' }, sloDays(o.window))),
+      h('td', { class: 'num' }, r.sli == null ? '—' : h('span', { title: t('sloOf', Math.round(r.bad).toLocaleString(), Math.round(r.good + r.bad).toLocaleString()) }, sloPart(r.sli, 3))),
+      h('td', { class: 'num' }, r.remaining == null ? '—' : h('span', { class: r.remaining <= 0 ? 'status-bad' : r.remaining <= 0.25 ? 'status-warn' : null }, sloPart(r.remaining, 1))),
+      h('td', { class: 'num' }, burn(r)),
+      h('td', null, state(o)),
+      h('td', { class: 'actions-cell' }, button(t('edit'), () => sloDialog(o, st)), button(t('dsRemove'), () => removeSLO(o), 'danger')));
+  };
+  return panel(t('slos') + (list.length ? ' (' + list.length + ')' : ''), [
+    h('div', { class: 'db-list-head' }, h('span', { class: 'muted small-text' }, t('sloHint')), h('span', { class: 'grow' }),
+      st.kept && list.length ? button(t('sloBoard'), openSLODashboard) : null,
+      button('+ ' + t('sloAdd'), () => sloDialog(null, st))),
+    list.length ? h('table', null,
+      h('thead', null, h('tr', null, h('th', null, t('sloName')), h('th', null, t('sloTarget')), h('th', { class: 'num' }, 'SLI'), h('th', { class: 'num' }, t('sloLeft')),
+        h('th', { class: 'num' }, t('sloBurn')), h('th', null, t('col.status')), h('th'))),
+      h('tbody', null, list.map(row)))
+      : h('div', { class: 'empty-note' }, t('sloNone')),
+  ]);
+}
+
+// openSLODashboard opens the dashboard of the SLOs' metrics, which the
+// server makes if it is not there.
+async function openSLODashboard() {
+  try {
+    const { id } = await api('slos/dashboard?lang=' + enc(lang), { method: 'POST' });
+    go({ view: 'dashboards', rest: [id] });
+  } catch (e) {
+    if (e.status !== 401) toast(e.message, true);
+  }
+}
+
+// sloServices are the services a source has had requests of lately, to
+// pick from; none when it does not say.
+async function sloServices(source, id) {
+  const to = Date.now();
+  const from = to - 86400e3;
+  if (source === 'elastic_apm') {
+    const res = await api('datasources/' + enc(id) + '/series', {
+      method: 'POST', body: { index: APM_INDEX, query: '', start: from, end: to, step: 3600e3, metric: 'count', field: '', groupBy: 'service.name', size: 50 },
+    });
+    return res.series.map(s => s.labels['service.name']).filter(Boolean).sort(cmp);
+  }
+  const names = await api((id ? 'datasources/' + enc(id) : 'store') + '/labels/service/values?from=' + from + '&to=' + to + '&match=traefik_service_requests_total');
+  // The hash of an IngressRoute's rule is not a part of the name to keep.
+  return [...new Set(names.map(n => n.replace(/-[0-9a-f]{20}(?=[-@]|$)/, '-*')))].sort(cmp);
+}
+
+// sloDialog makes an SLO or changes one; Measure now tells how it would be
+// doing before it is saved.
+async function sloDialog(o, st) {
+  let sources;
+  try {
+    sources = await api('datasources');
+  } catch (e) {
+    if (e.status !== 401) toast(e.message, true);
+    return;
+  }
+  // Where the requests are counted: the kind of source and which one.
+  const where = [
+    ...(st.kept ? [{ source: 'prometheus', id: '', label: t('sloStore') }] : []),
+    ...sources.filter(s => s.type === 'prometheus').map(s => ({ source: 'prometheus', id: s.id, label: t('sloProm', s.name) })),
+    ...sources.filter(s => s.type === 'elasticsearch').map(s => ({ source: 'elastic_apm', id: s.id, label: t('sloAPM', s.name) })),
+  ];
+  let at = o ? where.findIndex(w => w.source === o.source && w.id === (o.dataSource || '')) : 0;
+  // An SLO whose data source is gone still shows where it counted.
+  if (at < 0) at = where.push({ source: o.source, id: o.dataSource || '', label: t('exSourceGone') }) - 1;
+  if (!where.length) {
+    toast(t('sloNoSource'), true);
+    return;
+  }
+  const name = h('input', { type: 'text', value: o ? o.name : '', maxlength: '100', autocomplete: 'off', spellcheck: 'false' });
+  const source = h('select', null, where.map((w, i) => h('option', { value: String(i), selected: i === at }, w.label)));
+  const names = h('datalist', { id: 'slo-services' });
+  const service = h('input', { type: 'text', class: 'mono', list: 'slo-services', value: o ? o.service : '', maxlength: '300', autocomplete: 'off', spellcheck: 'false' });
+  const serviceHelp = h('span', { class: 'muted small-text' });
+  const target = h('input', { type: 'number', min: '0', max: '100', step: 'any', value: String(o ? o.target : 99.9) });
+  const targetHelp = h('span', { class: 'muted small-text' });
+  const days = o ? o.window : 30;
+  const windowSel = h('select', null, [...new Set([...SLO_WINDOWS, days])].sort((a, b) => a - b).map(n => h('option', { value: String(n), selected: n === days }, sloDays(n))));
+  const note = formNote();
+  const chosen = () => where[Number(source.value)];
+  const suggest = async () => {
+    const w = chosen();
+    serviceHelp.textContent = t(w.source === 'elastic_apm' ? 'sloServiceAPM' : 'sloServiceTraefik');
+    fill(names);
+    try {
+      const found = await sloServices(w.source, w.id);
+      if (chosen() === w) fill(names, found.map(n => h('option', { value: n })));
+    } catch {
+      // The name can still be typed.
+    }
+  };
+  const explain = () => {
+    const v = Number(target.value);
+    const ok = target.value !== '' && v > 0 && v < 100;
+    // When every request fails the burn rate is 1 / (1 - target).
+    const most = +(100 / (100 - v)).toFixed(9);
+    targetHelp.textContent = !ok ? '' : t('sloAllows', +((100 - v) * 100).toPrecision(6)) + (most <= 6 ? ' ' + t('sloNoAlert') : most <= 14.4 ? ' ' + t('sloNoCritical') : '');
+  };
+  source.addEventListener('change', suggest);
+  target.addEventListener('input', explain);
+  suggest();
+  explain();
+  const body = () => ({ name: name.value, service: service.value, target: Number(target.value), window: Number(windowSel.value), source: chosen().source, dataSource: chosen().id });
+  const buttons = [];
+  const busy = on => buttons.forEach(b => { b.disabled = on; });
+  const tryIt = async () => {
+    busy(true);
+    note.say(t('trying'));
+    try {
+      const r = await api('slos/try', { method: 'POST', body: body() });
+      const said = [];
+      if (r.sli != null) said.push(t('sloTried', sloPart(r.sli, 3), sloPart(r.remaining, 1)));
+      else if (!r.error) said.push(t('sloNoData') + ': ' + t('sloNoDataHelp'));
+      if (r.since) said.push(t('sloShort', span(ageOf(r.since)), sloDays(body().window)));
+      if (r.error) said.push('✗ ' + r.error);
+      note.say(said.join(' '), r.error || r.remaining <= 0 ? 'bad' : r.sli == null ? '' : 'ok');
+    } catch (e) {
+      if (e.status !== 401) note.say(e.message, 'bad');
+    }
+    busy(false);
+  };
+  const form = h('form', {
+    class: 'dialog wide',
+    onsubmit: async e => {
+      e.preventDefault();
+      busy(true);
+      try {
+        await api(o ? 'slos/' + enc(o.id) : 'slos?lang=' + enc(lang), { method: o ? 'PUT' : 'POST', body: body() });
+        close();
+        toast(t('sloSaved'));
+        refresh();
+      } catch (err) {
+        if (err.status !== 401) note.say(err.message, 'bad');
+        busy(false);
+      }
+    },
+  },
+  h('h2', null, o ? t('sloEdit') : t('sloNew')), h('p', { class: 'muted small-text' }, t('sloHint')),
+  h('div', { class: 'field-row' }, dialogField(t('sloName'), name), dialogField(t('sloSource'), source)),
+  h('label', { class: 'field' }, h('span', null, t('sloService')), service, names, serviceHelp),
+  h('div', { class: 'field-row' }, h('label', { class: 'field' }, h('span', null, t('sloTarget')), target, targetHelp), dialogField(t('sloWindow'), windowSel)),
+  note,
+  h('div', { class: 'dialog-actions' },
+    buttons[0] = button(t('sloTry'), tryIt),
+    h('span', { class: 'grow' }),
+    buttons[1] = button(t('cancel'), () => close()),
+    buttons[2] = h('button', { type: 'submit', class: 'btn primary' }, t('save'))));
+  const close = modal(form);
+  (o ? target : name).focus();
+}
+
+async function removeSLO(o) {
+  const ok = await ask({ title: t('sloRemoveTitle'), message: t('sloRemoveConfirm', o.name), confirm: t('dsRemove'), danger: true });
+  if (!ok) return;
+  try {
+    await api('slos/' + enc(o.id), { method: 'DELETE' });
+  } catch (e) {
+    if (e.status !== 401) toast(e.message, true);
+    return;
+  }
+  toast(t('sloRemoved'));
   refresh();
 }
 
@@ -9814,7 +10056,8 @@ function unitFormat(unit = ex.unit, queries = ex.queries) {
     case 'bytesSec': return v => signedBytes(v) + '/s';
     case 'seconds': return fmtSeconds;
     case 'ms': return v => fmtSeconds(v / 1000);
-    case 'percentUnit': return v => +(v * 100).toFixed(2) + '%';
+    // Almost all is not all: 99.996% is not rounded up to 100%.
+    case 'percentUnit': return v => (v > 0.999 && v < 1 ? Math.floor(+(v * 1e5).toFixed(4)) / 1000 : +(v * 100).toFixed(2)) + '%';
     case 'percent': return v => +v.toFixed(2) + '%';
     case 'perSec': return v => compact(v) + '/s';
   }
@@ -9994,7 +10237,7 @@ const DB_ROW = 64;
 const DB_GAP = 12;
 const DB_HEAD = 34;
 const DB_TYPES = ['graph', 'stat', 'table', 'logs', 'text'];
-const DB_REDUCE = ['last', 'mean', 'max', 'min', 'sum'];
+const DB_REDUCE = ['last', 'now', 'mean', 'max', 'min', 'sum'];
 const DB_REFRESH = [0, 30, 60, 300, 900];
 const DB_ALL = '$__all';
 const DB_RANGE = /^\d{1,3}[mhd]$/;
@@ -10523,6 +10766,12 @@ function cellOf(p) {
   return c;
 }
 
+// nowOnly tells whether a panel shows what is so at the end of its range,
+// and nothing older.
+function nowOnly(p) {
+  return p.type === 'stat' && p.reduce === 'now';
+}
+
 // runPanel reads a panel's queries, with steps that suit its width.
 async function runPanel(p, from, to, signal) {
   const cell = cellOf(p);
@@ -10534,7 +10783,10 @@ async function runPanel(p, from, to, signal) {
   for (const q of qs) q.legend = fillVars(q.legend, db.values, 'text');
   const interval = qs.length ? Math.min(...qs.map(queryInterval)) : ex.interval;
   const step = autoStep(from, to, interval, Math.max(120, Math.round((p.w / 12) * 600)));
-  const range = { from: Math.floor(from / step) * step, to: Math.floor(to / step) * step, step };
+  // What is so now is asked for now, not for the step before: that may be
+  // hours ago over some weeks.
+  const end = nowOnly(p) ? Math.floor(to) : Math.floor(to / step) * step;
+  const range = { from: end - (Math.floor(to / step) - Math.floor(from / step)) * step, to: end, step };
   cell.loading = true;
   if (cell.el) cell.el.classList.add('loading');
   try {
@@ -10762,6 +11014,10 @@ function graphContent(p, cell, height, { redraw, onZoom }) {
 
 // reduceValues is a series as one number.
 function reduceValues(values, how) {
+  if (how === 'now') {
+    const v = values[values.length - 1];
+    return typeof v === 'number' && Number.isFinite(v) ? v : null;
+  }
   if (how === 'sum') {
     let sum = 0;
     let n = 0;
@@ -10786,7 +11042,7 @@ function statLevel(v, warn, crit) {
 }
 
 function statContent(p, cell, height) {
-  const series = panelSeries(cell).slice(0, 24);
+  const series = panelSeries(cell).filter(s => !nowOnly(p) || reduceValues(s.values, 'now') != null).slice(0, 24);
   if (!series.length) return h('div', { class: 'empty-note' }, t('dbNoData'));
   const format = unitFormat(p.unit || 'auto', cell.qs);
   const one = series.length === 1;
@@ -10795,11 +11051,15 @@ function statContent(p, cell, height) {
   const size = one
     ? Math.max(18, Math.min(72, (height - (spark ? 44 : 0) - 18) * 0.6))
     : Math.max(14, Math.min(34, (height / Math.ceil(series.length / perRow)) * 0.4));
-  return h('div', { class: one ? 'db-stats one' : 'db-stats' }, series.map(s => {
-    const v = reduceValues(s.values, p.reduce || 'last');
-    const level = statLevel(v, p.warn, p.crit);
-    const value = h('div', { class: 'db-stat-value' }, v == null ? '—' : format(v));
+  const values = series.map(s => reduceValues(s.values, p.reduce || 'last'));
+  const texts = values.map(v => (v == null ? '—' : format(v)));
+  // The longest of them fits in its share of the panel's width.
+  const fit = 100 / (0.62 * Math.max(...texts.map(x => x.length)));
+  return h('div', { class: one ? 'db-stats one' : 'db-stats' }, series.map((s, i) => {
+    const level = statLevel(values[i], p.warn, p.crit);
+    const value = h('div', { class: 'db-stat-value' }, texts[i]);
     value.style.fontSize = size + 'px';
+    value.style.fontSize = 'min(' + size + 'px, ' + fit.toFixed(1) + 'cqw)';
     // A lone series of a query without labels needs no name.
     const named = s.q.legend || Object.keys(s.labels).some(k => k !== '__name__');
     return h('div', { class: level ? 'db-stat ' + level : 'db-stat', title: s.name },
