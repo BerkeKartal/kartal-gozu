@@ -171,6 +171,11 @@ func (m *Monitor) dataSource(all []settings.DataSource, o settings.SLO) (setting
 // measure tells how an SLO is doing now.
 func (m *Monitor) measure(ctx context.Context, o settings.SLO, now time.Time) Result {
 	res := Result{Time: now.UTC()}
+	// Settings that were changed by hand are not checked when they are read.
+	if err := o.Normalize(); err != nil {
+		res.Error = err.Error()
+		return res
+	}
 	d, err := m.dataSource(m.sources.List(), o)
 	if err != nil {
 		res.Error = err.Error()

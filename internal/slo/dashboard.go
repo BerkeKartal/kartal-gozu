@@ -89,9 +89,13 @@ func (m *Monitor) MakeDashboard(ctx context.Context, all *dashboard.Manager, lan
 	if d, err = all.Add(ctx, Dashboard(lang), user); err != nil {
 		return d, false, err
 	}
-	_, err = m.keeper.Update(ctx, func(s *settings.Settings) error {
+	if _, err = m.keeper.Update(ctx, func(s *settings.Settings) error {
 		s.SLODashboard = d.ID
 		return nil
-	})
-	return d, true, err
+	}); err != nil {
+		// Not known to be the SLOs', it would be made once more next time.
+		all.Remove(context.WithoutCancel(ctx), d.ID, func(settings.Dashboard) bool { return true })
+		return d, false, err
+	}
+	return d, true, nil
 }

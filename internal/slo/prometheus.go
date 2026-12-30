@@ -110,18 +110,21 @@ func (p prometheus) Counts(ctx context.Context, service string, at time.Time, wi
 	}
 	// Nothing of this service: is anything there of another? And is it read
 	// often enough to see a counter grow?
-	res, err = p.eval(ctx, "max(count_over_time("+traefikRequests+"["+span(window)+"]))", now, now, 1000)
-	if err != nil {
-		return Count{}, err
-	}
-	for _, s := range res.Series {
-		if v, ok := last(s.Values); ok && v >= 2 {
-			return Count{}, nil
-		} else if ok {
-			return Count{}, fmt.Errorf("Traefik's metrics were read only once in %s, and it takes two to see them grow: read them every minute or more often", span(window))
+	none := ErrNoSamples
+	for _, w := range lately(window) {
+		res, err = p.eval(ctx, "max(count_over_time("+traefikRequests+"["+span(w)+"]))", now, now, 1000)
+		if err != nil {
+			return Count{}, err
+		}
+		for _, s := range res.Series {
+			if v, ok := last(s.Values); ok && v >= 2 {
+				return Count{}, nil
+			} else if ok {
+				none = fmt.Errorf("Traefik's metrics were read only once in %s, and it takes two to see them grow: read them every minute or more often", span(w))
+			}
 		}
 	}
-	return Count{}, ErrNoSamples
+	return Count{}, none
 }
 
 // last is a series' value at the last step.

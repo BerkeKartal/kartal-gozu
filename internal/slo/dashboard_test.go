@@ -3,10 +3,12 @@ package slo
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/BerkeKartal/kartal-gozu/internal/dashboard"
 	"github.com/BerkeKartal/kartal-gozu/internal/query"
 	"github.com/BerkeKartal/kartal-gozu/internal/settings"
 	"github.com/BerkeKartal/kartal-gozu/internal/tsdb"
@@ -50,5 +52,32 @@ func TestTheDashboardShowsWhatIsKept(t *testing.T) {
 		if found, err := f.db.LabelValues(d.Variables[0].Label, f.now.Add(-time.Hour).UnixMilli(), f.now.UnixMilli(), tsdb.Match(sel.Matchers...)); err != nil || len(found) != 1 || found[0] != "Shop" {
 			t.Errorf("the SLOs to pick from: %v %v", found, err)
 		}
+	}
+}
+
+// full keeps the settings until they hold the SLOs' dashboard's ID, which
+// it has no room for.
+type full struct{ settings.Memory }
+
+func (full) Save(_ context.Context, s settings.Settings) error {
+	if s.SLODashboard != "" {
+		return errors.New("no room")
+	}
+	return nil
+}
+
+// A dashboard that is not known to be the SLOs' is not left behind: the
+// next try would make another.
+func TestADashboardThatCannotBeKept(t *testing.T) {
+	f := newMonitor(t, failing(0, 0, 0, 0, 0))
+	f.keeper = settings.NewKeeper(context.Background(), full{}, nil)
+	all := dashboard.New(f.keeper)
+	for range 2 {
+		if _, made, err := f.MakeDashboard(context.Background(), all, "en", "ada", false); err == nil || made {
+			t.Errorf("made %v, %v", made, err)
+		}
+	}
+	if l := all.List(); len(l) != 0 {
+		t.Errorf("%d dashboards are left behind", len(l))
 	}
 }

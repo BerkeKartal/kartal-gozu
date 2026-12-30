@@ -26,9 +26,16 @@ type told struct {
 	errs   map[time.Duration]error
 	since  time.Time
 	asked  int
+	// wait is what happens before an answer, if anything does.
+	wait func(ctx context.Context) error
 }
 
-func (s *told) Counts(_ context.Context, _ string, _ time.Time, w time.Duration) (Count, error) {
+func (s *told) Counts(ctx context.Context, _ string, _ time.Time, w time.Duration) (Count, error) {
+	if s.wait != nil {
+		if err := s.wait(ctx); err != nil {
+			return Count{}, err
+		}
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.asked++
@@ -384,6 +391,114 @@ func TestCountsAreCached(t *testing.T) {
 	}
 	if n := len(c.cache.all); n > 3 {
 		t.Errorf("%d answers are kept, also old ones", n)
+	}
+}
+
+// That a service had no traffic over a long window is not kept for long:
+// its first requests are to be seen soon.
+func TestNoTrafficIsNotKeptForLong(t *testing.T) {
+	for _, none := range []error{nil, ErrNoSamples} {
+		src := &told{errs: map[time.Duration]error{month: none}}
+		c := cachedSource{src, newCache(), settings.DataSource{}}
+		if n, err := c.Counts(context.Background(), "shop", end, month); err != none || n.Total() != 0 {
+			t.Fatal(n, err)
+		}
+		src.errs, src.counts = nil, map[time.Duration]Count{month: {Good: 5}}
+		if n, err := c.Counts(context.Background(), "shop", end.Add(time.Minute), month); err != nil || n.Good != 5 {
+			t.Errorf("a minute after %v: %v %v", none, n, err)
+		}
+	}
+}
+
+// SLOs of one service that are measured at the same time ask once.
+func TestTheSameQuestionIsAskedOnce(t *testing.T) {
+	const askers = 4
+	src := failing(1, 1, 1, 1, 1)
+	all := newCache()
+	begun, answer := make(chan bool, askers), make(chan bool)
+	src.wait = func(context.Context) error { begun <- true; <-answer; return nil }
+	ask := func(ctx context.Context) (Count, error) {
+		return cachedSource{src, all, settings.DataSource{}}.Counts(ctx, "shop", end, month)
+	}
+	got := make(chan Count, askers)
+	for range askers {
+		go func() { n, _ := ask(context.Background()); got <- n }()
+	}
+	<-begun
+	// One that does not want to know any more does not wait for it.
+	gone, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := ask(gone); !errors.Is(err, context.Canceled) {
+		t.Errorf("after it was given up: %v", err)
+	}
+	close(answer)
+	for range askers {
+		if n := <-got; n.Bad != 1 {
+			t.Errorf("one got %v", n)
+		}
+	}
+	if src.asked != 1 {
+		t.Errorf("asked %d times", src.asked)
+	}
+	// Given up by the one that asked, it is asked again for the others.
+	src = failing(1, 1, 1, 1, 1)
+	first := true
+	src.wait = func(ctx context.Context) error {
+		if first {
+			first = false
+			begun <- true
+			<-ctx.Done()
+			return ctx.Err()
+		}
+		return nil
+	}
+	all = newCache()
+	for len(begun) > 0 {
+		<-begun
+	}
+	gone, cancel = context.WithCancel(context.Background())
+	go func() { ask(gone); got <- Count{} }()
+	<-begun
+	go func() { n, _ := ask(context.Background()); got <- n }()
+	time.Sleep(10 * time.Millisecond)
+	cancel()
+	if a, b := <-got, <-got; a.Bad+b.Bad != 1 {
+		t.Errorf("after the first gave up: %v %v", a, b)
+	}
+}
+
+// A source that takes too long is said to, in words.
+func TestASourceThatDoesNotAnswer(t *testing.T) {
+	src := failing(1, 1, 1, 1, 1)
+	src.wait = func(ctx context.Context) error { <-ctx.Done(); return fmt.Errorf("the source: %w", ctx.Err()) }
+	ctx, cancel := context.WithTimeout(context.Background(), time.Millisecond)
+	defer cancel()
+	c := cachedSource{src, newCache(), settings.DataSource{}}
+	if _, err := c.Counts(ctx, "shop", end, time.Hour); err == nil || err.Error() != "the source did not answer in time" {
+		t.Errorf("%v", err)
+	}
+}
+
+// Settings changed by hand are not checked when they are read: an SLO that
+// could not be saved so says what is wrong with it.
+func TestAnSLOWrittenByHand(t *testing.T) {
+	f := newMonitor(t, failing(1, 1, 1, 1, 1))
+	if _, err := f.keeper.Update(context.Background(), func(s *settings.Settings) error {
+		s.SLOs = []settings.SLO{
+			{ID: "a", Name: "All of them", Service: "shop", Target: 100, Window: 30, Source: settings.SLOPrometheus},
+			{ID: "b", Name: "No window", Service: "shop", Target: 99.9, Source: settings.SLOPrometheus},
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	f.Round(context.Background())
+	l := f.List()
+	if r := l[0].Last; r == nil || !strings.Contains(r.Error, "below 100 percent") || r.SLI != nil {
+		t.Errorf("a target of 100: %+v", r)
+	}
+	if r := l[1].Last; r == nil || r.Error != "" || r.SLI == nil || *r.SLI != 0.999 {
+		t.Errorf("without a window: %+v", r)
 	}
 }
 

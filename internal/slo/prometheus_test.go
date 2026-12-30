@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/BerkeKartal/kartal-gozu/internal/datasource"
+	"github.com/BerkeKartal/kartal-gozu/internal/query"
 	"github.com/BerkeKartal/kartal-gozu/internal/settings"
 	"github.com/BerkeKartal/kartal-gozu/internal/tsdb"
 )
@@ -203,5 +204,33 @@ func TestPrometheusFailures(t *testing.T) {
 			t.Errorf("%s: %+v %v", name, n, err)
 		}
 		srv.Close()
+	}
+}
+
+// Whether the source has anything at all is seen in the last hour: a
+// service without traffic does not make it read what it has of all
+// services over a month, unless it stopped.
+func TestNoTrafficCostsLittle(t *testing.T) {
+	db := store(t, 2*24*60, func(m int) []tsdb.Sample {
+		return []tsdb.Sample{requests("t1", "shop", "200", float64(m))}
+	})
+	var asked []string
+	src := Store(db).(prometheus)
+	eval := src.eval
+	src.eval = func(ctx context.Context, q string, start, end, step int64) (*query.Result, error) {
+		asked = append(asked, q)
+		return eval(ctx, q, start, end, step)
+	}
+	for _, x := range []struct {
+		after time.Duration
+		whole bool
+	}{{0, false}, {3 * time.Hour, true}} {
+		asked = nil
+		if n, err := src.Counts(context.Background(), "nobody", end.Add(x.after), month); n != (Count{}) || err != nil {
+			t.Errorf("%v later: %v %v", x.after, n, err)
+		}
+		if whole := strings.Contains(strings.Join(asked, "\n"), traefikRequests+"[30d]"); whole != x.whole {
+			t.Errorf("%v later it asked %q", x.after, asked)
+		}
 	}
 }

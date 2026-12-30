@@ -913,7 +913,8 @@ The results are kept in the metric store as `kartal_slo_sli`,
 `kartal_slo_budget_remaining` (both 0 to 1) and `kartal_slo_burn_rate`
 (with a `window`: `5m`, `30m`, `1h` or `6h`), with the labels `slo` and
 `service`. The first SLO brings a [dashboard](#dashboards) of them along, to
-be changed like any other. Their history begins when the SLO is added.
+be changed like any other. Their history begins when the SLO is added, and
+again when it gets another name.
 
 As all metrics, SLOs are for the admins of every cluster and namespace; their
 alerts are seen as those of the log rules are. At most 50; they are kept with

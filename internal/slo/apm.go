@@ -76,13 +76,15 @@ func (a apm) Counts(ctx context.Context, service string, at time.Time, window ti
 		return n, nil
 	}
 	// Nothing of this service: is anything there of another?
-	res, err = a.series(ctx, datasource.ESQuery{}, at, window)
-	if err != nil {
-		return Count{}, err
-	}
-	for _, s := range res.Series {
-		if v, ok := last(s.Values); ok && v > 0 {
-			return Count{}, nil
+	for _, w := range lately(window) {
+		res, err = a.series(ctx, datasource.ESQuery{}, at, w)
+		if err != nil {
+			return Count{}, err
+		}
+		for _, s := range res.Series {
+			if v, ok := last(s.Values); ok && v > 0 {
+				return Count{}, nil
+			}
 		}
 	}
 	return Count{}, ErrNoSamples

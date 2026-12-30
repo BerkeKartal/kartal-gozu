@@ -25,22 +25,40 @@ type Source interface {
 // what fills it stopped, or never began. That is not a lack of traffic.
 var ErrNoSamples = errors.New("the source has no request of any service in this window")
 
+// lately are the windows to look for other services in: mostly the last
+// hour tells enough, and all services over a month are a lot to read.
+func lately(window time.Duration) []time.Duration {
+	if window <= time.Hour {
+		return []time.Duration{window}
+	}
+	return []time.Duration{time.Hour, window}
+}
+
 const (
 	// queryTimeout bounds each question to a source.
 	queryTimeout = 20 * time.Second
 	// What was counted is good for a while, a longer one for longer
-	// windows, which change less and cost the source more.
+	// windows, which change less and cost the source more. That there was
+	// nothing is not: it changes with the first request.
 	shortTTL = 30 * time.Second
 	longTTL  = 5 * time.Minute
 	longFrom = 24 * time.Hour
 )
 
 // cache keeps what sources answered for a short while: SLOs of the same
-// service share it, and trying one again costs the source nothing.
-// Failures are not kept.
+// service share it, also those that are measured at the same time, and
+// trying one again costs the source nothing. Failures are not kept.
 type cache struct {
 	mu  sync.Mutex
 	all map[cacheKey]cached
+	// asked are the questions being asked now.
+	asked map[cacheKey]*question
+}
+
+// question is one being asked; its answer is there when done is closed.
+type question struct {
+	done   chan struct{}
+	answer cached
 }
 
 type cacheKey struct {
@@ -58,18 +76,62 @@ type cached struct {
 	err   error
 }
 
-func newCache() *cache { return &cache{all: map[cacheKey]cached{}} }
+func newCache() *cache {
+	return &cache{all: map[cacheKey]cached{}, asked: map[cacheKey]*question{}}
+}
 
-func (c *cache) get(k cacheKey, at time.Time) (cached, bool) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	x, ok := c.all[k]
-	return x, ok && fresh(k, x, at)
+// ask gives a question's answer: the one that is kept, the one somebody
+// else is waiting for, or that of f, which has queryTimeout for it.
+func (c *cache) ask(ctx context.Context, k cacheKey, at time.Time, f func(context.Context) cached) cached {
+	for {
+		c.mu.Lock()
+		if x, ok := c.all[k]; ok && fresh(k, x, at) {
+			c.mu.Unlock()
+			return x
+		}
+		q := c.asked[k]
+		if q == nil {
+			q = &question{done: make(chan struct{}), answer: cached{err: context.Canceled}}
+			c.asked[k] = q
+			c.mu.Unlock()
+			return c.answer(ctx, k, q, f)
+		}
+		c.mu.Unlock()
+		select {
+		case <-q.done:
+		case <-ctx.Done():
+			return cached{err: ctx.Err()}
+		}
+		// Whoever asked may have given up, which is not the source's answer.
+		if !errors.Is(q.answer.err, context.Canceled) {
+			return q.answer
+		}
+	}
+}
+
+func (c *cache) answer(ctx context.Context, k cacheKey, q *question, f func(context.Context) cached) cached {
+	defer func() {
+		c.mu.Lock()
+		delete(c.asked, k)
+		c.mu.Unlock()
+		close(q.done)
+	}()
+	ctx, cancel := context.WithTimeout(ctx, queryTimeout)
+	defer cancel()
+	x := f(ctx)
+	switch {
+	case x.err == nil || errors.Is(x.err, ErrNoSamples):
+		c.put(k, x)
+	case errors.Is(ctx.Err(), context.DeadlineExceeded):
+		x.err = errors.New("the source did not answer in time")
+	}
+	q.answer = x
+	return x
 }
 
 func fresh(k cacheKey, x cached, at time.Time) bool {
 	ttl := shortTTL
-	if k.window >= longFrom {
+	if nothing := x.count == (Count{}) && x.since.IsZero(); k.window >= longFrom && !nothing {
 		ttl = longTTL
 	}
 	age := at.Sub(x.at)
@@ -96,29 +158,17 @@ type cachedSource struct {
 }
 
 func (s cachedSource) Counts(ctx context.Context, service string, at time.Time, window time.Duration) (Count, error) {
-	k := cacheKey{s.data, "counts", service, window}
-	if x, ok := s.cache.get(k, at); ok {
-		return x.count, x.err
-	}
-	ctx, cancel := context.WithTimeout(ctx, queryTimeout)
-	defer cancel()
-	n, err := s.Source.Counts(ctx, service, at, window)
-	if err == nil || errors.Is(err, ErrNoSamples) {
-		s.cache.put(k, cached{at: at, count: n, err: err})
-	}
-	return n, err
+	x := s.cache.ask(ctx, cacheKey{s.data, "counts", service, window}, at, func(ctx context.Context) cached {
+		n, err := s.Source.Counts(ctx, service, at, window)
+		return cached{at: at, count: n, err: err}
+	})
+	return x.count, x.err
 }
 
 func (s cachedSource) Since(ctx context.Context, service string, at time.Time, window time.Duration) (time.Time, error) {
-	k := cacheKey{s.data, "since", service, window}
-	if x, ok := s.cache.get(k, at); ok {
-		return x.since, nil
-	}
-	ctx, cancel := context.WithTimeout(ctx, queryTimeout)
-	defer cancel()
-	since, err := s.Source.Since(ctx, service, at, window)
-	if err == nil {
-		s.cache.put(k, cached{at: at, since: since})
-	}
-	return since, err
+	x := s.cache.ask(ctx, cacheKey{s.data, "since", service, window}, at, func(ctx context.Context) cached {
+		since, err := s.Source.Since(ctx, service, at, window)
+		return cached{at: at, since: since, err: err}
+	})
+	return x.since, x.err
 }
