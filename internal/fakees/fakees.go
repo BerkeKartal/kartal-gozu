@@ -1,6 +1,7 @@
 // Package fakees is a small Elasticsearch for the demo and the tests: it
-// holds the logs of the demo's web apps, made up from the time as they are
-// asked for, and answers the searches Explore makes.
+// holds the logs of the demo's web apps and what an APM counted of its
+// services, made up from the time as they are asked for, and answers the
+// searches Explore and the SLOs make.
 package fakees
 
 import (
@@ -15,7 +16,8 @@ import (
 	"time"
 )
 
-// Server answers as an Elasticsearch 8 with one index, logs-demo.
+// Server answers as an Elasticsearch 8 with the index logs-demo and the
+// data stream metrics-apm.transaction.1m-default.
 type Server struct {
 	// Now can be replaced in tests.
 	Now func() time.Time
@@ -41,6 +43,7 @@ var paths = []string{"/api/orders", "/api/orders/{id}", "/api/cart", "/api/produ
 // doc is a log line, made up from when and where it was written.
 type doc struct {
 	t      int64 // Unix milliseconds
+	n      int64 // _doc_count, if it has one
 	fields map[string]any
 	flat   map[string]string
 }
@@ -99,6 +102,15 @@ func makeDoc(t time.Time, ns, pod string) doc {
 	flat := map[string]string{}
 	flatten("", fields, flat)
 	return doc{t: t.UnixMilli(), fields: fields, flat: flat}
+}
+
+// logDocs are the lines that the pods wrote at a moment.
+func logDocs(t time.Time) []doc {
+	out := make([]doc, 0, len(pods))
+	for _, p := range pods {
+		out = append(out, makeDoc(t, p.ns, p.pod))
+	}
+	return out
 }
 
 func flatten(prefix string, v any, out map[string]string) {
@@ -174,11 +186,12 @@ func (s *Server) count(w http.ResponseWriter, r *http.Request) {
 		fail(w, err.Error())
 		return
 	}
-	docs, err := s.matching(body)
+	docs, err := s.matching(indexOf(r), body)
 	if err != nil {
 		fail(w, err.Error())
 		return
 	}
+	// Documents, whatever their _doc_count, as the total of a search is.
 	json.NewEncoder(w).Encode(map[string]any{"count": len(docs)})
 }
 
@@ -190,7 +203,7 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 		fail(w, err.Error())
 		return
 	}
-	docs, err := s.matching(body)
+	docs, err := s.matching(indexOf(r), body)
 	if err != nil {
 		fail(w, err.Error())
 		return
@@ -218,8 +231,14 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 	json.NewEncoder(w).Encode(out)
 }
 
+// indexOf is the index pattern a request is to.
+func indexOf(r *http.Request) string {
+	index, _, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/")
+	return index
+}
+
 // matching are the documents a request's filters keep, oldest first.
-func (s *Server) matching(body request) ([]doc, error) {
+func (s *Server) matching(index string, body request) ([]doc, error) {
 	now := s.now()
 	from, to := now.Add(-keep).UnixMilli(), now.UnixMilli()
 	var match []func(doc) bool
@@ -255,11 +274,13 @@ func (s *Server) matching(body request) ([]doc, error) {
 			}
 		}
 	}
+	step, at := every.Milliseconds(), logDocs
+	if isAPM(index) {
+		step, at = apmEvery.Milliseconds(), apmDocs
+	}
 	var docs []doc
-	start := (from + every.Milliseconds() - 1) / every.Milliseconds() * every.Milliseconds()
-	for t := start; t <= to; t += every.Milliseconds() {
-		for _, p := range pods {
-			d := makeDoc(time.UnixMilli(t), p.ns, p.pod)
+	for t := (from + step - 1) / step * step; t <= to; t += step {
+		for _, d := range at(time.UnixMilli(t)) {
 			ok := true
 			for _, m := range match {
 				if !m(d) {
@@ -320,7 +341,7 @@ func aggregate(specs map[string]json.RawMessage, docs []doc) (map[string]any, er
 			}
 			var buckets []any
 			for k := bucket(h.ExtendedBounds.Min); k <= h.ExtendedBounds.Max; k += ms {
-				b := map[string]any{"key": k, "doc_count": len(byKey[k])}
+				b := map[string]any{"key": k, "doc_count": weigh(byKey[k])}
 				if sub != nil {
 					inner, err := aggregate(sub, byKey[k])
 					if err != nil {
@@ -350,14 +371,14 @@ func aggregate(specs map[string]json.RawMessage, docs []doc) (map[string]any, er
 				keys = append(keys, k)
 			}
 			sort.Slice(keys, func(i, j int) bool {
-				if len(groups[keys[i]]) != len(groups[keys[j]]) {
-					return len(groups[keys[i]]) > len(groups[keys[j]])
+				if a, b := weigh(groups[keys[i]]), weigh(groups[keys[j]]); a != b {
+					return a > b
 				}
 				return keys[i] < keys[j]
 			})
 			var buckets []any
 			for _, k := range keys[:min(len(keys), max(t.Size, 1))] {
-				b := map[string]any{"key": k, "doc_count": len(groups[k])}
+				b := map[string]any{"key": k, "doc_count": weigh(groups[k])}
 				if sub != nil {
 					inner, err := aggregate(sub, groups[k])
 					if err != nil {
