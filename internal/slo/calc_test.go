@@ -75,7 +75,7 @@ func TestSeverity(t *testing.T) {
 		{"both alerts", r(100), r(100), r(100), r(100), 0, "critical", true, "100 times"},
 		{"critical though the slow windows are unknown", r(20), r(20), none, none, 6 * time.Hour, "critical", true, ""},
 		{"an unknown window", none, r(20), r(1), r(1), 5 * time.Minute, "", false, ""},
-		{"a warning though the fast windows are unknown", none, r(20), r(7), r(7), 5 * time.Minute, "warning", true, ""},
+		{"a warning, or worse: a fast window is unknown", none, r(20), r(7), r(7), 5 * time.Minute, "warning", false, ""},
 	} {
 		burns := []Burn{{Window: 5 * time.Minute, Rate: x.m5}, {Window: time.Hour, Rate: x.h1},
 			{Window: 30 * time.Minute, Rate: x.m30}, {Window: 6 * time.Hour, Rate: x.h6}}

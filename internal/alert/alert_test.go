@@ -744,6 +744,28 @@ func TestSecurityAlerts(t *testing.T) {
 	}
 }
 
+// The SLOs' alerts are their own as well.
+func TestSLOAlertsAreTheirOwn(t *testing.T) {
+	m := NewManager(0, nil, &recorder{})
+	now := time.Now()
+	m.ObserveSLOs([]Alert{{Severity: critical, Object: "Shop", Detail: "burns"}, {Severity: warning, Object: "Search", Detail: "burns"}}, nil, now)
+	m.ObserveLogs([]Alert{{Severity: warning, Object: "Shop", Detail: "42 lines"}}, nil, now)
+	m.ObserveChecks(nil, now)
+	m.ObserveRegistry(nil, now)
+	if n := m.ActiveCount("", nil); n != 3 {
+		t.Fatalf("%d alerts, want the SLOs' two and the log rule's", n)
+	}
+	// One could not be measured, the other is well again.
+	m.ObserveSLOs(nil, []string{"Shop"}, now)
+	if a := m.State().Active; len(a) != 2 || m.ActiveCount("", func(a Alert) bool { return a.Kind == SLOBurn && a.Object == "Shop" }) != 1 {
+		t.Errorf("active: %+v", a)
+	}
+	m.ObserveSLOs(nil, nil, now)
+	if n := m.ActiveCount("", nil); n != 1 {
+		t.Errorf("%d alerts, want the log rule's", n)
+	}
+}
+
 // The image registry's alerts belong to no cluster either, and neither the
 // checks nor the log rules replace them; while it cannot be reached, its
 // other alerts stay.
@@ -771,7 +793,7 @@ func TestRegistryAlertsAreTheirOwn(t *testing.T) {
 // line would start with nothing.
 func TestEveryKindHasATitle(t *testing.T) {
 	kinds := []string{"AgentOffline", "NodeNotReady", "NodePressure", "PodFailing", "WorkloadDegraded", "JobFailed",
-		"VolumeClaimUnbound", "VolumeFilling", "NodeDiskFilling", "CertificateExpiring", "URLDown", MetricLimit, LogLimit,
+		"VolumeClaimUnbound", "VolumeFilling", "NodeDiskFilling", "CertificateExpiring", "URLDown", MetricLimit, LogLimit, SLOBurn,
 		RolloutStuck, AgentVersion, RegistryUnreachable, RegistryMetadata, RegistryJobFailed, RegistryDamaged, RegistryQuota,
 		RegistryVulnerableRunning, RegistryStoreFull, RegistryStoreProblem, SecurityFinding, AppFinding, BackupFailed, BackupLate, RestoreFailed,
 		ReplicaBehind, ReplicaMissing, DatabaseUnwatched}

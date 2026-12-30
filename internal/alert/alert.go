@@ -76,6 +76,7 @@ var titles = map[string]string{
 	"URLDown":                 "Address not answering",
 	"MetricLimit":             "Metric past its limit",
 	"LogLimit":                "Log lines past their limit",
+	SLOBurn:                   "Error budget burning",
 	RegistryUnreachable:       "Image registry unreachable",
 	RegistryMetadata:          "Image registry cannot save its metadata",
 	RegistryJobFailed:         "Image registry job failed",
@@ -574,9 +575,9 @@ func (m *Manager) ObserveChecks(alerts []Alert, now time.Time) {
 		a.Cluster = ""
 		found[a.key()] = a
 	}
-	// The log rules' and the image registry's alerts belong to no cluster
-	// either, and are not the checks'.
-	m.update("", found, func(a *Alert) bool { return a.Kind != LogLimit && !IsRegistry(a.Kind) }, false, now)
+	// The alerts of the log rules, the SLOs and the image registry belong to
+	// no cluster either, and are not the checks'.
+	m.update("", found, func(a *Alert) bool { return a.Kind != LogLimit && a.Kind != SLOBurn && !IsRegistry(a.Kind) }, false, now)
 }
 
 // LogLimit is the kind of alert for a log rule: more lines match it than
@@ -593,6 +594,22 @@ func (m *Manager) ObserveLogs(alerts []Alert, unsure []string, now time.Time) {
 		found[a.key()] = a
 	}
 	m.update("", found, func(a *Alert) bool { return a.Kind == LogLimit && !slices.Contains(unsure, a.Object) }, false, now)
+}
+
+// SLOBurn is the kind of alert for an SLO whose error budget burns too
+// fast.
+const SLOBurn = "SLOBurn"
+
+// ObserveSLOs replaces the alerts of the SLOs, which belong to no cluster
+// either. unsure names the SLOs that could not be measured: their alerts
+// stay as they are, neither raised nor resolved.
+func (m *Manager) ObserveSLOs(alerts []Alert, unsure []string, now time.Time) {
+	found := map[string]Alert{}
+	for _, a := range alerts {
+		a.Cluster, a.Kind = "", SLOBurn
+		found[a.key()] = a
+	}
+	m.update("", found, func(a *Alert) bool { return a.Kind == SLOBurn && !slices.Contains(unsure, a.Object) }, false, now)
 }
 
 // MetricLimit is the kind of alert for a watched metric past its limit.
@@ -770,7 +787,7 @@ func (m *Manager) AgentStatus(cluster string, online bool, lastSeen, now time.Ti
 // update replaces a cluster's alerts of the kinds owns selects with found,
 // then sends what became due. complete says found is all there is to know,
 // as a snapshot is; what looks at one thing after another (the address
-// checks, the watches, the log rules) has not seen everything right after
+// checks, the watches, the log rules, the SLOs) has not seen everything right after
 // a restart, so the alerts read from the file that it has not found yet
 // are kept a while (restoreHold) rather than called resolved.
 func (m *Manager) update(cluster string, found map[string]Alert, owns func(*Alert) bool, complete bool, now time.Time) {

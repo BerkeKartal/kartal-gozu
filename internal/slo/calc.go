@@ -87,7 +87,8 @@ type Burn struct {
 }
 
 // Severity is the alert that burn rates make: critical, warning, or empty.
-// sure is false when a window that could have made one is unknown.
+// sure is false when a window that could have made one, or a worse one, is
+// unknown.
 func Severity(burns []Burn) (severity, detail string, sure bool) {
 	rate := map[time.Duration]Burn{}
 	for _, b := range burns {
@@ -98,7 +99,7 @@ func Severity(burns []Burn) (severity, detail string, sure bool) {
 		long, short := rate[l.long], rate[l.short]
 		if past(long, l.above) && past(short, l.above) {
 			return l.severity, fmt.Sprintf("the error budget burns %s times too fast over %s and %s times over %s, more than %s",
-				number(*long.Rate), span(l.long), number(*short.Rate), span(l.short), number(l.above)), true
+				number(*long.Rate), span(l.long), number(*short.Rate), span(l.short), number(l.above)), sure
 		}
 		if unknown(rate, l.long) || unknown(rate, l.short) {
 			sure = false
