@@ -863,8 +863,8 @@ it is saved:
 
 | | |
 |---|---|
-| Requests counted in | Traefik's metrics, in the server's own [metric store](#metric-store) or a Prometheus data source; or Elastic APM, in an Elasticsearch data source |
-| Service | as the source names it, picked from those it has. In Traefik's names `*` is anything between two dashes: an IngressRoute's service ends in a hash that changes with the route's rule, so `shop-web-*@kubernetescrd` goes on counting after a change |
+| Requests counted in | Traefik's metrics, in the server's own [metric store](#metric-store) or a Prometheus data source; Elastic APM, in an Elasticsearch data source; or a MinIO's own metrics, in the metric store |
+| Service | as the source names it, picked from those it has. In Traefik's names `*` is anything between two dashes: an IngressRoute's service ends in a hash that changes with the route's rule, so `shop-web-*@kubernetescrd` goes on counting after a change. A MinIO goes by its namespace and workload, such as `storage/minio`, or `production/storage/minio` for that of one cluster only |
 | Target | above 0 and below 100 percent: at 100 there is no error budget |
 | Window | 1 to 90 days, 30 by default |
 
@@ -878,6 +878,15 @@ Requests are counted, not sampled:
   there stands for as many transactions as its `_doc_count` says. The traces
   are never counted, as they may be sampled. The data source's user needs to
   read that index, and nothing else.
+- **MinIO**: `minio_s3_requests_total`; those answered with a 5xx are bad, as
+  `minio_s3_requests_5xx_errors_total` counts them. Apps mostly ask a MinIO
+  from within its cluster, past any Traefik; here those requests count too.
+  Start the MinIO with `MINIO_PROMETHEUS_AUTH_TYPE=public` and have the metric
+  store collect `/minio/v2/metrics/cluster` at its API port, 9000. Where
+  several pods make up one MinIO, each tells of all of them: the shares stay
+  right, and the numbers of requests are that many times too high. A MinIO
+  that is down counts nothing, neither good nor bad: the SLO then says that it
+  has no metrics, and the pod's own alert tells of the rest.
 
 With the error rate being bad / (good + bad), and what is allowed 1 − target:
 
@@ -2252,7 +2261,7 @@ is the least role a call needs. In the table, `{c}` is the cluster name.
 | DELETE | `/api/v1/logrules/{id}` | admin | Removes a rule and its alert |
 | POST | `/api/v1/logrules/try` | admin | Same body; counts the lines once, without saving anything |
 | GET | `/api/v1/slos` | admin everywhere | The SLOs with how each was doing when last measured |
-| POST | `/api/v1/slos` | admin everywhere | Body: `{"name", "service", "target", "window", "source", "dataSource"}`; adds an SLO (`target` in percent, `window` in days, `source` is `prometheus` or `elastic_apm`, `dataSource` a data source's ID, empty for the server's own metric store) |
+| POST | `/api/v1/slos` | admin everywhere | Body: `{"name", "service", "target", "window", "source", "dataSource"}`; adds an SLO (`target` in percent, `window` in days, `source` is `prometheus`, `elastic_apm` or `minio`, `dataSource` a data source's ID, empty for the server's own metric store, as always for `minio`) |
 | PUT | `/api/v1/slos/{id}` | admin everywhere | Same body; changes an SLO |
 | DELETE | `/api/v1/slos/{id}` | admin everywhere | Removes an SLO and its alert |
 | POST | `/api/v1/slos/try` | admin everywhere | Same body; measures it once, without saving anything |

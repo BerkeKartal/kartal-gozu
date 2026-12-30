@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"math"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/BerkeKartal/kartal-gozu/internal/settings"
@@ -14,14 +16,17 @@ import (
 // SLOs measured.
 const sloHistory = 8 * 24 * time.Hour
 
-// demoService is a service behind the demo's Traefik. fails is the part of
-// its requests that is answered with a 5xx so long before the demo began,
-// or after it, when ago is below zero.
+// demoService is a service behind the demo's Traefik, or the MinIO of a
+// team, that apps ask directly. fails is the part of its requests that is
+// answered with a 5xx so long before the demo began, or after it, when ago
+// is below zero.
 type demoService struct {
 	name   string
+	slo    string // the name of its SLO
+	minio  bool
 	minute float64 // requests a minute, at noon
 	fails  func(ago time.Duration) float64
-	// What it answered so far, as Traefik counts it.
+	// What it answered so far.
 	good, bad float64
 }
 
@@ -39,7 +44,7 @@ type demoTraefik struct {
 func newDemoTraefik(now time.Time) *demoTraefik {
 	return &demoTraefik{began: now, last: now.Add(-sloHistory), totals: map[string][]slo.Count{}, services: []*demoService{
 		// Well, but for two short outages.
-		{name: "shop-web-0123456789abcdef0123@kubernetescrd", minute: 900, fails: func(ago time.Duration) float64 {
+		{name: "shop-web-0123456789abcdef0123@kubernetescrd", slo: "Shop", minute: 900, fails: func(ago time.Duration) float64 {
 			switch {
 			case ago > 130*time.Hour && ago < 131*time.Hour:
 				return 0.12
@@ -49,14 +54,21 @@ func newDemoTraefik(now time.Time) *demoTraefik {
 			return 0.0002
 		}},
 		// It began to fail an hour and a half before the demo.
-		{name: "shop-checkout-5b1d60c1f2a94e7788aa@kubernetescrd", minute: 220, fails: func(ago time.Duration) float64 {
+		{name: "shop-checkout-5b1d60c1f2a94e7788aa@kubernetescrd", slo: "Checkout", minute: 220, fails: func(ago time.Duration) float64 {
 			if ago < 90*time.Minute {
 				return 0.09
 			}
 			return 0.0008
 		}},
 		// Nobody asks it anything any more.
-		{name: "shop-reports-0c9e4d7a61b25f8830dd@kubernetescrd"},
+		{name: "shop-reports-0c9e4d7a61b25f8830dd@kubernetescrd", slo: "Reports"},
+		// Its disk was full for a while.
+		{name: "team-05/minio", slo: "Files", minio: true, minute: 40, fails: func(ago time.Duration) float64 {
+			if ago > 75*time.Hour && ago < 76*time.Hour {
+				return 0.4
+			}
+			return 0
+		}},
 	}}
 }
 
@@ -72,6 +84,10 @@ func (d *demoTraefik) until(at time.Time) []tsdb.Sample {
 			bad := n * s.fails(d.began.Sub(at))
 			s.good, s.bad = s.good+n-bad, s.bad+bad
 		}
+		if s.minio {
+			out = append(out, s.asMinIO(d.began)...)
+			continue
+		}
 		for code, v := range map[string]float64{"200": math.Floor(s.good), "502": math.Floor(s.bad)} {
 			out = append(out, tsdb.Sample{Type: "counter", Value: v, Labels: tsdb.FromMap("traefik_service_requests_total", map[string]string{
 				"cluster": "production", "namespace": "traefik", "pod": "traefik-6c9f7d", "service": s.name, "code": code, "method": "GET", "protocol": "http"})})
@@ -80,14 +96,34 @@ func (d *demoTraefik) until(at time.Time) []tsdb.Sample {
 	return out
 }
 
-// demoSLOs are the demo's SLOs: well, burning, in Elastic APM, and one
-// without traffic.
+// asMinIO is what a MinIO tells of its requests at /minio/v2/metrics/cluster.
+func (s *demoService) asMinIO(began time.Time) []tsdb.Sample {
+	ns, name, _ := strings.Cut(s.name, "/")
+	sample := func(metric, typ, api string, v float64) tsdb.Sample {
+		l := map[string]string{"cluster": "production", "namespace": ns, "pod": name + "-0", "workload": "StatefulSet/" + name, "server": "127.0.0.1:9000"}
+		if api != "" {
+			l["api"] = api
+		}
+		return tsdb.Sample{Type: typ, Value: v, Labels: tsdb.FromMap(metric, l)}
+	}
+	puts := (s.good + s.bad) / 4
+	return []tsdb.Sample{
+		sample("minio_node_process_starttime_seconds", "gauge", "", float64(began.Add(-sloHistory-24*time.Hour).Unix())),
+		sample("minio_s3_requests_total", "counter", "getobject", math.Floor(3*puts)),
+		sample("minio_s3_requests_total", "counter", "putobject", math.Floor(puts)),
+		sample("minio_s3_requests_5xx_errors_total", "counter", "putobject", math.Floor(s.bad)),
+	}
+}
+
+// demoSLOs are the demo's SLOs: well, burning, in Elastic APM, one without
+// traffic, and one of a MinIO.
 func demoSLOs(esID string) []settings.SLO {
 	return []settings.SLO{
 		{Name: "Shop", Service: "shop-web-*@kubernetescrd", Target: 99.8, Window: 30, Source: settings.SLOPrometheus},
 		{Name: "Checkout", Service: "shop-checkout-*@kubernetescrd", Target: 99.5, Window: 7, Source: settings.SLOPrometheus},
 		{Name: "Payments", Service: "shop-payments", Target: 96, Window: 2, Source: settings.SLOElasticAPM, DataSource: esID},
 		{Name: "Reports", Service: "shop-reports-*@kubernetescrd", Target: 99, Window: 30, Source: settings.SLOPrometheus},
+		{Name: "Files", Service: "team-05/minio", Target: 99, Window: 30, Source: settings.SLOMinIO},
 	}
 }
 
@@ -103,15 +139,16 @@ func (d *demoTraefik) fill(db *tsdb.DB, to time.Time) error {
 	return nil
 }
 
-// history gives the results that measuring the SLOs of Traefik's services
+// history gives the results that measuring the SLOs of these services
 // at a minute of the history would have had.
 func (d *demoTraefik) history(minute int) []tsdb.Sample {
 	var out []tsdb.Sample
-	for i, s := range d.services {
+	slos := demoSLOs("")
+	for _, s := range d.services {
 		if s.fails == nil {
 			continue
 		}
-		o := demoSLOs("")[i]
+		o := slos[slices.IndexFunc(slos, func(o settings.SLO) bool { return o.Name == s.slo })]
 		now := slo.Count{Good: s.good, Bad: s.bad}
 		d.totals[s.name] = append(d.totals[s.name], now)
 		over := func(w time.Duration) (slo.Budget, bool) {

@@ -70,6 +70,8 @@ func TestSLOs(t *testing.T) {
 		`{"name": "x", "service": "a", "target": 99, "source": "graphite"}`,
 		`{"name": "x", "service": "a", "target": 99, "source": "elastic_apm"}`,
 		`{"name": "x", "service": "a", "target": "99", "source": "prometheus"}`,
+		`{"name": "x", "service": "minio", "target": 99, "source": "minio"}`,
+		`{"name": "x", "service": "storage/minio", "target": 99, "source": "minio", "dataSource": "x"}`,
 	} {
 		if rec := do(s, "POST", "/api/v1/slos", adminTok, bad); rec.Code != 400 {
 			t.Errorf("%s: %d %s", bad, rec.Code, rec.Body)

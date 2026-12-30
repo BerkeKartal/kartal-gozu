@@ -355,7 +355,7 @@ func TestSLOsThatAreRefused(t *testing.T) {
 // asked again.
 func TestCountsAreCached(t *testing.T) {
 	src := failing(0, 0, 0, 0, 0)
-	c := cachedSource{src, newCache(), settings.DataSource{ID: "a"}}
+	c := cachedSource{src, newCache(), settings.DataSource{ID: "a"}, ""}
 	ask := func(c cachedSource, after, window time.Duration) {
 		t.Helper()
 		if _, err := c.Counts(context.Background(), "shop", end.Add(after), window); err != nil && src.errs == nil {
@@ -399,7 +399,7 @@ func TestCountsAreCached(t *testing.T) {
 func TestNoTrafficIsNotKeptForLong(t *testing.T) {
 	for _, none := range []error{nil, ErrNoSamples} {
 		src := &told{errs: map[time.Duration]error{month: none}}
-		c := cachedSource{src, newCache(), settings.DataSource{}}
+		c := cachedSource{src, newCache(), settings.DataSource{}, ""}
 		if n, err := c.Counts(context.Background(), "shop", end, month); err != none || n.Total() != 0 {
 			t.Fatal(n, err)
 		}
@@ -418,7 +418,7 @@ func TestTheSameQuestionIsAskedOnce(t *testing.T) {
 	begun, answer := make(chan bool, askers), make(chan bool)
 	src.wait = func(context.Context) error { begun <- true; <-answer; return nil }
 	ask := func(ctx context.Context) (Count, error) {
-		return cachedSource{src, all, settings.DataSource{}}.Counts(ctx, "shop", end, month)
+		return cachedSource{src, all, settings.DataSource{}, ""}.Counts(ctx, "shop", end, month)
 	}
 	got := make(chan Count, askers)
 	for range askers {
@@ -473,7 +473,7 @@ func TestASourceThatDoesNotAnswer(t *testing.T) {
 	src.wait = func(ctx context.Context) error { <-ctx.Done(); return fmt.Errorf("the source: %w", ctx.Err()) }
 	ctx, cancel := context.WithTimeout(context.Background(), time.Millisecond)
 	defer cancel()
-	c := cachedSource{src, newCache(), settings.DataSource{}}
+	c := cachedSource{src, newCache(), settings.DataSource{}, ""}
 	if _, err := c.Counts(ctx, "shop", end, time.Hour); err == nil || err.Error() != "the source did not answer in time" {
 		t.Errorf("%v", err)
 	}

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"regexp"
 	"strings"
 	"unicode"
 )
@@ -15,18 +16,21 @@ type SLO struct {
 	ID   string `json:"id"`
 	Name string `json:"name"`
 	// Service is the service's name in the source: Traefik's label
-	// "service", in which * stands for anything between two dashes, or
-	// APM's service.name.
+	// "service", in which * stands for anything between two dashes, APM's
+	// service.name, or a MinIO's namespace and workload, storage/minio,
+	// with the cluster before them where several have one of that name.
 	Service string `json:"service"`
 	// Target is the promise in percent, above 0 and below 100: at 100 no
 	// request may ever fail, and there is no budget to reckon with.
 	Target float64 `json:"target"`
 	// Window is over how many days, 30 when unset.
 	Window int `json:"window"`
-	// Source is what counts the requests: SLOPrometheus or SLOElasticAPM.
+	// Source is what counts the requests: SLOPrometheus, SLOElasticAPM or
+	// SLOMinIO.
 	Source string `json:"source"`
 	// DataSource is the ID of the data source of that kind; empty, for
-	// Prometheus, is the server's own metric store.
+	// Prometheus, is the server's own metric store, which is all that a
+	// MinIO is counted in.
 	DataSource string `json:"dataSource,omitempty"`
 }
 
@@ -36,6 +40,10 @@ const (
 	SLOPrometheus = "prometheus"
 	// SLOElasticAPM counts the transactions of Elastic APM.
 	SLOElasticAPM = "elastic_apm"
+	// SLOMinIO counts the requests of a MinIO in the server's own metric
+	// store, by the metrics it has itself: apps in its cluster ask it
+	// directly, past any Traefik.
+	SLOMinIO = "minio"
 
 	// MaxSLOs keeps the server from loading the sources: each is measured
 	// every minute.
@@ -43,6 +51,8 @@ const (
 	defaultSLOWindow = 30
 	maxSLOWindow     = 90
 )
+
+var minioService = regexp.MustCompile(`^([^/\s]+/)?[a-z0-9]([-a-z0-9]*[a-z0-9])?/[a-z0-9]([-.a-z0-9]*[a-z0-9])?$`)
 
 // DataSourceType is the type of data source an SLO's source is.
 func (o SLO) DataSourceType() string {
@@ -78,14 +88,18 @@ func (o SLO) Validate() error {
 		return errors.New("the target may be 99.9999 percent at most")
 	case o.Window < 1 || o.Window > maxSLOWindow:
 		return fmt.Errorf("the window must be 1 to %d days", maxSLOWindow)
-	case o.Source != SLOPrometheus && o.Source != SLOElasticAPM:
-		return fmt.Errorf("the source must be %s or %s, not %q", SLOPrometheus, SLOElasticAPM, o.Source)
+	case o.Source != SLOPrometheus && o.Source != SLOElasticAPM && o.Source != SLOMinIO:
+		return fmt.Errorf("the source must be %s, %s or %s, not %q", SLOPrometheus, SLOElasticAPM, SLOMinIO, o.Source)
 	case len(o.DataSource) > 64:
 		return errors.New("choose the data source to count in")
 	case o.Source == SLOElasticAPM && o.DataSource == "":
 		return errors.New("choose the Elasticsearch data source that has the APM metrics")
 	case o.Source == SLOElasticAPM && strings.Contains(o.Service, "*"):
 		return errors.New("give the service's whole name, as APM has it: * is for Traefik's services only")
+	case o.Source == SLOMinIO && o.DataSource != "":
+		return errors.New("a MinIO's requests are counted in the server's own metric store, not in a data source")
+	case o.Source == SLOMinIO && !minioService.MatchString(o.Service):
+		return errors.New("name the MinIO by its namespace and workload, such as storage/minio")
 	}
 	return nil
 }

@@ -109,6 +109,8 @@ func New(keeper *settings.Keeper, sources *datasource.Manager, db *tsdb.DB, aler
 		switch {
 		case o.Source == settings.SLOElasticAPM:
 			return APM(sources.Client, d)
+		case o.Source == settings.SLOMinIO:
+			return MinIO(db)
 		case o.DataSource == "":
 			return Store(db)
 		}
@@ -150,11 +152,14 @@ func (m *Monitor) again() {
 // dataSource finds what an SLO counts in among the data sources: none, for
 // the server's own metric store.
 func (m *Monitor) dataSource(all []settings.DataSource, o settings.SLO) (settings.DataSource, error) {
-	if o.Source == settings.SLOPrometheus && o.DataSource == "" {
-		if m.db == nil {
-			return settings.DataSource{}, errors.New("this server keeps no metrics itself; choose a Prometheus data source")
+	if o.DataSource == "" && o.Source != settings.SLOElasticAPM {
+		switch {
+		case m.db != nil:
+			return settings.DataSource{}, nil
+		case o.Source == settings.SLOMinIO:
+			return settings.DataSource{}, errors.New("this server keeps no metrics itself, which a MinIO's requests are counted in")
 		}
-		return settings.DataSource{}, nil
+		return settings.DataSource{}, errors.New("this server keeps no metrics itself; choose a Prometheus data source")
 	}
 	i := slices.IndexFunc(all, func(d settings.DataSource) bool { return d.ID == o.DataSource })
 	switch {
@@ -181,7 +186,7 @@ func (m *Monitor) measure(ctx context.Context, o settings.SLO, now time.Time) Re
 		res.Error = err.Error()
 		return res
 	}
-	src := cachedSource{m.Open(o, d), m.cache, d}
+	src := cachedSource{m.Open(o, d), m.cache, d, o.Source}
 
 	// First what alerts, the shortest window first: a source that is not
 	// reached for that is not asked for more.
@@ -198,10 +203,10 @@ func (m *Monitor) measure(ctx context.Context, o settings.SLO, now time.Time) Re
 		}
 		burns = append(burns, b)
 		res.Burns = append(res.Burns, BurnRate{span(w), b.Rate})
-		// Traefik's counters are there without a request too, and APM
+		// Traefik and MinIO have metrics without a request too, and APM
 		// writes nothing when nobody asks anything.
-		if b.Unknown && res.Error == "" && o.Source == settings.SLOPrometheus {
-			res.Error = "the source has had no metric of Traefik for " + span(w)
+		if c, ok := counting(o.Source); ok && b.Unknown && res.Error == "" {
+			res.Error = "the source has had no metric of " + c.who(o.Service) + " for " + span(w)
 		}
 	}
 	res.severity, res.detail, res.sure = Severity(burns)

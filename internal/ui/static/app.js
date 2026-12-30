@@ -684,7 +684,8 @@ const STRINGS = {
     slos: 'SLOs and error budgets', sloAdd: 'SLO', sloNew: 'New SLO', sloEdit: 'Edit SLO', sloNone: 'No SLO yet.',
     sloHint: 'An SLO promises that so many of a service’s requests go well over some days; the rest is its error budget. It is measured every minute, and a budget that burns too fast is an alert.',
     sloBoard: 'SLO dashboard', sloName: 'Name', sloService: 'Service', sloTarget: 'Target (%)', sloWindow: 'Window', sloSource: 'Requests counted in',
-    sloStore: 'Traefik (own metrics)', sloProm: 'Traefik ({0})', sloAPM: 'Elastic APM ({0})',
+    sloStore: 'Traefik (own metrics)', sloProm: 'Traefik ({0})', sloAPM: 'Elastic APM ({0})', sloMinIO: 'MinIO (own metrics)',
+    sloServiceMinIO: 'The MinIO’s namespace and workload, such as storage/minio, or production/storage/minio for that of one cluster only. Its metrics must be collected: open it, and Collect always at the path /minio/v2/metrics/cluster. A 5xx is a failed request; those of the apps in its cluster are counted too.',
     sloServiceTraefik: 'As Traefik’s metrics name it. A * is anything between two dashes, such as the hash that changes with the route’s rule. A 5xx is a failed request.',
     sloServiceAPM: 'As APM names it (service.name). Transactions with the outcome failure are the failed ones; those of unknown outcome are left out.',
     sloAllows: 'Of 10,000 requests, {0} may fail.', sloNoCritical: 'With so low a target the burn rate never gets past 14.4: only warnings, no critical alert.',
@@ -1932,7 +1933,8 @@ const STRINGS = {
     slos: 'SLO ve hata bütçesi', sloAdd: 'SLO', sloNew: 'Yeni SLO', sloEdit: 'SLO’yu düzenle', sloNone: 'Henüz SLO yok.',
     sloHint: 'SLO, bir servisin isteklerinin birkaç günlük sürede ne kadarının başarılı olacağına dair sözdür; geri kalanı hata bütçesidir. Dakikada bir ölçülür, bütçe fazla hızlı tükenirse uyarı olur.',
     sloBoard: 'SLO panosu', sloName: 'Ad', sloService: 'Servis', sloTarget: 'Hedef (%)', sloWindow: 'Pencere', sloSource: 'İsteklerin sayıldığı yer',
-    sloStore: 'Traefik (kendi metriklerimiz)', sloProm: 'Traefik ({0})', sloAPM: 'Elastic APM ({0})',
+    sloStore: 'Traefik (kendi metriklerimiz)', sloProm: 'Traefik ({0})', sloAPM: 'Elastic APM ({0})', sloMinIO: 'MinIO (kendi metriklerimiz)',
+    sloServiceMinIO: 'MinIO’nun namespace’i ve iş yükü, örneğin storage/minio; yalnızca bir cluster’daki için production/storage/minio. Metrikleri toplanıyor olmalı: MinIO’yu açıp /minio/v2/metrics/cluster yolu için Sürekli topla deyin. 5xx yanıtlar hatalı istektir; cluster içindeki uygulamaların istekleri de sayılır.',
     sloServiceTraefik: 'Traefik metriklerindeki adı. *, iki tire arasında ne varsa onun yerine geçer; örneğin yönlendirme kuralıyla birlikte değişen hash. 5xx yanıtlar hatalı istektir.',
     sloServiceAPM: 'APM’deki adı (service.name). Sonucu failure olan işlemler hatalı sayılır; sonucu unknown olanlar hesaba katılmaz.',
     sloAllows: 'Her 10.000 istekten {0} tanesi hata verebilir.', sloNoCritical: 'Hedef bu kadar düşükken burn rate 14,4’ü hiç aşamaz: yalnızca uyarı çıkar, kritik çıkmaz.',
@@ -5609,7 +5611,7 @@ function sloPanel(st) {
       // Without a value there is nothing of it on the dashboard.
       h('td', null, h('strong', null, st.dashboard && r.sli != null
         ? h('a', { href: routeHash({ view: 'dashboards', rest: [st.dashboard], x: JSON.stringify({ r: '7d', v: { slo: [o.name] } }) }) }, o.name) : o.name),
-      h('div', { class: 'muted small-text' }, mono(o.service), o.dataSourceName ? ' · ' + o.dataSourceName : '')),
+      h('div', { class: 'muted small-text' }, mono(o.service), o.dataSourceName ? ' · ' + o.dataSourceName : o.source === 'minio' ? ' · MinIO' : '')),
       h('td', null, o.target + '%', h('div', { class: 'muted small-text' }, sloDays(o.window))),
       h('td', { class: 'num' }, r.sli == null ? '—' : h('span', { title: t('sloOf', Math.round(r.bad).toLocaleString(), Math.round(r.good + r.bad).toLocaleString()) }, sloPart(r.sli, 3))),
       h('td', { class: 'num' }, r.remaining == null ? '—' : h('span', { class: r.remaining <= 0 ? 'status-bad' : r.remaining <= 0.25 ? 'status-warn' : null }, sloPart(r.remaining, 1))),
@@ -5651,6 +5653,12 @@ async function sloServices(source, id) {
     });
     return res.series.map(s => s.labels['service.name']).filter(Boolean).sort(cmp);
   }
+  if (source === 'minio') {
+    const res = await api('store/query?query=' + enc('count by (cluster, namespace, workload) (last_over_time(minio_node_process_starttime_seconds[1d]))'));
+    const found = res.series.map(s => s.labels).filter(l => l.workload).map(l => ({ cluster: l.cluster, name: l.namespace + '/' + l.workload.split('/').pop() }));
+    // With the cluster where another one has a MinIO of that name too.
+    return [...new Set(found.map(x => found.some(y => y.name === x.name && y.cluster !== x.cluster) ? x.cluster + '/' + x.name : x.name))].sort(cmp);
+  }
   const names = await api((id ? 'datasources/' + enc(id) : 'store') + '/labels/service/values?from=' + from + '&to=' + to + '&match=traefik_service_requests_total');
   // The hash of an IngressRoute's rule is not a part of the name to keep.
   return [...new Set(names.map(n => n.replace(/-[0-9a-f]{20}(?=[-@]|$)/, '-*')))].sort(cmp);
@@ -5668,7 +5676,7 @@ async function sloDialog(o, st) {
   }
   // Where the requests are counted: the kind of source and which one.
   const where = [
-    ...(st.kept ? [{ source: 'prometheus', id: '', label: t('sloStore') }] : []),
+    ...(st.kept ? [{ source: 'prometheus', id: '', label: t('sloStore') }, { source: 'minio', id: '', label: t('sloMinIO') }] : []),
     ...sources.filter(s => s.type === 'prometheus').map(s => ({ source: 'prometheus', id: s.id, label: t('sloProm', s.name) })),
     ...sources.filter(s => s.type === 'elasticsearch').map(s => ({ source: 'elastic_apm', id: s.id, label: t('sloAPM', s.name) })),
   ];
@@ -5692,7 +5700,7 @@ async function sloDialog(o, st) {
   const chosen = () => where[Number(source.value)];
   const suggest = async () => {
     const w = chosen();
-    serviceHelp.textContent = t(w.source === 'elastic_apm' ? 'sloServiceAPM' : 'sloServiceTraefik');
+    serviceHelp.textContent = t({ elastic_apm: 'sloServiceAPM', minio: 'sloServiceMinIO' }[w.source] || 'sloServiceTraefik');
     fill(names);
     try {
       const found = await sloServices(w.source, w.id);

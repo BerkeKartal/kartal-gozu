@@ -62,8 +62,10 @@ type question struct {
 }
 
 type cacheKey struct {
-	// The whole data source: one that was changed is asked again.
+	// The whole data source: one that was changed is asked again. What it
+	// is asked for (Traefik's requests, MinIO's) differs by the SLO's source.
 	source  settings.DataSource
+	of      string
 	kind    string
 	service string
 	window  time.Duration
@@ -155,10 +157,11 @@ type cachedSource struct {
 	Source
 	cache *cache
 	data  settings.DataSource
+	of    string // the SLO's source
 }
 
 func (s cachedSource) Counts(ctx context.Context, service string, at time.Time, window time.Duration) (Count, error) {
-	x := s.cache.ask(ctx, cacheKey{s.data, "counts", service, window}, at, func(ctx context.Context) cached {
+	x := s.cache.ask(ctx, cacheKey{s.data, s.of, "counts", service, window}, at, func(ctx context.Context) cached {
 		n, err := s.Source.Counts(ctx, service, at, window)
 		return cached{at: at, count: n, err: err}
 	})
@@ -166,7 +169,7 @@ func (s cachedSource) Counts(ctx context.Context, service string, at time.Time, 
 }
 
 func (s cachedSource) Since(ctx context.Context, service string, at time.Time, window time.Duration) (time.Time, error) {
-	x := s.cache.ask(ctx, cacheKey{s.data, "since", service, window}, at, func(ctx context.Context) cached {
+	x := s.cache.ask(ctx, cacheKey{s.data, s.of, "since", service, window}, at, func(ctx context.Context) cached {
 		since, err := s.Source.Since(ctx, service, at, window)
 		return cached{at: at, since: since, err: err}
 	})

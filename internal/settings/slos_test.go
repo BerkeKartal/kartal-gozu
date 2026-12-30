@@ -38,6 +38,15 @@ func TestSLONormalize(t *testing.T) {
 		{"APM without a data source", func(o *SLO) { o.Source = SLOElasticAPM }, false},
 		{"APM", func(o *SLO) { o.Source, o.DataSource = SLOElasticAPM, "es" }, true},
 		{"a pattern in APM", func(o *SLO) { o.Source, o.DataSource, o.Service = SLOElasticAPM, "es", "shop-*" }, false},
+		{"a MinIO", func(o *SLO) { o.Source, o.Service = SLOMinIO, "storage/minio" }, true},
+		{"a MinIO's name with a dot", func(o *SLO) { o.Source, o.Service = SLOMinIO, "storage/minio.a-1" }, true},
+		{"a MinIO of one cluster", func(o *SLO) { o.Source, o.Service = SLOMinIO, "Prod-1/storage/minio" }, true},
+		{"a MinIO of too many parts", func(o *SLO) { o.Source, o.Service = SLOMinIO, "a/b/storage/minio" }, false},
+		{"a MinIO in a data source", func(o *SLO) { o.Source, o.Service, o.DataSource = SLOMinIO, "storage/minio", "prom" }, false},
+		{"a MinIO without its namespace", func(o *SLO) { o.Source, o.Service = SLOMinIO, "minio" }, false},
+		{"a MinIO with its kind", func(o *SLO) { o.Source, o.Service = SLOMinIO, "storage/Deployment/minio" }, false},
+		{"a pattern of MinIOs", func(o *SLO) { o.Source, o.Service = SLOMinIO, "storage/*" }, false},
+		{"a MinIO of no name", func(o *SLO) { o.Source, o.Service = SLOMinIO, "storage/" }, false},
 		{"a long data source", func(o *SLO) { o.DataSource = strings.Repeat("x", 65) }, false},
 	} {
 		o := good
