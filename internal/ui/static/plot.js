@@ -152,7 +152,8 @@ export function plot({ series, start, step, count, height = 300, format = String
     const fx = ((t - start) / span) * 100;
     g.append(svg('line', { x1: fx * W / 100, x2: fx * W / 100, y1: 0, y2: height, class: 'plot-grid', 'vector-effect': 'non-scaling-stroke' }));
     const label = div('plot-xlabel', timeLabel(t, span));
-    label.style.left = fx + '%';
+    // The last one is not to stand out of the plot, where it is cut off.
+    label.style.left = 'min(' + fx + '%, 100% - 28px)';
     xAxis.append(label);
   }
   // The grey rest goes under the series with colours of their own.

@@ -9944,6 +9944,7 @@ async function runExplore() {
     return;
   }
   let [from, to] = currentRange();
+  const until = Math.floor(to);
   const step = stepFor(from, to);
   // Steps on round times keep the points still from one run to the next.
   from = Math.floor(from / step) * step;
@@ -9955,7 +9956,7 @@ async function runExplore() {
   await Promise.all(ex.queries.map(async q => {
     q.error = '';
     try {
-      Object.assign(q, await fetchQuery(q, { from, to, step, signal: ctl.signal, vars }));
+      Object.assign(q, await fetchQuery(q, { from, to, until, step, signal: ctl.signal, vars }));
     } catch (e) {
       if (e.name === 'AbortError') return;
       Object.assign(q, { res: null, logs: null, error: e.message });
@@ -9982,22 +9983,32 @@ function queryInterval(q) {
 }
 
 // fetchQuery reads a query over a range: its series, and the documents of
-// an Elasticsearch logs query. vars fills in a dashboard's variables.
-async function fetchQuery(q, { from, to, step, signal, vars }) {
+// an Elasticsearch logs query. until is where the range ends when to is
+// the last step before it; vars fills in a dashboard's variables.
+async function fetchQuery(q, { from, to, until, step, signal, vars }) {
   const src = sourceOf(q);
   if (src && src.type === 'missing') throw new Error(t('exSourceGone'));
   if (src && src.type === 'elasticsearch') {
     const es = q.es || esDefaults(src);
-    const body = { index: es.index, query: vars ? fillVars(es.query, vars, 'lucene') : es.query, start: from, end: to, step };
+    // Documents are counted from a step on, and shown at its end, as a rate
+    // is: of the step that begins at the end of the range nothing is there
+    // yet, and every graph would seem to fall there.
+    const n = Math.round((to - from) / step);
+    const atEnds = res => Object.assign(res, {
+      start: from, end: to,
+      series: res.series.map(s => Object.assign(s, { values: (n ? [null] : []).concat(s.values.slice(0, n || 1)) })),
+    });
+    const body = { index: es.index, query: vars ? fillVars(es.query, vars, 'lucene') : es.query, start: n ? from : from - step, end: to - 1, step };
     if (es.mode === 'logs') {
-      const logs = await api(apiBase(q) + '/logs', { method: 'POST', body: Object.assign(body, { size: es.lines || 100 }), signal });
-      return { res: logs.counts, logs };
+      // The newest documents are those of now, not of the last full step.
+      const logs = await api(apiBase(q) + '/logs', { method: 'POST', body: Object.assign(body, { end: until, size: es.lines || 100 }), signal });
+      return { res: atEnds(logs.counts), logs };
     }
     const res = await api(apiBase(q) + '/series', {
       method: 'POST', signal,
       body: Object.assign(body, { metric: es.metric, field: es.field, groupBy: es.groupBy, size: es.size || 10 }),
     });
-    return { res, logs: null };
+    return { res: atEnds(res), logs: null };
   }
   if (!q.expr.trim()) return { res: null, logs: null };
   const expr = substitute(vars ? fillVars(q.expr, vars, 'promql') : q.expr, step, from, to, queryInterval(q));
@@ -10786,7 +10797,7 @@ async function runPanel(p, from, to, signal) {
   // What is so now is asked for now, not for the step before: that may be
   // hours ago over some weeks.
   const end = nowOnly(p) ? Math.floor(to) : Math.floor(to / step) * step;
-  const range = { from: end - (Math.floor(to / step) - Math.floor(from / step)) * step, to: end, step };
+  const range = { from: end - (Math.floor(to / step) - Math.floor(from / step)) * step, to: end, until: Math.floor(to), step };
   cell.loading = true;
   if (cell.el) cell.el.classList.add('loading');
   try {
@@ -11003,7 +11014,7 @@ function graphContent(p, cell, height, { redraw, onZoom }) {
   return [
     plot({
       series: shown, start: r.from, step: r.step, count: Math.round((r.to - r.from) / r.step) + 1,
-      height: Math.max(40, height - 22 - (legend ? 46 : 0)), format, mode: p.mode || 'lines', onZoom,
+      height: Math.max(40, height - 28 - (legend ? 46 : 0)), format, mode: p.mode || 'lines', onZoom,
       empty: all.length ? t('exAllHidden') : t('dbNoData'),
     }),
     legend ? h('div', { class: 'db-legend' }, all.map(s =>
@@ -11047,7 +11058,10 @@ function statContent(p, cell, height) {
   const format = unitFormat(p.unit || 'auto', cell.qs);
   const one = series.length === 1;
   const spark = one && height >= 110;
-  const perRow = Math.max(1, Math.floor(p.w / 2));
+  // As the grid lays them out: each at least 110 pixels wide, 10 apart. On a
+  // narrow screen those are fewer than the panel's width says.
+  const width = cell.body ? cell.body.clientWidth - 20 : 0;
+  const perRow = Math.max(1, width > 0 ? Math.floor((width + 10) / 120) : Math.floor(p.w / 2));
   const size = one
     ? Math.max(18, Math.min(72, (height - (spark ? 44 : 0) - 18) * 0.6))
     : Math.max(14, Math.min(34, (height / Math.ceil(series.length / perRow)) * 0.4));
