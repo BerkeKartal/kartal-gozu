@@ -39,13 +39,16 @@ type Settings struct {
 	// Suppressions accept findings of security scans.
 	Suppressions []Suppression `json:"suppressions,omitempty"`
 	LogRules     []LogRule     `json:"logRules,omitempty"`
-	Watches      []Watch       `json:"watches,omitempty"`
-	Collect      Collect       `json:"collect"`
-	DataSources  []DataSource  `json:"dataSources,omitempty"`
-	Dashboards   []Dashboard   `json:"dashboards,omitempty"`
-	Users        []User        `json:"users,omitempty"`
-	Groups       []Group       `json:"groups,omitempty"`
-	Robots       []Robot       `json:"robots,omitempty"`
+	SLOs         []SLO         `json:"slos,omitempty"`
+	// SLODashboard is the ID of the dashboard that was made of the SLOs.
+	SLODashboard string       `json:"sloDashboard,omitempty"`
+	Watches      []Watch      `json:"watches,omitempty"`
+	Collect      Collect      `json:"collect"`
+	DataSources  []DataSource `json:"dataSources,omitempty"`
+	Dashboards   []Dashboard  `json:"dashboards,omitempty"`
+	Users        []User       `json:"users,omitempty"`
+	Groups       []Group      `json:"groups,omitempty"`
+	Robots       []Robot      `json:"robots,omitempty"`
 	// AppTargets are the web apps that app scans scan.
 	AppTargets []AppTarget `json:"appTargets,omitempty"`
 	// Modules are switched on and off by admins; Databases are those of

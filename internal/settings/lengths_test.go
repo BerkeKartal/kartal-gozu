@@ -33,6 +33,10 @@ func TestLengthsAreInCharacters(t *testing.T) {
 			r := LogRule{Name: strings.Repeat(s, 100), Source: "es", Query: strings.Repeat(s, 2000)}
 			return r.Normalize()
 		},
+		"an SLO's name of 100 and service of 300": func(s string) error {
+			o := SLO{Name: strings.Repeat(s, 100), Service: strings.Repeat(s, 300), Target: 99, Source: SLOPrometheus}
+			return o.Normalize()
+		},
 		"a dashboard's title of 120": func(s string) error {
 			d := Dashboard{Title: strings.Repeat(s, 120)}
 			return d.Normalize()

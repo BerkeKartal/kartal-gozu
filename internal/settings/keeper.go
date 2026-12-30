@@ -161,6 +161,7 @@ func (s Settings) clone() Settings {
 		}
 	}
 	s.LogRules = slices.Clone(s.LogRules)
+	s.SLOs = slices.Clone(s.SLOs)
 	s.Watches = slices.Clone(s.Watches)
 	for i, w := range s.Watches {
 		s.Watches[i] = w.clone()
