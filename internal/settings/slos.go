@@ -15,7 +15,8 @@ type SLO struct {
 	ID   string `json:"id"`
 	Name string `json:"name"`
 	// Service is the service's name in the source: Traefik's label
-	// "service", in which * stands for any text, or APM's service.name.
+	// "service", in which * stands for anything between two dashes, or
+	// APM's service.name.
 	Service string `json:"service"`
 	// Target is the promise in percent, above 0 and below 100: at 100 no
 	// request may ever fail, and there is no budget to reckon with.

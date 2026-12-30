@@ -40,10 +40,12 @@ func Dashboard(lang string) settings.Dashboard {
 				Warn: level(limits[1].above), Crit: level(limits[0].above), Queries: query(MetricBurnRate+`{slo=~"$slo",window="1h"}`, "{{slo}}")},
 			{Title: say("Error budget over time", "Hata bütçesinin zaman içindeki değişimi"), Type: "graph", W: 12, H: 5, Unit: "percentUnit",
 				Queries: query(MetricRemaining+of, "{{slo}}")},
-			{Title: "SLI", Type: "graph", W: 6, H: 4, Unit: "percentUnit", Queries: query(MetricSLI+of, "{{slo}}")},
+			// Its axis begins at zero, where an SLI is a flat line at the top.
+			{Title: say("Error rate (1 − SLI)", "Hata oranı (1 − SLI)"), Type: "graph", W: 6, H: 4, Unit: "percentUnit", Queries: query("1 - "+MetricSLI+of, "{{slo}}")},
 			{Title: say("Burn rate, last hour", "Burn rate, son 1 saat"), Type: "graph", W: 6, H: 4, Unit: "none",
 				Queries: query(MetricBurnRate+`{slo=~"$slo",window="1h"}`, "{{slo}}")},
-			{Title: say("Error budget of each SLO", "SLO’ların hata bütçesi"), Type: "table", W: 7, H: 4, Unit: "percentUnit", Queries: query(MetricRemaining+of, "{{slo}}")},
+			{Title: say("Error budget of each SLO", "SLO’ların hata bütçesi"), Type: "table", W: 7, H: 4, Unit: "percentUnit",
+				Queries: query("max by (slo) ("+MetricRemaining+of+")", "{{slo}}")},
 			{Title: say("How to read it", "Nasıl okunur"), Type: "text", W: 5, H: 4, Text: say(
 				"- **SLI**: the part of the requests that went well over the SLO's window.\n"+
 					"- **Error budget**: what may fail. At 99.9%, one request in a thousand; 0% left means that it is used up, below that the promise is broken.\n"+

@@ -3,6 +3,7 @@ package slo
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math"
 	"regexp"
 	"strconv"
@@ -46,9 +47,10 @@ func Prometheus(c *datasource.Client, src settings.DataSource) Source {
 	}}
 }
 
-// selector picks a service's series; * in its name stands for any text.
-// Traefik ends the names of an IngressRoute's services with a hash of its
-// rule, which changes with the rule.
+// selector picks a service's series; * in its name stands for anything
+// between two dashes. Traefik ends the names of an IngressRoute's services
+// with a hash of its rule, which changes with the rule: shop-web-* is
+// shop-web with any hash, and not shop-web-admin with one.
 func selector(service string) string {
 	op, value := "=", service
 	if strings.Contains(service, "*") {
@@ -56,7 +58,7 @@ func selector(service string) string {
 		for i, p := range parts {
 			parts[i] = regexp.QuoteMeta(p)
 		}
-		op, value = "=~", strings.Join(parts, ".*")
+		op, value = "=~", strings.Join(parts, "[^-]*")
 	}
 	return traefikRequests + "{service" + op + strconv.Quote(value) + "}"
 }
@@ -106,15 +108,20 @@ func (p prometheus) Counts(ctx context.Context, service string, at time.Time, wi
 	if len(res.Series) > 0 {
 		return n, nil
 	}
-	// Nothing of this service: is anything there of another?
-	any, err := p.eval(ctx, "count(count_over_time("+traefikRequests+"["+span(window)+"]))", now, now, 1000)
+	// Nothing of this service: is anything there of another? And is it read
+	// often enough to see a counter grow?
+	res, err = p.eval(ctx, "max(count_over_time("+traefikRequests+"["+span(window)+"]))", now, now, 1000)
 	if err != nil {
 		return Count{}, err
 	}
-	if len(any.Series) == 0 {
-		return Count{}, ErrNoSamples
+	for _, s := range res.Series {
+		if v, ok := last(s.Values); ok && v >= 2 {
+			return Count{}, nil
+		} else if ok {
+			return Count{}, fmt.Errorf("Traefik's metrics were read only once in %s, and it takes two to see them grow: read them every minute or more often", span(window))
+		}
 	}
-	return Count{}, nil
+	return Count{}, ErrNoSamples
 }
 
 // last is a series' value at the last step.

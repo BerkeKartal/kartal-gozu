@@ -134,7 +134,7 @@ func (d *demoTraefik) history(minute int) []tsdb.Sample {
 		}
 		for name, w := range map[string]time.Duration{"5m": 5 * time.Minute, "30m": 30 * time.Minute, "1h": time.Hour, "6h": 6 * time.Hour} {
 			if b, ok := over(w); ok {
-				add(slo.MetricBurnRate, b.Burn, "window", name)
+				add(slo.MetricBurnRate, b.Burn, name)
 			}
 		}
 	}

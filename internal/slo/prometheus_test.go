@@ -108,9 +108,10 @@ func TestTraefikCounts(t *testing.T) {
 			if m >= 90 {
 				name = "shop-web-0000000000000000beef@kubernetescrd"
 			}
-			return []tsdb.Sample{requests("t1", name, "200", float64(m%90)), requests("t1", "other-web-1@kubernetescrd", "200", 1000*float64(m))}
+			return []tsdb.Sample{requests("t1", name, "200", float64(m%90)), requests("t1", "other-web-1@kubernetescrd", "200", 1000*float64(m)),
+				requests("t1", "shop-web-admin-0123456789abcdef0123@kubernetescrd", "500", 1000*float64(m))}
 		}, good: 59},
-		{name: "a dot is a dot", service: "shop.web*", page: func(m int) []tsdb.Sample {
+		{name: "a dot is a dot", service: "shop.web-*", page: func(m int) []tsdb.Sample {
 			return []tsdb.Sample{requests("t1", "shopXweb-1", "200", float64(m)), requests("t1", "shop.web-1", "500", float64(m))}
 		}, bad: 60},
 		{name: "a name that is no query", service: `x"} or vector(5) or up{a="`, page: func(m int) []tsdb.Sample {
@@ -143,6 +144,24 @@ func TestTraefikCounts(t *testing.T) {
 		if !near(got.Good, x.good) || !near(got.Bad, x.bad) || x.bad == 0 && got.Bad != 0 {
 			t.Errorf("%s: %+v, want %v good and %v bad", x.name, got, x.good, x.bad)
 		}
+	}
+}
+
+// Counters read once in a window do not tell whether they grew: that is no
+// lack of traffic.
+func TestTraefikReadTooSeldom(t *testing.T) {
+	db := store(t, 120, func(m int) []tsdb.Sample {
+		if m%10 != 0 {
+			return nil
+		}
+		return []tsdb.Sample{requests("t1", "shop", "500", float64(m))}
+	})
+	n, err := Store(db).Counts(context.Background(), "shop", end.Add(2*time.Minute), 5*time.Minute)
+	if err == nil || errors.Is(err, ErrNoSamples) || !strings.Contains(err.Error(), "only once in 5m") {
+		t.Errorf("read every 10 minutes: %+v %v", n, err)
+	}
+	if n, err := Store(db).Counts(context.Background(), "shop", end, time.Hour); err != nil || n.Bad < 50 {
+		t.Errorf("over an hour: %+v %v", n, err)
 	}
 }
 
