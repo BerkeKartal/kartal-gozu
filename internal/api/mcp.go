@@ -704,7 +704,7 @@ var mcpTools = []tool{
 	},
 	{
 		name: "list_alerts", title: "List alerts", role: auth.Viewer, readOnly: true, repeat: true,
-		doc:  "The active and recently resolved problems of every cluster you may see (a node not ready, a pod crash-looping, a volume filling up, a rollout stuck...), the notification channels, silences and log rules.",
+		doc:  "The active and recently resolved problems of every cluster you may see (a node not ready, a pod crash-looping, a volume filling up, a rollout stuck...), the notification channels, silences and log rules; and, for admins of every cluster, the SLOs with what is left of their error budgets.",
 		call: func(toolArgs) (string, string, any, error) { return http.MethodGet, "/api/v1/alerts", nil, nil },
 	},
 	{

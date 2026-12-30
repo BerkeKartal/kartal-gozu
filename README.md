@@ -53,6 +53,10 @@ tunnel), and the server works under any URL path without configuration.
   that match a query, such as an application's database errors, and is an
   alert when there are more than it allows: what goes wrong while the pods
   keep running.
+- **SLOs and error budgets.** Promise that so many of a service's requests go
+  well, counted in Traefik's metrics or Elastic APM: see how much of the
+  error budget is left, over time on a dashboard, and be alerted when it
+  burns too fast.
 - **Warnings before an outage.** Volumes that fill up, TLS certificates that
   are about to expire (in the cluster's Secrets and on any address), and URL
   checks that the server runs itself, with a 24-hour history for each.
@@ -747,6 +751,7 @@ problem that is still there once more.
 | Address not answering | a URL check fails: no answer, an error status, the wrong status or text, or a certificate that cannot be trusted |
 | Metric past its limit | a watched metric's latest value is above or below the limit set for it |
 | Log lines past their limit | more lines match a [log rule](#log-rules) than it allows |
+| Error budget burning | an [SLO](#slos-and-error-budgets) uses up its error budget too fast |
 | Rollout stuck | a new version is not out after 10 minutes: not every replica runs it and is ready |
 | Agent version differs | a cluster's agent has run another version than the server for 30 minutes, which may not report all the server asks of it; nothing is told while either was built without a version |
 | Security finding | the latest [security scan](#security-scans) found something high or critical in an object (a privileged container, a password in a ConfigMap, a workload whose token can do everything; the level is `KARTAL_SECURITY_ALERT_SEVERITY`): one alert per object, a warning, until a scan no longer finds it or it is accepted. The cluster's own namespaces raise none |
@@ -847,6 +852,72 @@ counted, because the Elasticsearch does not answer or its data source is
 gone, says so in the list and keeps its alert as it was: neither raised nor
 resolved. At most 50 rules; they are kept with the other settings, and every
 change goes to the audit log.
+
+### SLOs and error budgets
+
+An SLO (service level objective) promises that so many of a service's
+requests go well over some days, such as 99.9% over 30 days. The rest is its
+error budget: what may go wrong before the promise is broken. **SLO** on the
+Alerts page makes one, and **Measure now** tells how it would be doing before
+it is saved:
+
+| | |
+|---|---|
+| Requests counted in | Traefik's metrics, in the server's own [metric store](#metric-store) or a Prometheus data source; or Elastic APM, in an Elasticsearch data source |
+| Service | as the source names it, picked from those it has. In Traefik's names `*` is anything between two dashes: an IngressRoute's service ends in a hash that changes with the route's rule, so `shop-web-*@kubernetescrd` goes on counting after a change |
+| Target | above 0 and below 100 percent: at 100 there is no error budget |
+| Window | 1 to 90 days, 30 by default |
+
+Requests are counted, not sampled:
+
+- **Traefik**: `traefik_service_requests_total`; those answered with a 5xx
+  are bad, all others good. Have the [metric store](#metric-store) collect
+  Traefik's pods first.
+- **Elastic APM**: `metrics-apm.transaction.1m-*`, by `event.outcome`:
+  `success` is good, `failure` bad, and `unknown` is left out. Each document
+  there stands for as many transactions as its `_doc_count` says. The traces
+  are never counted, as they may be sampled. The data source's user needs to
+  read that index, and nothing else.
+
+With the error rate being bad / (good + bad), and what is allowed 1 − target:
+
+| | |
+|---|---|
+| SLI | 1 − error rate, over the window |
+| Error budget left | 1 − error rate / allowed. 0% is used up; below that the promise is broken |
+| Burn rate | error rate / allowed. At 1 the budget lasts exactly the window, at 2 half of it |
+
+Each SLO is measured every minute, and alerts when its budget burns too fast
+over a long and a short window at once: the long one says that it matters,
+the short one that it still goes on, so the alert ends soon after the problem
+does.
+
+| Severity | Burn rate | Over |
+|---|---|---|
+| critical | above 14.4 (2% of 30 days' budget in an hour) | 1 hour and 5 minutes |
+| warning | above 6 (5% of it in six hours) | 6 hours and 30 minutes |
+
+When every request fails the burn rate is 1 / (1 − target), so a target below
+about 93% never becomes critical and one below about 83% never alerts; the
+form says so.
+
+- Without traffic the list says *no data*, not 100%.
+- A source that cannot be reached is an error, not a count of zero failures.
+  The SLO's alert stays as it was: neither raised nor resolved.
+- A service of the same name in several clusters, or in APM in several
+  environments, is added up.
+- When the source has less data than the window, as Traefik's metrics have in
+  their first month, the list says how much there is.
+
+The results are kept in the metric store as `kartal_slo_sli`,
+`kartal_slo_budget_remaining` (both 0 to 1) and `kartal_slo_burn_rate`
+(with a `window`: `5m`, `30m`, `1h` or `6h`), with the labels `slo` and
+`service`. The first SLO brings a [dashboard](#dashboards) of them along, to
+be changed like any other. Their history begins when the SLO is added.
+
+As all metrics, SLOs are for the admins of every cluster and namespace; their
+alerts are seen as those of the log rules are. At most 50; they are kept with
+the other settings, and every change goes to the audit log.
 
 ## URL checks
 
@@ -1160,8 +1231,8 @@ else.
 The **Dashboards** page keeps pages of panels over the store and the data
 sources, as Grafana's dashboards do:
 
-- **Panels**: a graph (lines, areas or stacked), a number (the last, mean,
-  largest, smallest or total value, colored by a warning and a critical
+- **Panels**: a graph (lines, areas or stacked), a number (the last, current,
+  mean, largest, smallest or total value, colored by a warning and a critical
   threshold, with its trend), a table, Elasticsearch logs, or a text with
   headings, lists and links. Each has Explore's queries, and is laid out on
   twelve columns: drag it by its title to move it, by its corner to resize
@@ -2073,7 +2144,7 @@ Clients set up with JSON take the same address and header:
 | `pod_logs` | viewer | A container's last lines, or those of the one before its last restart |
 | `object_events` | viewer | Every event about one object |
 | `rollout_history` | viewer | A Deployment's revisions |
-| `list_alerts` | viewer | The active and recent problems, channels, silences and log rules |
+| `list_alerts` | viewer | The active and recent problems, channels, silences and log rules, and to admins everywhere the SLOs |
 | `list_changes` | viewer | What changed, newest first |
 | `list_rollouts` | viewer | Each new version of a workload, and whether it is stuck |
 | `app_versions` | viewer | Every workload's images in every cluster |
@@ -2148,7 +2219,7 @@ is the least role a call needs. In the table, `{c}` is the cluster name.
 | GET | `/api/v1/clusters/{c}/resources` | viewer | Every resource type, CRDs included |
 | GET | `/api/v1/clusters/{c}/resources/{group}/{version}/{resource}?namespace=` | viewer | A list of any type; use `core` for the core group |
 | GET | `/api/v1/clusters/{c}/resources/{group}/{version}/{resource}/{name}?namespace=` | viewer | Any object's contents |
-| GET | `/api/v1/alerts` | viewer | Active and recent problems, channels, last deliveries, silences and log rules |
+| GET | `/api/v1/alerts` | viewer | Active and recent problems, channels, last deliveries, silences and log rules; to admins everywhere the SLOs too |
 | GET | `/api/v1/logrules` | viewer | The log rules with their last count |
 | GET | `/api/v1/changes?cluster=&namespace=&kind=&name=&limit=` | viewer | What changed, newest first (500 by default, at most 2,000); for operators with who made each change done through Kartal Gözü |
 | GET | `/api/v1/releases` | viewer | Every workload in every cluster with its images and readiness |
@@ -2177,6 +2248,12 @@ is the least role a call needs. In the table, `{c}` is the cluster name.
 | PUT | `/api/v1/logrules/{id}` | admin | Same body; changes a rule |
 | DELETE | `/api/v1/logrules/{id}` | admin | Removes a rule and its alert |
 | POST | `/api/v1/logrules/try` | admin | Same body; counts the lines once, without saving anything |
+| GET | `/api/v1/slos` | admin everywhere | The SLOs with how each was doing when last measured |
+| POST | `/api/v1/slos` | admin everywhere | Body: `{"name", "service", "target", "window", "source", "dataSource"}`; adds an SLO (`target` in percent, `window` in days, `source` is `prometheus` or `elastic_apm`, `dataSource` a data source's ID, empty for the server's own metric store) |
+| PUT | `/api/v1/slos/{id}` | admin everywhere | Same body; changes an SLO |
+| DELETE | `/api/v1/slos/{id}` | admin everywhere | Removes an SLO and its alert |
+| POST | `/api/v1/slos/try` | admin everywhere | Same body; measures it once, without saving anything |
+| POST | `/api/v1/slos/dashboard` | admin everywhere | The ID of the SLOs' dashboard, which is made if it is not there (`?lang=tr` in Turkish) |
 | GET | `/api/v1/clusters/{c}/namespaces/{ns}/pods/{pod}/scrape?port=&path=` | admin everywhere | The metrics a pod exposes, by name, with their samples |
 | GET | `/api/v1/clusters/{c}/metric-sources?namespace=` | admin everywhere | Asks one running pod of each workload, at its likely ports (not those of databases and other servers that do not speak HTTP), whether it exposes metrics; returns where and how many, within 15 seconds |
 | GET | `/api/v1/clusters/{c}/routes?namespace=` | viewer | Traefik's IngressRoutes, IngressRouteTCPs and IngressRouteUDPs: hosts, entry points, rules, services and where their certificate comes from |
