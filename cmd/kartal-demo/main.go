@@ -52,6 +52,7 @@ import (
 	"github.com/BerkeKartal/kartal-gozu/internal/settings"
 	"github.com/BerkeKartal/kartal-gozu/internal/silence"
 	"github.com/BerkeKartal/kartal-gozu/internal/sizing"
+	"github.com/BerkeKartal/kartal-gozu/internal/slo"
 	"github.com/BerkeKartal/kartal-gozu/internal/store"
 	"github.com/BerkeKartal/kartal-gozu/internal/suppress"
 	"github.com/BerkeKartal/kartal-gozu/internal/tsdb"
@@ -133,7 +134,8 @@ func run(listen, adminToken string, namespaces int, withLDAP, withRegistry bool,
 	if err := demoCollect(ctx, keeper); err != nil {
 		return err
 	}
-	db, temporary, err := demoStore(&dataDir, keeper)
+	traefik := newDemoTraefik(time.Now())
+	db, temporary, err := demoStore(&dataDir, keeper, traefik)
 	if temporary {
 		defer os.RemoveAll(dataDir)
 	}
@@ -146,6 +148,8 @@ func run(listen, adminToken string, namespaces int, withLDAP, withRegistry bool,
 	// The demo counts its log rules more often than a server does.
 	logRules := logwatch.New(keeper, dataSources, alerts, log)
 	logRules.Every = 20 * time.Second
+	slos := slo.New(keeper, dataSources, db, alerts, log)
+	slos.Every = 20 * time.Second
 	cfg := api.Config{
 		AgentTokens:    tokens,
 		AdminToken:     adminToken,
@@ -170,6 +174,7 @@ func run(listen, adminToken string, namespaces int, withLDAP, withRegistry bool,
 		// The clusters are scanned for security once they are up, then daily.
 		SecurityScanEvery: 24 * time.Hour,
 		LogRules:          logRules,
+		SLOs:              slos,
 		// The browser looks up what is newer: Kartal Gözü's commits, and the
 		// vulnerabilities of the made-up clusters' Kubernetes.
 		Version:        "demo",
@@ -288,6 +293,16 @@ func run(listen, adminToken string, namespaces int, withLDAP, withRegistry bool,
 		}
 	}
 	logRules.Start(ctx)
+	go traefik.run(ctx, db)
+	for _, o := range demoSLOs(esID) {
+		if _, err := slos.Add(ctx, o); err != nil {
+			return err
+		}
+	}
+	if _, _, err := slos.MakeDashboard(ctx, cfg.Dashboards, "en", "demo", true); err != nil {
+		return err
+	}
+	slos.Start(ctx)
 
 	for i, c := range clusters {
 		kubeURL, err := serveFake(ctx, c.kube)
@@ -500,7 +515,7 @@ func demoCollect(ctx context.Context, keeper *settings.Keeper) error {
 // empty. A store with nothing in it is first filled with the hours before
 // the demo, as the collected targets' pods would have answered them, so
 // that Explore has history to show from the start.
-func demoStore(dir *string, keeper *settings.Keeper) (db *tsdb.DB, temporary bool, err error) {
+func demoStore(dir *string, keeper *settings.Keeper, traefik *demoTraefik) (db *tsdb.DB, temporary bool, err error) {
 	if *dir == "" {
 		if *dir, err = os.MkdirTemp("", "kartal-demo-store-"); err != nil {
 			return nil, false, err
@@ -508,11 +523,17 @@ func demoStore(dir *string, keeper *settings.Keeper) (db *tsdb.DB, temporary boo
 		temporary = true
 	}
 	if entries, _ := os.ReadDir(*dir); len(entries) > 0 {
+		// The Traefik of a demo that goes on was started again.
+		traefik.last = traefik.began
 		db, err = tsdb.Open(*dir)
 		return db, temporary, err
 	}
 	now := time.Now()
-	if db, err = tsdb.OpenAt(*dir, now.Add(-fakekube.HistoryFor)); err != nil {
+	if db, err = tsdb.OpenAt(*dir, traefik.last); err != nil {
+		return nil, temporary, err
+	}
+	if err := traefik.fill(db, now.Add(-fakekube.HistoryFor)); err != nil {
+		db.Close()
 		return nil, temporary, err
 	}
 	targets := keeper.Get().Collect.Targets
@@ -534,6 +555,10 @@ func demoStore(dir *string, keeper *settings.Keeper) (db *tsdb.DB, temporary boo
 			}
 		}
 		if err := db.Append(at, samples); err != nil {
+			db.Close()
+			return nil, temporary, err
+		}
+		if err := traefik.fill(db, at); err != nil {
 			db.Close()
 			return nil, temporary, err
 		}

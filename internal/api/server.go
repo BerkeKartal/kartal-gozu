@@ -41,6 +41,7 @@ import (
 	"github.com/BerkeKartal/kartal-gozu/internal/settings"
 	"github.com/BerkeKartal/kartal-gozu/internal/silence"
 	"github.com/BerkeKartal/kartal-gozu/internal/sizing"
+	"github.com/BerkeKartal/kartal-gozu/internal/slo"
 	"github.com/BerkeKartal/kartal-gozu/internal/store"
 	"github.com/BerkeKartal/kartal-gozu/internal/suppress"
 	"github.com/BerkeKartal/kartal-gozu/internal/ui"
@@ -110,6 +111,9 @@ type Config struct {
 	Buckets *buckets.Manager
 	// LogRules, when set, count the log lines that match admins' queries.
 	LogRules *logwatch.Monitor
+	// SLOs, when set, measure how much of the services' error budgets is
+	// left.
+	SLOs *slo.Monitor
 	// Login, when set, lets people sign in with a name and password, for a
 	// session of SessionTTL (12 hours when zero).
 	Login      Login
@@ -295,6 +299,7 @@ func New(cfg Config, st *store.Store, log *slog.Logger) *Server {
 	s.routeDashboards(mux)
 	s.routeSilences(mux)
 	s.routeLogRules(mux)
+	s.routeSLOs(mux)
 	s.routeUsers(mux)
 	s.routeNetwork(mux)
 	s.routeSecurity(mux)

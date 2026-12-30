@@ -61,8 +61,9 @@ type Panel struct {
 	Queries []json.RawMessage `json:"queries,omitempty"`
 	Unit    string            `json:"unit,omitempty"`
 	Mode    string            `json:"mode,omitempty"` // lines, area or stacked
-	// Reduce makes a series one number for stat panels: last, mean, max,
-	// min or sum; Warn and Crit color it.
+	// Reduce makes a series one number for stat panels: last (the last one
+	// of the range), now (only one it has now), mean, max, min or sum; Warn
+	// and Crit color it.
 	Reduce string   `json:"reduce,omitempty"`
 	Warn   *float64 `json:"warn,omitempty"`
 	Crit   *float64 `json:"crit,omitempty"`
@@ -86,7 +87,7 @@ var (
 	labelName    = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,99}$`)
 	rangeName    = regexp.MustCompile(`^[0-9]{1,3}[mhd]$`)
 	panelTypes   = map[string]bool{"graph": true, "stat": true, "table": true, "logs": true, "text": true}
-	reducers     = map[string]bool{"": true, "last": true, "mean": true, "max": true, "min": true, "sum": true}
+	reducers     = map[string]bool{"": true, "last": true, "now": true, "mean": true, "max": true, "min": true, "sum": true}
 	modes        = map[string]bool{"": true, "lines": true, "area": true, "stacked": true}
 )
 

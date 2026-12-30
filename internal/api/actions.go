@@ -438,12 +438,18 @@ func (s *Server) alerts(w http.ResponseWriter, r *http.Request) {
 		Silences []settings.Silence `json:"silences"`
 		// LogRules is null on a server without them.
 		LogRules []logwatch.Status `json:"logRules"`
+		// SLOs come only to those who see metrics (slos.go), and are
+		// missing on a server without them.
+		SLOs *sloView `json:"slos,omitempty"`
 	}{State: st, Silences: []settings.Silence{}}
 	if s.cfg.Silences != nil {
 		out.Silences = s.visibleSilences(u)
 	}
 	if s.cfg.LogRules != nil {
 		out.LogRules = s.cfg.LogRules.List()
+	}
+	if s.cfg.SLOs != nil && u.Everywhere() >= auth.Admin {
+		out.SLOs = viewSLOs(s.cfg.SLOs)
 	}
 	writeJSON(w, http.StatusOK, out)
 }

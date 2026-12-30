@@ -40,6 +40,7 @@ import (
 	"github.com/BerkeKartal/kartal-gozu/internal/settings"
 	"github.com/BerkeKartal/kartal-gozu/internal/silence"
 	"github.com/BerkeKartal/kartal-gozu/internal/sizing"
+	"github.com/BerkeKartal/kartal-gozu/internal/slo"
 	"github.com/BerkeKartal/kartal-gozu/internal/store"
 	"github.com/BerkeKartal/kartal-gozu/internal/suppress"
 	"github.com/BerkeKartal/kartal-gozu/internal/tsdb"
@@ -141,6 +142,11 @@ func run(log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
+	var kept *tsdb.DB
+	if collector != nil {
+		kept = collector.DB()
+	}
+	slos := slo.New(keeper, sources, kept, alerts.Manager, log)
 	// What each workload used, day by day, for the requests and limits
 	// suggested: next to the metric store, or in memory without one.
 	usage := sizing.New()
@@ -280,6 +286,7 @@ func run(log *slog.Logger) error {
 		Databases:         dbtarget.New(keeper),
 		Buckets:           buckets.New(keeper),
 		LogRules:          logRules,
+		SLOs:              slos,
 		SessionTTL:        sessionTTL,
 		Version:           version,
 		UpdateRepo:        repo,
@@ -312,6 +319,7 @@ func run(log *slog.Logger) error {
 	checks.Start(ctx)
 	watches.Start(ctx)
 	logRules.Start(ctx)
+	slos.Start(ctx)
 	if collector != nil {
 		// Samples still in memory are written every minute, and on the way out.
 		go collector.DB().Run(ctx, time.Minute, func(err error) {
