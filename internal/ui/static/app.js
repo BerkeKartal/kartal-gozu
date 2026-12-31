@@ -5424,8 +5424,11 @@ function maySilence({ cluster, namespace }) {
   return roleIn(namespace, cluster) >= RANK.operator;
 }
 
+// clockText is a moment of these days; one of another year says which.
 function clockText(v) {
-  return new Date(when(v)).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+  const at = new Date(when(v));
+  const year = at.getFullYear() === new Date().getFullYear() ? undefined : 'numeric';
+  return at.toLocaleString([], { year, month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 }
 
 function silenceScope(x) {
@@ -12502,6 +12505,11 @@ function podOf(o) {
     reason = 'Init:' + (QUIET.has(why(first[at])) ? at + '/' + inits.length : why(first[at]));
   }
   if (st.phase === 'Succeeded') reason = '';
+  const unplaced = (st.conditions || []).find(c => c.type === 'PodScheduled' && c.status === 'False' && c.reason === 'Unschedulable');
+  if (unplaced) {
+    const of = new Set([...(unplaced.message || '').matchAll(/Insufficient ([a-z0-9./-]*[a-z0-9])/g)].map(m => m[1]));
+    reason = 'Unschedulable' + (of.size ? ': Insufficient ' + [...of].join(', ') : '');
+  }
   return {
     phase: st.phase, reason: st.reason || (holds('PodScheduled', 'SchedulingGated') ? 'SchedulingGated' : reason),
     ready: own.filter(c => c.ready).length + first.filter(c => c.ready && isSidecar(c.name)).length,

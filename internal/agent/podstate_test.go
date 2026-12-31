@@ -51,6 +51,31 @@ func TestPodStateAsKubectl(t *testing.T) {
 	}
 }
 
+// A pod no node has room for says so, and what of: kubectl get pods leaves
+// it at Pending, and so did the alert of a rollout stuck on it.
+func TestPodWithoutANode(t *testing.T) {
+	for message, want := range map[string]string{
+		"0/3 nodes are available: 1 Insufficient memory, 2 node(s) didn't match Pod's node affinity/selector. preemption: 0/3 nodes are available: 1 No preemption victims found for incoming pod, 2 Preemption is not helpful for scheduling.": "Unschedulable: Insufficient memory",
+		"0/3 nodes are available: 1 Insufficient cpu, 2 Insufficient memory, 3 Insufficient nvidia.com/gpu.":                                                                                                                                    "Unschedulable: Insufficient cpu, memory, nvidia.com/gpu",
+		"0/2 nodes are available: 1 Insufficient memory. preemption: 0/2 nodes are available: 2 Insufficient memory.":                                                                                                                           "Unschedulable: Insufficient memory",
+		"0/3 nodes are available: 3 node(s) had untolerated taint {node-role.kubernetes.io/control-plane: }.":                                                                                                                                   "Unschedulable",
+	} {
+		p := toPod(kube.Pod{})
+		if p.Reason != "" {
+			t.Fatalf("a pod that says nothing: %q", p.Reason)
+		}
+		p = toPod(read[kube.Pod](t, `{"spec":{"containers":[{"name":"a"}]},"status":{"phase":"Pending","conditions":[{"type":"PodScheduled","status":"False","reason":"Unschedulable","message":"`+message+`"}]}}`))
+		if p.Reason != want || !p.Troubled() {
+			t.Errorf("%q: %q, want %q", message, p.Reason, want)
+		}
+	}
+	p := toPod(read[kube.Pod](t, `{"spec":{"containers":[{"name":"a"}]},"status":{"phase":"Running","conditions":[{"type":"PodScheduled","status":"True"}],
+		"containerStatuses":[{"name":"a","ready":true,"state":{"running":{}}}]}}`))
+	if p.Reason != "" || p.Troubled() {
+		t.Errorf("one that found a node: %q", p.Reason)
+	}
+}
+
 // A pod that is being deleted stops its containers, and their exit is no
 // trouble. One that should be gone long since is.
 func TestPodBeingDeleted(t *testing.T) {

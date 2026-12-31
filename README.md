@@ -752,7 +752,7 @@ problem that is still there once more.
 | Metric past its limit | a watched metric's latest value is above or below the limit set for it |
 | Log lines past their limit | more lines match a [log rule](#log-rules) than it allows |
 | Error budget burning | an [SLO](#slos-and-error-budgets) uses up its error budget too fast |
-| Rollout stuck | a new version is not out after 10 minutes: not every replica runs it and is ready |
+| Rollout stuck | a new version is not out after 10 minutes: not every replica runs it and is ready. It says what its pods wait for, such as an image that does not pull, or nodes with too little memory left |
 | Agent version differs | a cluster's agent has run another version than the server for 30 minutes, which may not report all the server asks of it; nothing is told while either was built without a version |
 | Security finding | the latest [security scan](#security-scans) found something high or critical in an object (a privileged container, a password in a ConfigMap, a workload whose token can do everything; the level is `KARTAL_SECURITY_ALERT_SEVERITY`): one alert per object, a warning, until a scan no longer finds it or it is accepted. The cluster's own namespaces raise none |
 | App scan finding | the latest [app scan](#app-scans) of an app found something high or critical (a `.env` or `.git` left open, a secret in a page, a token whose signature is not checked; the level is `KARTAL_SECURITY_ALERT_SEVERITY`): one alert per app, a warning, until a scan no longer finds it or it is accepted |

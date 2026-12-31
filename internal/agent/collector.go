@@ -655,6 +655,9 @@ func setPodState(out *protocol.Pod, p kube.Pod, sidecars map[string]bool, now ti
 		if c.Type == "PodScheduled" && c.Reason == "SchedulingGated" && out.Reason == "" {
 			out.Reason = c.Reason
 		}
+		if c.Type == "PodScheduled" && c.Status == "False" && c.Reason == "Unschedulable" && out.Reason == "" {
+			out.Reason = unplaced(c.Message)
+		}
 		initialized = initialized || c.Type == "Initialized" && c.Status == "True"
 	}
 
@@ -718,6 +721,23 @@ func setPodState(out *protocol.Pod, p kube.Pod, sidecars map[string]bool, now ti
 			out.Reason = "Terminating"
 		}
 	}
+}
+
+var lacking = regexp.MustCompile(`Insufficient ([a-z0-9./-]*[a-z0-9])`)
+
+// unplaced is why a pod is on no node yet, and what the nodes have too
+// little of, if the scheduler says: "Unschedulable: Insufficient memory".
+func unplaced(message string) string {
+	var of []string
+	for _, m := range lacking.FindAllStringSubmatch(message, -1) {
+		if !slices.Contains(of, m[1]) {
+			of = append(of, m[1])
+		}
+	}
+	if len(of) == 0 {
+		return "Unschedulable"
+	}
+	return "Unschedulable: Insufficient " + strings.Join(of, ", ")
 }
 
 // noteTermination keeps why a container of the pod stopped last.
