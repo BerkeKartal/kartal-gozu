@@ -2397,7 +2397,9 @@ are `api/v1/`, `agent/v1/` and `_ui/`.
   (but for the two services below), no inline code except one hashed line,
   and no framing. The token stays in the
   browser. It is kept in session storage, or in local storage when "Remember
-  on this device" is ticked.
+  on this device" is ticked. A new tab is given the sign-in of one that is
+  open at the same address, through the browser and never on disk; signing
+  out of one signs out those that share it.
 - The server itself asks nothing of the internet. What is newer than what
   runs is asked by the browser: GitHub gets the repositories' names (Kartal
   Gözü's, and Kubernetes' for its releases) and OSV.dev the Kubernetes

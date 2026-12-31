@@ -3119,6 +3119,71 @@ function setToken(token, remember) {
   writeStore('sessionStorage', TOKEN_KEY, token && !remember ? token : null);
   writeStore('localStorage', TOKEN_KEY, token && remember ? token : null);
 }
+// dropToken forgets a token the server refused, and no other: one that
+// another tab signed in with since, to be remembered, stays.
+function dropToken(token) {
+  for (const area of ['sessionStorage', 'localStorage']) {
+    if (readStore(area, TOKEN_KEY) === token) writeStore(area, TOKEN_KEY, null);
+  }
+}
+
+// The tabs of a browser share a sign-in. One that is not to be remembered
+// is in its tab's session storage only, which a link opened in a new tab
+// starts without: such a tab asks the others for theirs. Only pages of this
+// very address, in this browser, hear that, and nothing is kept on disk.
+const tabs = typeof BroadcastChannel === 'function' ? new BroadcastChannel(TOKEN_KEY + ' ' + location.pathname) : null;
+const TABS_MS = 300;
+// Whether this tab takes a sign-in another has: not once it has one, nor
+// after signing out here.
+let wantsSignIn = false;
+let tabsAskedAt = -Infinity;
+// The tokens other tabs gave that the server is being asked about.
+const offered = new Set();
+
+function tellTabs(message) {
+  if (tabs) tabs.postMessage(message);
+}
+function askTabs() {
+  if (!tabs) return;
+  wantsSignIn = true;
+  tabsAskedAt = performance.now();
+  tellTabs({ ask: true });
+}
+// tabsAnswered waits for the answers of the other tabs, if they were asked
+// just now.
+async function tabsAnswered() {
+  while (wantsSignIn && (offered.size || performance.now() - tabsAskedAt < TABS_MS)) {
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
+}
+// takeSignIn signs in with what another tab gave, if the server still knows
+// it: a tab in the background may not have seen its session end.
+async function takeSignIn(token) {
+  if (!wantsSignIn || offered.has(token)) return;
+  offered.add(token);
+  try {
+    const res = await fetch('api/v1/me', { headers: { Authorization: 'Bearer ' + token }, cache: 'no-store', signal: AbortSignal.timeout(5000) });
+    if (!res.ok || !wantsSignIn) return;
+    wantsSignIn = false;
+    if (!getToken()) writeStore('sessionStorage', TOKEN_KEY, token);
+    startApp();
+  } catch { /* the sign-in form it is */ } finally {
+    offered.delete(token);
+  }
+}
+if (tabs) {
+  tabs.onmessage = ({ data }) => {
+    const token = getToken();
+    if (data.ask) {
+      if (token && state.me) tellTabs({ signIn: token });
+    } else if (data.signIn) {
+      takeSignIn(data.signIn);
+    } else if (data.signedOut && data.signedOut === token) {
+      dropToken(token);
+      showLogin('');
+    }
+  };
+}
 
 // Parsed lists by URL, with their ETag. A list whose content did not change
 // comes back as the very same object: nothing is parsed again, and the views
@@ -3148,8 +3213,16 @@ async function api(path, { method = 'GET', body, raw, text = false, signal } = {
     } catch { /* not JSON */ }
     // An answer to an older sign-in than the one now is no word on it.
     if (res.status === 401 && token === getToken()) {
-      setToken('', false);
-      showLogin(!token ? '' : token.startsWith('kgs_') ? t('sessionEnded') : t('badToken'));
+      const ended = token.startsWith('kgs_');
+      dropToken(token);
+      if (getToken()) {
+        // Another tab signed in since, to be remembered.
+        state.me = null;
+        startApp();
+      } else {
+        if (ended) askTabs();
+        showLogin(!token ? '' : ended ? t('sessionEnded') : t('badToken'));
+      }
     }
     throw new ApiError(res.status, message);
   }
@@ -3201,6 +3274,7 @@ function signedInAs(me) {
   }
   lastUser = me.name;
   state.me = me;
+  wantsSignIn = false;
   return true;
 }
 
@@ -13904,6 +13978,9 @@ async function showLogin(message) {
   } catch {
     loginMethods = { password: false };
   }
+  await tabsAnswered();
+  // Signed in meanwhile, as another tab is.
+  if (els.shell || els.chooser) return;
   renderLogin(message, loginMethods.password ? 'password' : 'token');
 }
 
@@ -13933,6 +14010,8 @@ function renderLogin(message, mode) {
           setToken(secret.value.trim(), remember.checked);
           await api('clusters');
         }
+        // Tabs whose session ended go on with this one.
+        tellTabs({ signIn: getToken() });
         startApp();
       } catch (err) {
         // A rejected token already brought back a fresh sign-in form.
@@ -13971,6 +14050,8 @@ async function logout() {
     fetch('api/v1/logout', { method: 'POST', headers: { Authorization: 'Bearer ' + token } }).catch(() => {});
   }
   setToken('', false);
+  wantsSignIn = false;
+  tellTabs({ signedOut: token });
   showLogin('');
 }
 
@@ -14103,4 +14184,5 @@ document.addEventListener('selectionchange', drawHeld);
 applyTheme();
 applyDensity();
 document.documentElement.lang = lang;
+if (!getToken()) askTabs();
 startApp();
