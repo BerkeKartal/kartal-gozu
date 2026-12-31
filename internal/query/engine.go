@@ -343,7 +343,7 @@ func (ev *evaluator) each(vs *VectorSelector, window int64, f func(tsdb.Series) 
 		return nil
 	}
 	n := 0
-	err := ev.e.DB.Each(max(from, 0), to, tsdb.Selector{Matchers: vs.Matchers, Keep: ev.keep}, func(s tsdb.Series) error {
+	err := ev.e.DB.Each(max(from, 0), to, tsdb.Selector{Matchers: vs.Matchers, Keep: ev.keep, Stop: ev.ctx.Err}, func(s tsdb.Series) error {
 		if n++; n%256 == 0 {
 			if err := ev.ctx.Err(); err != nil {
 				return err

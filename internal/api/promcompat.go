@@ -187,10 +187,10 @@ func promSelectors(w http.ResponseWriter, r *http.Request) ([]tsdb.Selector, boo
 			promFail(w, http.StatusBadRequest, "bad_data", err)
 			return nil, false
 		}
-		out = append(out, tsdb.Selector{Matchers: vs.Matchers, Keep: keep})
+		out = append(out, tsdb.Selector{Matchers: vs.Matchers, Keep: keep, Stop: r.Context().Err})
 	}
 	if len(out) == 0 {
-		out = append(out, tsdb.Selector{Keep: keep})
+		out = append(out, tsdb.Selector{Keep: keep, Stop: r.Context().Err})
 	}
 	return out, true
 }
@@ -333,7 +333,7 @@ func (s *Server) promMetadata(w http.ResponseWriter, r *http.Request) {
 	}
 	only := r.FormValue("metric")
 	now := s.now().UnixMilli()
-	metrics, err := c.DB().Metrics(now-24*time.Hour.Milliseconds(), now, tsdb.Selector{Keep: sees(userOf(r))})
+	metrics, err := c.DB().Metrics(now-24*time.Hour.Milliseconds(), now, tsdb.Selector{Keep: sees(userOf(r)), Stop: r.Context().Err})
 	if err != nil {
 		promFail(w, http.StatusUnprocessableEntity, "execution", err)
 		return

@@ -382,7 +382,7 @@ func (s *Server) runQuery(w http.ResponseWriter, r *http.Request, start, end, st
 // storeSelector is what ?match= (a selector such as {namespace="shop"})
 // and the user's view pick.
 func storeSelector(r *http.Request) (tsdb.Selector, error) {
-	sel := tsdb.Selector{Keep: sees(userOf(r))}
+	sel := tsdb.Selector{Keep: sees(userOf(r)), Stop: r.Context().Err}
 	if m := r.URL.Query().Get("match"); m != "" {
 		vs, err := query.ParseSelector(m)
 		if err != nil {

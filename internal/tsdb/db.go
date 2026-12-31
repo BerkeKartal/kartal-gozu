@@ -682,11 +682,59 @@ func (db *DB) days(from, to int64) []string {
 	return out
 }
 
+// eachOf calls f with every series of a closed day that sel picks, and with
+// where its samples are. A query of many days, more than stay loaded, would
+// drop each of them before it came back to it, and those of all others too:
+// it keeps none, closes what it was given, and reads of the days that are
+// not loaded only what it needs.
+func (db *DB) eachOf(day string, sel Selector, many bool, f func(d *dayData, id int, s blockSeries) error) error {
+	var b *block
+	var err error
+	if many {
+		db.cmu.Lock()
+		b = db.cache[day]
+		db.cmu.Unlock()
+		dir := filepath.Join(db.root, day)
+		if written := sel.written(); b == nil && len(written) > 0 {
+			if d, picked, err := pickSeries(dir, day, sel, written); err == nil {
+				for _, s := range picked {
+					if err := f(d, s.id, s.blockSeries); err != nil {
+						return err
+					}
+				}
+				return nil
+			}
+		}
+		if b == nil {
+			b, err = loadBlock(dir, day)
+		}
+	} else {
+		b, err = db.blockFor(day)
+	}
+	if err != nil {
+		return err
+	}
+	for id, s := range b.series {
+		if !sel.match(s.labels) {
+			continue
+		}
+		if err := f(b.data, id, s); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // eachSeries calls f for every series of the days within [from, to] that
 // sel picks, with a reader for its points; the head's lock is
 // held while f runs for today's series.
 func (db *DB) eachSeries(from, to int64, sel Selector, f func(ls Labels, typ string, points func() ([]Point, error)) error) error {
-	for _, day := range db.days(from, to) {
+	days := db.days(from, to)
+	many := len(days) > cachedBlocks
+	for _, day := range days {
+		if err := sel.stopped(); err != nil {
+			return err
+		}
 		if day == db.head.day {
 			db.hmu.Lock()
 			h := db.head
@@ -702,17 +750,16 @@ func (db *DB) eachSeries(from, to int64, sel Selector, f func(ls Labels, typ str
 			db.hmu.Unlock()
 			continue
 		}
-		b, err := db.blockFor(day)
+		var data *dayData
+		err := db.eachOf(day, sel, many, func(d *dayData, id int, s blockSeries) error {
+			data = d
+			return f(s.labels, s.typ, func() ([]Point, error) { return d.pointsOf(id, s.chunks, from, to, nil) })
+		})
+		if many && data != nil {
+			data.close()
+		}
 		if err != nil {
 			return err
-		}
-		for id, s := range b.series {
-			if !sel.match(s.labels) {
-				continue
-			}
-			if err := f(s.labels, s.typ, func() ([]Point, error) { return b.points(id, from, to, nil) }); err != nil {
-				return err
-			}
 		}
 	}
 	return nil
@@ -778,6 +825,12 @@ func (db *DB) Each(from, to int64, sel Selector, f func(Series) error) error {
 		id   int
 		refs []chunkRef // a closed day's, when it has no index
 	}
+	var read []*dayData
+	defer func() {
+		for _, d := range read {
+			d.close()
+		}
+	}()
 	type entry struct {
 		labels Labels
 		typ    string
@@ -800,7 +853,12 @@ func (db *DB) Each(from, to int64, sel Selector, f func(Series) error) error {
 		e.parts = append(e.parts, p)
 		return nil
 	}
-	for _, day := range db.days(from, to) {
+	days := db.days(from, to)
+	many := len(days) > cachedBlocks
+	for _, day := range days {
+		if err := sel.stopped(); err != nil {
+			return err
+		}
 		if day == db.head.day {
 			db.hmu.Lock()
 			for id, s := range db.head.series {
@@ -814,21 +872,14 @@ func (db *DB) Each(from, to int64, sel Selector, f func(Series) error) error {
 			db.hmu.Unlock()
 			continue
 		}
-		b, err := db.blockFor(day)
+		err := db.eachOf(day, sel, many, func(d *dayData, id int, s blockSeries) error {
+			if many && (len(read) == 0 || read[len(read)-1] != d) {
+				read = append(read, d)
+			}
+			return add(s, part{d: d, id: id, refs: s.chunks})
+		})
 		if err != nil {
 			return err
-		}
-		for id, s := range b.series {
-			if !sel.match(s.labels) {
-				continue
-			}
-			p := part{d: b.data, id: id}
-			if b.data.refAt == nil {
-				p.refs = s.chunks
-			}
-			if err := add(s, p); err != nil {
-				return err
-			}
 		}
 	}
 	sort.Slice(entries, func(i, j int) bool { return entries[i].sort < entries[j].sort })
@@ -837,20 +888,14 @@ func (db *DB) Each(from, to int64, sel Selector, f func(Series) error) error {
 		pts := buf[:0]
 		for _, p := range e.parts {
 			var err error
-			switch {
-			case p.d == nil:
+			if p.d == nil {
 				db.hmu.Lock()
 				var got []Point
 				got, err = db.head.points(p.id, from, to)
 				db.hmu.Unlock()
 				pts = append(pts, got...)
-			case p.d.refAt == nil:
-				pts, err = p.d.points(p.refs, from, to, pts)
-			default:
-				var refs []chunkRef
-				if refs, err = p.d.refsAt(p.id); err == nil {
-					pts, err = p.d.points(refs, from, to, pts)
-				}
+			} else {
+				pts, err = p.d.pointsOf(p.id, p.refs, from, to, pts)
 			}
 			if err != nil {
 				return err

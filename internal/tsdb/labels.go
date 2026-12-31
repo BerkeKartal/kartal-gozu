@@ -174,6 +174,39 @@ func matchAll(ls Labels, ms []*Matcher) bool {
 type Selector struct {
 	Matchers []*Matcher
 	Keep     func(Labels) bool
+	// Stop, when set, is asked before each day is read: an error ends the
+	// query with it, such as when nobody waits for its answer any more.
+	Stop func() error
+}
+
+func (s Selector) stopped() error {
+	if s.Stop == nil {
+		return nil
+	}
+	return s.Stop()
+}
+
+// written gives what the line of a series this picks has in it for sure, as
+// marshal writes it: a line without one of them needs no more reading. Only
+// values that JSON writes as they are tell.
+func (s Selector) written() [][]byte {
+	var out [][]byte
+	for _, m := range s.Matchers {
+		if m.Type == MatchEqual && m.Value != "" && plain(m.Name) && plain(m.Value) {
+			out = append(out, []byte(`["`+m.Name+`","`+m.Value+`"]`))
+		}
+	}
+	return out
+}
+
+// plain tells whether JSON writes a string as it is, however it escapes.
+func plain(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if c := s[i]; c < ' ' || c > '~' || strings.IndexByte(`"\<>&`, c) >= 0 {
+			return false
+		}
+	}
+	return true
 }
 
 // Match is a selector of matchers alone.

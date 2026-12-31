@@ -173,6 +173,18 @@ func (d *dayData) points(refs []chunkRef, from, to int64, out []Point) ([]Point,
 	return out, nil
 }
 
+// pointsOf reads a series' samples within [from, to], by its number; refs
+// are its chunks where the day has no index.
+func (d *dayData) pointsOf(id int, refs []chunkRef, from, to int64, out []Point) ([]Point, error) {
+	if d.refAt != nil {
+		var err error
+		if refs, err = d.refsAt(id); err != nil {
+			return out, err
+		}
+	}
+	return d.points(refs, from, to, out)
+}
+
 // read decodes a chunk. Nothing of one whose magic or checksum does not
 // match can be read, now or later: it is left out, or one bad spot of the
 // disk would fail every query of its time, and keep its day from being
@@ -218,11 +230,7 @@ func (b *block) refs(id int) ([]chunkRef, error) {
 
 // points returns a series' samples within [from, to].
 func (b *block) points(id int, from, to int64, out []Point) ([]Point, error) {
-	refs, err := b.refs(id)
-	if err != nil {
-		return out, err
-	}
-	return b.data.points(refs, from, to, out)
+	return b.data.pointsOf(id, b.series[id].chunks, from, to, out)
 }
 
 func (b *block) close() { b.data.close() }
@@ -311,6 +319,81 @@ func readSeries(path string) ([]blockSeries, int64, error) {
 		whole += int64(len(line))
 	}
 	return out, whole, nil
+}
+
+// pickedSeries is a series of a day, with its number there.
+type pickedSeries struct {
+	id int
+	blockSeries
+}
+
+// pickSeries reads only the series of a closed day that sel picks, without
+// taking apart the lines of others: written is what theirs have in them. It
+// does not say so when a day is damaged, or has no index that fits: such a
+// day has to be read whole.
+func pickSeries(dir, day string, sel Selector, written [][]byte) (*dayData, []pickedSeries, error) {
+	f, err := os.Open(filepath.Join(dir, seriesFile))
+	if err != nil {
+		return nil, nil, err
+	}
+	defer f.Close()
+	var out []pickedSeries
+	n := 0
+	r := bufio.NewReaderSize(f, 64<<10)
+	var long []byte
+	for {
+		line, err := r.ReadSlice('\n')
+		if err == bufio.ErrBufferFull {
+			long = append(long, line...)
+			continue
+		}
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return nil, nil, err
+		}
+		if len(long) > 0 {
+			long = append(long, line...)
+			line = long
+			long = long[:0]
+		}
+		id, rest, ok := bytes.Cut(line, []byte{'\t'})
+		if got, err := strconv.Atoi(string(id)); !ok || err != nil || got != n {
+			return nil, nil, errSeries
+		}
+		n++
+		if !hasAll(rest, written) {
+			continue
+		}
+		typ, labels, ok := bytes.Cut(rest, []byte{'\t'})
+		if !ok {
+			return nil, nil, errSeries
+		}
+		ls, err := unmarshalLabels(labels)
+		if err != nil {
+			return nil, nil, errSeries
+		}
+		if sel.match(ls) {
+			out = append(out, pickedSeries{n - 1, blockSeries{labels: ls, typ: string(typ)}})
+		}
+	}
+	refAt, err := readIndex(dir, n)
+	if err != nil {
+		return nil, nil, err
+	}
+	return newBlock(dir, day, nil, refAt).data, out, nil
+}
+
+var errSeries = errors.New("tsdb: damaged series file")
+
+func hasAll(b []byte, all [][]byte) bool {
+	for _, x := range all {
+		if !bytes.Contains(b, x) {
+			return false
+		}
+	}
+	return true
 }
 
 // noSeries is the series of a chunk whose own is not known.
