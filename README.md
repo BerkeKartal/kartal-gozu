@@ -17,16 +17,19 @@ tunnel), and the server works under any URL path without configuration.
 - **Everything about an object in one panel.** Click any name: a side panel
   shows its summary (status, conditions, containers with images, ports,
   requests and limits, labels), its YAML, its own events, its pods, and for a
-  Deployment its rollout history.
+  Deployment its rollout history. When the object is deleted while the panel
+  is open, the panel says so and keeps what it last showed, a pod's log lines
+  too, with a link to the pods that took its place.
 - **Logs that answer "why did it crash?".** When a container has restarted,
   the panel says so and shows the previous container's logs with one click.
   Search highlights every match and steps through them; you can keep only the
   matching lines, merge all containers in time order, follow, copy and
   download.
-- **Change things safely.** Restart, scale, roll back to an earlier revision,
-  delete a pod, cordon a node, run a CronJob now or suspend it. Edit any object
-  as YAML: the API server's dry run shows the exact change as a diff before
-  you can save, and a newer version of the object is never overwritten.
+- **Change things safely.** Restart (from the workload or from any of its
+  pods), scale, roll back to an earlier revision, delete a pod, cordon a
+  node, run a CronJob now or suspend it. Edit any object as YAML: the API
+  server's dry run shows the exact change as a diff before you can save,
+  and a newer version of the object is never overwritten.
 - **A pod console that goes through the proxy.** Run commands in a container
   over plain HTTP requests; the working directory is kept between commands.
 - **Capacity at a glance.** Usage next to what pods have requested, for the

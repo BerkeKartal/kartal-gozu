@@ -17,6 +17,9 @@ import { BUCKET_VIEWS, loadBuckets, renderBuckets } from './buckets.js';
 
 const REFRESH_MS = 10000;
 const FOLLOW_MS = 3000;
+// How often an open object that is gone is asked for again: one of its name
+// may come back.
+const GONE_MS = 60000;
 const METRICS_MS = 60000;
 const ROW_LIMIT = 500;
 const TOKEN_KEY = 'kartal.token';
@@ -568,7 +571,9 @@ const STRINGS = {
     editHint: 'Edit the YAML, preview what the API server would store, then save. A newer version of the object is never overwritten.',
     secretNoEdit: 'Secrets cannot be edited here: their values are never shown.', noChanges: 'No changes.',
     saved: 'Saved.', diffTooBig: 'Too many changes to show line by line.', unchanged: '{0} unchanged lines',
-    previewFirst: 'Preview the changes first.', resize: 'Drag to resize', gone: 'Could not reload: {0}',
+    previewFirst: 'Preview the changes first.', resize: 'Drag to resize', stale: 'Could not reload: {0}',
+    gone: 'Deleted', goneHint: 'No longer in the cluster. What is shown is how it was last.', itsPods: 'Show the pods now',
+    oldLines: 'The lines above are from before.',
     colResize: 'Drag to make the column wider or narrower; a double click gives it back its own width',
     discardTitle: 'Discard your changes?', discardConfirm: 'The YAML you edited has not been saved.', discard: 'Discard',
     'tab.summary': 'Summary', 'tab.yaml': 'YAML', 'tab.events': 'Events', 'tab.pods': 'Pods', 'tab.logs': 'Logs',
@@ -1815,7 +1820,9 @@ const STRINGS = {
     editHint: 'YAML’ı düzenle, API sunucusunun ne kaydedeceğini önizle, sonra kaydet. Nesnenin daha yeni bir sürümünün üstüne asla yazılmaz.',
     secretNoEdit: 'Secret’lar burada düzenlenemez: değerleri hiç gösterilmez.', noChanges: 'Değişiklik yok.',
     saved: 'Kaydedildi.', diffTooBig: 'Satır satır gösterilemeyecek kadar çok değişiklik var.', unchanged: '{0} satır değişmedi',
-    previewFirst: 'Önce değişiklikleri önizle.', resize: 'Boyutlandırmak için sürükle', gone: 'Yenilenemedi: {0}',
+    previewFirst: 'Önce değişiklikleri önizle.', resize: 'Boyutlandırmak için sürükle', stale: 'Yenilenemedi: {0}',
+    gone: 'Silindi', goneHint: 'Artık cluster’da yok. Gösterilen, son hali.', itsPods: 'Şimdiki podları göster',
+    oldLines: 'Yukarıdaki satırlar önceki okumadan.',
     colResize: 'Sütunu genişletmek ya da daraltmak için sürükle; çift tık eski genişliğine döndürür',
     discardTitle: 'Değişiklikler atılsın mı?', discardConfirm: 'Düzenlediğin YAML kaydedilmedi.', discard: 'At',
     'tab.summary': 'Özet', 'tab.yaml': 'YAML', 'tab.events': 'Olaylar', 'tab.pods': 'Podlar', 'tab.logs': 'Loglar',
@@ -4884,7 +4891,8 @@ const TABLES = {
     ],
     actions: p => [
       button(t('logs'), () => openDetail({ gvr: KIND_API.Pod, ns: p.namespace, name: p.name }, 'logs')),
-      detailButton('Pod', p.namespace, p.name),
+      // The name opens the details too: with a Restart, the row has no room for both.
+      restartOfPod(p) || detailButton('Pod', p.namespace, p.name),
       actionButton(t('deletePod'), () => deletePod(p), { cls: 'danger', where: p.namespace }),
     ],
   },
@@ -5147,7 +5155,7 @@ function renderTable(view, items, { filtered = true, sortable = true, omit = [] 
       h('thead', null, h('tr', null,
         starred ? h('th', { class: 'fav' }) : null,
         columns.map(([k, , sortBy]) => (sortable && sortBy
-          ? h('th', { class: 'sortable', title: t('col.' + k), onclick: () => toggleSort(view, k) },
+          ? h('th', { class: k === 'restarts' ? 'sortable wraps' : 'sortable', title: t('col.' + k), onclick: () => toggleSort(view, k) },
             t('col.' + k), h('span', { class: 'sort-mark' }, s && s.key === k ? (s.dir === 1 ? ' ▲' : ' ▼') : ''))
           : h('th', null, t('col.' + k)))),
         spec.actions ? h('th') : null)),
@@ -8643,7 +8651,8 @@ function metricValue(w, v) {
   if (v == null || !Number.isFinite(v)) return '—';
   const per = w.rate ? '/s' : '';
   if (/_bytes(_total)?$/.test(w.metric)) return bytes(Math.max(0, v)) + per;
-  if (/_seconds$/.test(w.metric) && !w.rate) return v < 1 ? +(v * 1000).toPrecision(3) + ' ms' : +v.toPrecision(3) + ' s';
+  // Past that it is a time of day, not how long something took.
+  if (/_(seconds|saniye)$/.test(w.metric) && !w.rate && Math.abs(v) < 1e9) return fmtSeconds(v);
   return compact(v) + per;
 }
 function compact(v) {
@@ -12110,6 +12119,17 @@ function workloadPath(w, action) {
   return clusterPath() + '/namespaces/' + enc(w.namespace) + '/workloads/' + enc(w.kind.toLowerCase()) + '/' + enc(w.name) + '/' + action;
 }
 
+// workloadOfPod is the workload an owner ("Deployment/web") names, if it is
+// one that can be restarted: whoever wants a pod restarted looks at the pod.
+function workloadOfPod(owner, namespace) {
+  const [kind, name] = (owner || '').split('/');
+  return WORKLOAD_KINDS.has(kind) && name ? { kind, namespace, name } : null;
+}
+function restartOfPod(p) {
+  const w = workloadOfPod(p.owner, p.namespace);
+  return w ? actionButton(t('restart'), () => restartWorkload(w), { cls: 'danger', where: p.namespace }) : null;
+}
+
 async function restartWorkload(w) {
   const ok = await ask({ title: t('restartTitle'), message: t('restartConfirm', w.kind + ' ' + w.namespace + '/' + w.name), confirm: t('restart'), danger: true });
   if (ok) runAction(workloadPath(w, 'restart'));
@@ -12201,7 +12221,7 @@ let detail = null;
 function resetDetail() {
   if (detail) clearInterval(detail.followTimer);
   detail = {
-    key: '', ref: null, kind: '', obj: null, text: '', error: null, stale: '', seq: 0,
+    key: '', ref: null, kind: '', obj: null, text: '', error: null, stale: '', goneAt: 0, seq: 0,
     cache: {}, source: null, drawn: '', drawnAt: 0, logs: null, console: null, editing: null, hours: 1,
   };
 }
@@ -12276,6 +12296,7 @@ async function loadDetailObject(quiet) {
     if (detail !== d || d.seq !== my) return;
     const wasStale = d.stale;
     d.stale = '';
+    d.goneAt = 0;
     if (text === d.text && !d.error) {
       if (wasStale) renderDetailHead();
       return;
@@ -12288,6 +12309,9 @@ async function loadDetailObject(quiet) {
     if (detail !== d || d.seq !== my || e.name === 'AbortError') return;
     if (quiet && d.obj) {
       d.stale = e.message;
+      // Kubernetes says so itself: a server that has just started answers 404
+      // too, for a cluster whose agent is not back yet.
+      d.goneAt = e.status === 404 && e.message.startsWith('kubernetes api 404 ') ? Date.now() : 0;
       renderDetailHead();
       return;
     }
@@ -12310,6 +12334,7 @@ function reloadDetail() {
 function detailTick() {
   const d = detail;
   if (!d.ref || !d.obj || d.editing || document.hidden || selectionInside(els.detail)) return;
+  if (d.goneAt && Date.now() - d.goneAt < GONE_MS) return;
   loadDetailObject(true);
   const src = d.source;
   if (src) {
@@ -12558,8 +12583,12 @@ function renderDetailHead() {
   const { ref, kind, obj } = detail;
   const fkey = KIND_VIEW[kind] ? kind + '/' + (ref.ns || '') + '/' + ref.name : null;
   const actions = [];
-  if (obj && !(obj.metadata && obj.metadata.deletionTimestamp)) {
+  const owner = kind === 'Pod' && obj ? workloadOfPod(podOwner(obj), ref.ns) : null;
+  if (detail.goneAt) {
+    if (owner) actions.push(linkButton(t('itsPods'), routeHash({ view: 'pods', ns: ref.ns, q: owner.name })));
+  } else if (obj && !(obj.metadata && obj.metadata.deletionTimestamp)) {
     const w = { kind, namespace: ref.ns, name: ref.name, desired: obj.spec && obj.spec.replicas != null ? obj.spec.replicas : 1 };
+    if (owner) actions.push(actionButton(t('restart'), () => restartWorkload(owner), { cls: 'danger', where: ref.ns }));
     if (kind === 'Pod') actions.push(actionButton(t('deletePod'), () => deletePod({ namespace: ref.ns, name: ref.name }), { cls: 'danger', where: ref.ns }));
     if (kind === 'Deployment' || kind === 'StatefulSet') actions.push(actionButton(t('scale'), () => scaleWorkload(w), { where: ref.ns }));
     if (WORKLOAD_KINDS.has(kind)) actions.push(actionButton(t('restart'), () => restartWorkload(w), { cls: 'danger', where: ref.ns }));
@@ -12580,8 +12609,8 @@ function renderDetailHead() {
       h('span', { class: 'detail-name', title: ref.name }, ref.name),
       h('button', { type: 'button', class: 'icon-btn small', title: t('copy'), onclick: () => copyText(ref.name) }, '⧉'),
       ref.ns ? h('span', { class: 'chip small-chip', title: t('namespace') }, ref.ns) : null,
-      obj ? objectStatus(kind, obj) : null,
-      detail.stale ? h('span', { class: 'stale-note', title: detail.stale }, '⚠ ' + t('gone', detail.stale)) : null),
+      detail.goneAt ? h('span', { title: t('goneHint') }, pill(t('gone'), 'bad')) : obj ? objectStatus(kind, obj) : null,
+      detail.stale && !detail.goneAt ? h('span', { class: 'stale-note', title: detail.stale }, '⚠ ' + t('stale', detail.stale)) : null),
     h('div', { class: 'detail-actions' }, actions,
       h('button', { type: 'button', class: 'icon-btn', title: t('refresh'), onclick: reloadDetail }, '↻'),
       h('button', { type: 'button', class: 'icon-btn', title: t('close') + ' (Esc)', onclick: closeDetail }, '✕')));
@@ -13679,13 +13708,15 @@ async function fetchLogs() {
       text = await api(logPath(L.container, L.previous, L.tail), { text: true });
     }
     if (detail !== d || L.seq !== my) return;
+    const failed = L.error;
     L.error = null;
-    if (text === L.text) return;
+    if (text === L.text && !failed) return;
     L.text = text;
   } catch (e) {
     if (detail !== d || L.seq !== my) return;
+    // What was read stays: the last lines of a pod that is gone are the ones
+    // that tell why.
     L.error = e.message;
-    L.text = null;
   } finally {
     if (L.seq === my) L.busy = false;
   }
@@ -13707,8 +13738,9 @@ function drawLogs({ first = false, jump = false } = {}) {
   const top = view.scrollTop;
   view.replaceChildren();
   if (els.logCount) els.logCount.textContent = '';
-  if (L.error) {
-    view.append(h('div', { class: 'log-error' }, t('failed') + ': ' + L.error));
+  const trouble = L.error ? h('div', { class: 'log-error' }, t('failed') + ': ' + L.error + (L.text ? ' · ' + t('oldLines') : '')) : null;
+  if (trouble && !L.text) {
+    view.append(trouble);
     return;
   }
   if (L.text == null) {
@@ -13746,6 +13778,7 @@ function drawLogs({ first = false, jump = false } = {}) {
     }
     frag.append(row);
   }
+  if (trouble) frag.append(trouble);
   view.append(frag);
   if (re) {
     const n = view.querySelectorAll('mark').length;
@@ -13778,7 +13811,7 @@ function startFollow() {
   if (detail.logs && detail.logs.follow) {
     const d = detail;
     d.followTimer = setInterval(() => {
-      if (detail === d && !document.hidden && !d.logs.busy && currentTab() === 'logs') fetchLogs();
+      if (detail === d && !d.goneAt && !document.hidden && !d.logs.busy && currentTab() === 'logs') fetchLogs();
     }, FOLLOW_MS);
   }
 }

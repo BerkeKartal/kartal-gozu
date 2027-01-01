@@ -704,6 +704,7 @@ table.metric-samples { margin-top: 6px; background: none; border: 0; }
 
 th.sortable { cursor: pointer; user-select: none; }
 th.sortable:hover { color: var(--text); }
+th.wraps { white-space: normal; } /* a long word over a one-digit number */
 .sort-mark { color: var(--accent); }
 .user-chip {
   font-size: 14px; white-space: nowrap; padding: 4px 9px;
