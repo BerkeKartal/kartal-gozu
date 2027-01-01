@@ -448,3 +448,36 @@ func TestPodThatAnswersLate(t *testing.T) {
 		t.Errorf("120 errors within the 60 seconds since the pod last answered: %v a second", v)
 	}
 }
+
+// An alert says its value as people read it, and never "9e+04 is above
+// 9e+04".
+func TestValuesForPeople(t *testing.T) {
+	for _, c := range []struct {
+		metric   string
+		rate     bool
+		v, limit float64
+		want     string
+	}{
+		{"backup_last_success_age_seconds", false, 135240, 90000, "37h34m > 25h"},
+		{"backup_last_success_age_seconds", false, 90001, 90000, "90001 > 90000"},
+		{"backup_age_saniye", false, 7200, 3600, "2h > 1h"},
+		{"lag_seconds", false, 3599.7, 300, "1h > 5m"},
+		{"lag_seconds", false, 125, 120, "2m5s > 2m"},
+		{"lag_seconds", false, 0.35, 0.25, "0.35 s > 0.25 s"},
+		{"built_timestamp_seconds", false, 1.7988e9, 1e9, "1798800000 s > 1000000000 s"},
+		{"work_seconds", true, 7200, 3600, "7200 per second > 3600"},
+		{"heap_bytes", false, 1.5 * (1 << 30), 1 << 30, "1.5 GiB > 1 GiB"},
+		{"sent_bytes_total", true, 2048, 1000, "2 KiB per second > 1000 B"},
+		{"queue_depth", false, 135240, 90000, "135240 > 90000"},
+		{"queue_depth", false, 13958643712, 2e6, "13958643712 > 2000000"},
+		{"ratio", false, 0.50001, 0.5, "0.50001 > 0.5"},
+		{"ratio", false, 0.123456, 0.00001, "0.1235 > 0.00001"},
+		{"queue_depth", false, math.Inf(1), 10, "+Inf > 10"},
+		{"lag_seconds", false, math.Inf(1), 10, "+Inf s > 10 s"},
+	} {
+		v, past := Values(settings.Watch{Metric: c.metric, Rate: c.rate}, c.v, c.limit)
+		if got := v + " > " + past; got != c.want {
+			t.Errorf("%s rate=%t %g, %g: %q, want %q", c.metric, c.rate, c.v, c.limit, got, c.want)
+		}
+	}
+}

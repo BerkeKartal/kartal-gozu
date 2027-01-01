@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -507,12 +508,9 @@ func (m *Monitor) raise() {
 			if side == "below" {
 				limit = w.Below
 			}
-			per := ""
-			if w.Rate {
-				per = " per second"
-			}
+			value, past := Values(w, v, *limit)
 			list = append(list, alert.Alert{Severity: "warning", Namespace: w.Namespace, Object: w.Name,
-				Detail: fmt.Sprintf("%s%s is %s %s (%s of %s%s on %s)", Number(v), per, side, Number(*limit), w.Aggregate, w.Metric, labelText(w.Labels), w.Target)})
+				Detail: fmt.Sprintf("%s is %s %s (%s of %s%s on %s)", value, side, past, w.Aggregate, w.Metric, labelText(w.Labels), w.Target)})
 		}
 		byCluster[w.Cluster] = list
 	}
@@ -527,9 +525,73 @@ func (m *Monitor) raise() {
 	}
 }
 
-// Number writes a value for people: a few significant digits.
-func Number(v float64) string {
-	return strconv.FormatFloat(v, 'g', 4, 64)
+// Values writes a watch's value and its limit for people, going by what the
+// metric's name says it measures: 37h33m and not 1.352e+05. Two that are not
+// the same never read alike.
+func Values(w settings.Watch, v, limit float64) (value, past string) {
+	write := number
+	switch {
+	case bytesName.MatchString(w.Metric):
+		write = size
+	case secondsName.MatchString(w.Metric) && !w.Rate:
+		write = lasting
+	}
+	value, past = write(v), write(limit)
+	if value == past {
+		value, past = exact(v), exact(limit)
+	}
+	if w.Rate {
+		value += " per second"
+	}
+	return value, past
+}
+
+var (
+	bytesName   = regexp.MustCompile(`_bytes(_total)?$`)
+	secondsName = regexp.MustCompile(`_(seconds|saniye)$`)
+)
+
+func exact(v float64) string { return strconv.FormatFloat(v, 'f', -1, 64) }
+
+// number writes a few significant digits, and a large number whole.
+func number(v float64) string {
+	if math.Abs(v) >= 1000 {
+		return strconv.FormatFloat(v, 'f', 0, 64)
+	}
+	// As a number again: without the zeros at its end, nor an exponent.
+	short, _ := strconv.ParseFloat(strconv.FormatFloat(v, 'g', 4, 64), 64)
+	return exact(short)
+}
+
+func size(v float64) string {
+	units := []string{"B", "KiB", "MiB", "GiB", "TiB", "PiB"}
+	i := 0
+	for ; math.Abs(v) >= 1024 && i < len(units)-1; i++ {
+		v /= 1024
+	}
+	return number(math.Round(v*10)/10) + " " + units[i]
+}
+
+func lasting(v float64) string {
+	// Past that it is a time of day, not how long something took, or no
+	// number at all.
+	if a := math.Abs(v); a < 120 || !(a < 1e9) {
+		return number(v) + " s"
+	}
+	d := time.Duration(v * float64(time.Second)).Round(time.Second)
+	if d.Abs() >= time.Hour {
+		d = d.Round(time.Minute)
+	}
+	s := d.String()
+	// 37h33m0s, 2h0m0s
+	s, _ = strings.CutSuffix(s, "m0s")
+	if s != d.String() {
+		s += "m"
+	}
+	if h, ok := strings.CutSuffix(s, "h0m"); ok {
+		s = h + "h"
+	}
+	return s
 }
 
 // Status is a watch with what it read.
