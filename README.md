@@ -754,7 +754,7 @@ problem that is still there once more.
 | Error budget burning | an [SLO](#slos-and-error-budgets) uses up its error budget too fast |
 | Rollout stuck | a new version is not out after 10 minutes: not every replica runs it and is ready. It says what its pods wait for, such as an image that does not pull, or nodes with too little memory left |
 | Agent version differs | a cluster's agent has run another version than the server for 30 minutes, which may not report all the server asks of it; nothing is told while either was built without a version |
-| Security finding | the latest [security scan](#security-scans) found something high or critical in an object (a privileged container, a password in a ConfigMap, a workload whose token can do everything; the level is `KARTAL_SECURITY_ALERT_SEVERITY`): one alert per object, a warning, until a scan no longer finds it or it is accepted. The cluster's own namespaces raise none |
+| Security finding | the latest [security scan](#security-scans) found something high or critical in an object (a privileged container, a password in a ConfigMap, a workload whose token can do everything; the level is `KARTAL_SECURITY_ALERT_SEVERITY`): one alert per object, a warning, until a scan no longer finds it, it is accepted or the object is gone. The cluster's own namespaces raise none |
 | App scan finding | the latest [app scan](#app-scans) of an app found something high or critical (a `.env` or `.git` left open, a secret in a page, a token whose signature is not checked; the level is `KARTAL_SECURITY_ALERT_SEVERITY`): one alert per app, a warning, until a scan no longer finds it or it is accepted |
 | Database backup failed | the last backup of a [database](#databases) failed, until one works |
 | No recent database backup | the last good backup of a database backed up daily is more than 26 hours old (critical) |
@@ -1351,10 +1351,11 @@ kept with the UI's settings (`KARTAL_SETTINGS_SECRET` or
 and their removal are written to the audit log.
 
 A high or critical finding (`KARTAL_SECURITY_ALERT_SEVERITY`) raises a
-*Security finding* alert for its object (a warning), with all such findings
-of the object in it, unless it is accepted or in the cluster's own
-namespaces; the alert ends when a scan no longer finds it. The latest report of each cluster
-is kept in memory, and the server scans again soon after a restart. With
+*Security finding* alert for its object (a warning), with all such findings of
+the object in it, unless it is accepted or in the cluster's own namespaces;
+the alert ends when a scan no longer finds it, or within seconds of the
+object's own end (a CI job's pod). The latest report of each cluster is kept
+in memory, and the server scans again soon after a restart. With
 `KARTAL_SECURITY_SCAN_EVERY=off`, alerts restored from `alerts.json` stay
 until an admin scans again.
 

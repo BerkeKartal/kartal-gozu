@@ -23,8 +23,10 @@ import (
 
 const securityPath = "/api/v1/clusters/demo/security"
 
-// scanningAgent is the snapshot of an agent that runs security scans.
-var scanningAgent = &protocol.Snapshot{Capabilities: []string{protocol.CapabilitySecurity}}
+// scanningAgent is the snapshot of an agent that runs security scans, of a
+// cluster with the workload its report tells of.
+var scanningAgent = &protocol.Snapshot{Capabilities: []string{protocol.CapabilitySecurity},
+	Workloads: []protocol.Workload{{Kind: "Deployment", Namespace: "shop", Name: "web"}}}
 
 func newSecurityServer() (*store.Store, *Server, *alert.Manager) {
 	st := store.New("demo")
@@ -472,5 +474,55 @@ func TestAPartOfASecurityScan(t *testing.T) {
 	scan(protocol.SecurityReport{Findings: []protocol.SecurityFinding{}})
 	if got := securityAlertsOf(alerts); len(got) != 0 {
 		t.Errorf("after a scan that saw all: %q", got)
+	}
+}
+
+// The alert of an object ends when the object does, not with the next scan a
+// day later: the pods of CI jobs live for minutes. A list that could not be
+// read says nothing of what is gone.
+func TestSecurityAlertsEndWithTheirObjects(t *testing.T) {
+	st, s, alerts := newSecurityServer()
+	finding := func(object string) protocol.SecurityFinding {
+		return protocol.SecurityFinding{Check: "privileged", Severity: secrets.Critical, Title: "Privileged container", Namespace: "ci", Object: object, Container: "build"}
+	}
+	b, _ := json.Marshal(protocol.SecurityReport{Findings: []protocol.SecurityFinding{
+		finding("Pod/runner-1"), finding("Deployment/web"), finding("CronJob/tidy"), finding("Job/once"), finding("ReplicaSet/alone")}})
+	can := []string{protocol.CapabilitySecurity}
+	pods := []protocol.Pod{{Namespace: "ci", Name: "runner-1"}, {Namespace: "other", Name: "runner-1"}}
+	all := &protocol.Snapshot{Capabilities: can, Pods: pods, Workloads: []protocol.Workload{{Kind: "Deployment", Namespace: "ci", Name: "web"}},
+		Jobs: []protocol.Job{{Namespace: "ci", Name: "once"}}, CronJobs: []protocol.CronJob{{Namespace: "ci", Name: "tidy"}}}
+	look := func(snap *protocol.Snapshot) string {
+		now := s.now()
+		st.PutSnapshot("demo", snap, now)
+		s.scheduleSecurity(now)
+		var out []string
+		for _, a := range alerts.State().Active {
+			if a.Kind == alert.SecurityFinding {
+				out = append(out, a.Object)
+			}
+		}
+		sort.Strings(out)
+		return strings.Join(out, " ")
+	}
+	asked := answer(st, protocol.Result{OK: true, Output: string(b)}, nil)
+	look(all)
+	<-asked
+	waitScan(t, s)
+	const every = "CronJob/tidy Deployment/web Job/once Pod/runner-1 ReplicaSet/alone"
+	if got := look(all); got != every {
+		t.Fatalf("alerts: %q", got)
+	}
+	// Nothing is known of what could not be listed.
+	if got := look(&protocol.Snapshot{Capabilities: can, Errors: []string{"pods: timeout", "deployments: timeout", "jobs: timeout", "cronjobs: timeout"}}); got != every {
+		t.Errorf("alerts after lists that failed: %q", got)
+	}
+	// The pod is done, and one of its name in another namespace is not it.
+	left := *all
+	left.Pods = pods[1:]
+	if got := look(&left); got != "CronJob/tidy Deployment/web Job/once ReplicaSet/alone" {
+		t.Errorf("alerts once the pod is gone: %q", got)
+	}
+	if got := look(&protocol.Snapshot{Capabilities: can}); got != "ReplicaSet/alone" {
+		t.Errorf("alerts of a cluster with nothing left: %q", got)
 	}
 }

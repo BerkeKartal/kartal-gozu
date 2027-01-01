@@ -72,8 +72,6 @@ type securityState struct {
 	finished        time.Time
 	reportBy        string
 	reportScheduled bool
-	// alerted is when the report's alerts were raised last.
-	alerted time.Time
 }
 
 // securityCapable tells whether a cluster's agent runs security scans, as
@@ -174,8 +172,8 @@ func (s *Server) alertRank() int {
 
 // securityAlerts raises an alert for each object that the latest scan of a
 // cluster found weak enough (SecurityAlert, high by default), unless the
-// cluster's own (System) or accepted (suppressed). A scan that could not
-// look at everything leaves the alerts of what it says nothing of.
+// cluster's own (System), accepted (suppressed) or gone since. A scan that
+// could not look at everything leaves the alerts of what it says nothing of.
 func (s *Server) securityAlerts(cluster string) {
 	if s.cfg.Alerts == nil {
 		return
@@ -185,12 +183,14 @@ func (s *Server) securityAlerts(cluster string) {
 	s.security.mu.Lock()
 	var rep *protocol.SecurityReport
 	if st := s.security.of[cluster]; st != nil && st.report != nil {
-		rep, st.alerted = st.report, now
+		rep = st.report
 	}
 	s.security.mu.Unlock()
 	if rep == nil {
 		return
 	}
+	ci, _ := s.st.Cluster(cluster)
+	gone := goneFrom(ci.Snapshot)
 	type place struct{ namespace, object string }
 	var order []place
 	found := map[place][]string{}
@@ -198,7 +198,7 @@ func (s *Server) securityAlerts(cluster string) {
 	for _, f := range rep.Findings {
 		p := place{f.Namespace, f.Object}
 		told[p] = true
-		if least == 0 || secrets.Rank(f.Severity) < least || f.System || s.suppressedBy(cluster, f, now) != "" {
+		if least == 0 || secrets.Rank(f.Severity) < least || f.System || s.suppressedBy(cluster, f, now) != "" || gone(f.Namespace, f.Object) {
 			continue
 		}
 		if _, ok := found[p]; !ok {
@@ -217,6 +217,34 @@ func (s *Server) securityAlerts(cluster string) {
 		seen = func(a *alert.Alert) bool { return told[place{a.Namespace, a.Object}] }
 	}
 	s.cfg.Alerts.ObserveSecurity(cluster, alerts, seen, now)
+}
+
+// goneFrom tells which objects a cluster's latest snapshot no longer has,
+// though it read their list whole: a pod of a CI job lives for minutes.
+func goneFrom(snap *protocol.Snapshot) func(namespace, object string) bool {
+	if snap == nil {
+		return func(string, string) bool { return false }
+	}
+	lists := map[string]string{"Pod": "pods", "Deployment": "deployments", "StatefulSet": "statefulsets", "DaemonSet": "daemonsets",
+		"Job": "jobs", "CronJob": "cronjobs"}
+	there := map[[2]string]bool{}
+	for _, p := range snap.Pods {
+		there[[2]string{p.Namespace, "Pod/" + p.Name}] = true
+	}
+	for _, w := range snap.Workloads {
+		there[[2]string{w.Namespace, w.Kind + "/" + w.Name}] = true
+	}
+	for _, j := range snap.Jobs {
+		there[[2]string{j.Namespace, "Job/" + j.Name}] = true
+	}
+	for _, c := range snap.CronJobs {
+		there[[2]string{c.Namespace, "CronJob/" + c.Name}] = true
+	}
+	return func(namespace, object string) bool {
+		kind, _, _ := strings.Cut(object, "/")
+		list, known := lists[kind]
+		return known && !there[[2]string{namespace, object}] && !snap.MissedIn(namespace, list)
+	}
 }
 
 // securityWhat says what a finding is in a line, without its secret:
@@ -253,8 +281,9 @@ func alertKey(k string) string {
 // scheduleSecurity starts the scans that are due: of each cluster whose
 // agent runs them, every SecurityScanEvery, and securityRetry after one
 // failed. One starts per call, so that the clusters take turns. The alerts
-// of a cluster whose agent no longer runs scans end; those of findings
-// whose suppression lapsed are raised again.
+// of a cluster whose agent no longer runs scans end, and so do those of
+// objects that are gone, rather than with the next scan, a day later; those
+// of findings whose suppression lapsed are raised again.
 func (s *Server) scheduleSecurity(now time.Time) {
 	every := s.cfg.SecurityScanEvery
 	started := false
@@ -264,17 +293,8 @@ func (s *Server) scheduleSecurity(now time.Time) {
 			s.cfg.Alerts.ActiveCount(ci.Name, func(a alert.Alert) bool { return a.Kind == alert.SecurityFinding }) > 0 {
 			s.cfg.Alerts.ObserveSecurity(ci.Name, nil, nil, now)
 		}
-		if capable && s.cfg.Suppressions != nil {
-			s.security.mu.Lock()
-			var since time.Time
-			st := s.security.of[ci.Name]
-			if st != nil && st.report != nil {
-				since = st.alerted
-			}
-			s.security.mu.Unlock()
-			if !since.IsZero() && s.cfg.Suppressions.LapsedBetween(ci.Name, since, now) {
-				s.securityAlerts(ci.Name)
-			}
+		if capable {
+			s.securityAlerts(ci.Name)
 		}
 		if started || every <= 0 || !capable || s.status(ci) != statusOnline {
 			continue
